@@ -1,5 +1,6 @@
 venv
 .config
+.env
 *.json
 *.csv
 
