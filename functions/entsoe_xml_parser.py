@@ -88,8 +88,22 @@ def _tag(ns: str, local: str) -> str:
 
 
 def _find_text(el: etree._Element, ns: str, path: str) -> Optional[str]:
-    """Find nested element text using dot-separated path."""
+    """
+    Find element text using dot-separated path.
+
+    First tries to find a literal element with dots in the name
+    (e.g. <price.amount>), then falls back to nested traversal
+    (e.g. <price><amount>).
+    """
+    # Try literal tag name first (handles <price.amount>, etc.)
+    literal = el.find(_tag(ns, path))
+    if literal is not None:
+        return literal.text
+
+    # Fall back to nested traversal
     parts = path.split(".")
+    if len(parts) == 1:
+        return None
     current = el
     for part in parts:
         current = current.find(_tag(ns, part))
@@ -188,25 +202,29 @@ def _build_column_name(meta: TimeSeriesMetadata, value_field: str) -> str:
 def parse_xml_file(filepath: Path) -> pd.DataFrame:
     """
     Parse a single ENTSOE XML file into a DataFrame.
-
+ 
     Handles GL_MarketDocument, Publication_MarketDocument,
     and TransmissionNetwork_MarketDocument root types.
-
+ 
     Returns a DataFrame indexed by UTC timestamp with one column
     per TimeSeries found in the document.
     """
     tree = etree.parse(str(filepath))
     root = tree.getroot()
     ns = _detect_namespace(root)
-
+ 
     # Document-level type code
     doc_type = root.findtext(_tag(ns, "type"), default="")
-
+    # print(f"    DEBUG: ns='{ns}', doc_type='{doc_type}', root.tag='{root.tag}'")
+    # print(f"    DEBUG: looking for tag='{_tag(ns, 'TimeSeries')}'")
+    # print(f"    DEBUG: direct children: {[c.tag for c in root][:5]}")
+ 
     all_series: dict[str, pd.Series] = {}
-
+ 
     for ts in root.iter(_tag(ns, "TimeSeries")):
         meta = _extract_ts_metadata(ts, ns, doc_type)
-
+        # print(f"    DEBUG: Found TimeSeries, doc_type={doc_type}")
+        
         for period in ts.iter(_tag(ns, "Period")):
             # Time interval
             ti = period.find(_tag(ns, "timeInterval"))
@@ -214,13 +232,15 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
                 continue
             start_str = ti.findtext(_tag(ns, "start"), default="")
             resolution = period.findtext(_tag(ns, "resolution"), default="")
-
+ 
             points = list(period.iter(_tag(ns, "Point")))
             if not points:
                 continue
-
+            
+            # print(f"    DEBUG: Period start={start_str}, {len(points)} points")
+ 
             timestamps = _resolve_timestamps(start_str, resolution, len(points))
-
+ 
             # Extract value fields — different doc types use different names
             # Publication_MarketDocument (A44 prices): price.amount
             # GL_MarketDocument (load, gen): quantity
@@ -231,8 +251,12 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
                     val = _find_text(pt, ns, value_field)
                     if val is not None:
                         values.append(float(val))
-
+ 
                 if not values:
+                    # if points:                                                   
+                    #     raw = etree.tostring(points[0], encoding="unicode")      
+                    #     print(f"    DEBUG: '{value_field}' not found. "           
+                    #       f"First Point XML: {raw[:300]}") 
                     continue
                 if len(values) != len(timestamps):
                     # Truncate to min length in case of mismatch
@@ -241,27 +265,35 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
                     ts_index = timestamps[:min_len]
                 else:
                     ts_index = timestamps
-
+ 
                 col_name = _build_column_name(meta, value_field)
                 series = pd.Series(values, index=ts_index, name=col_name)
-
+ 
                 # Handle duplicate column names (e.g. multiple periods)
                 if col_name in all_series:
                     all_series[col_name] = pd.concat([all_series[col_name], series])
                 else:
                     all_series[col_name] = series
-
+ 
     if not all_series:
         print(f"  WARNING: No time series found in {filepath.name}")
         return pd.DataFrame()
-
+ 
+    # Deduplicate each series before joining into a DataFrame —
+    # generation_by_type (A75) can have overlapping timestamps from
+    # multiple TimeSeries with the same PSR type (e.g. multiple units)
+    for col_name in all_series:
+        s = all_series[col_name]
+        if s.index.has_duplicates:
+            all_series[col_name] = s.groupby(s.index).last()
+ 
     df = pd.DataFrame(all_series)
     df.index.name = "timestamp_utc"
     df = df.sort_index()
-
+ 
     # Remove duplicate timestamps (keep last = most recent revision)
     df = df[~df.index.duplicated(keep="last")]
-
+ 
     return df
 
 #endregion
