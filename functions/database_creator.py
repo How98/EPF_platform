@@ -131,9 +131,9 @@ FILE_TABLE_MAP = {
     "total_load_merged.csv":                    "total_load",
     "generation_by_type_merged.csv":            "generation_by_type",
     "day_ahead_solar_wind_merged.csv":          "day_ahead_solar_wind",
-    "physical_transmisions_merged.csv":         "physical_flows",
-    "scheduled_transmisions_merged.csv":        "scheduled_transmissions",
-    "Forecasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
+    "physical_transsmisions_merged.csv":        "physical_flows",
+    "scheduled_transsmisions_merged.csv":       "scheduled_transmissions",
+    "Forcasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
     "water_reservoirs_merged.csv":              "water_reservoirs",
 }
 
