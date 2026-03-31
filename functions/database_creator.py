@@ -200,36 +200,17 @@ def _normalize_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
 
 def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     """
-    Handle cross-border tables. If from_region/to_region exist, just rename value.
-    Otherwise melt wide directional columns (e.g. phys_flow_DK1_to_DK2) to long.
+    Cross-border CSVs are DK1-centric: 'region' is the counterpart zone,
+    DK1 is always the other side. Rename columns to match the DB schema.
     """
-    if "from_region" in df.columns and "to_region" in df.columns:
-        non_meta = [c for c in df.columns
-                    if c not in ("timestamp_utc", "from_region", "to_region", "region")]
-        if non_meta:
-            df = df.rename(columns={non_meta[0]: value_col})
-        keep = ["timestamp_utc", "from_region", "to_region", value_col]
-        return df[[c for c in keep if c in df.columns]]
+    non_meta = [c for c in df.columns if c not in ("timestamp_utc", "region")]
+    if non_meta:
+        df = df.rename(columns={non_meta[0]: value_col})
 
-    # Wide format: directional columns with _to_ pattern
-    meta_cols = {"timestamp_utc", "region"}
-    dir_cols = [c for c in df.columns if c not in meta_cols]
-    rows = []
-    for col in dir_cols:
-        parts = col.split("_to_")
-        if len(parts) == 2:
-            from_zone = parts[0].split("_")[-1]
-            to_zone = parts[1].split("_")[0] if "_" in parts[1] else parts[1]
-            subset = df[["timestamp_utc", col]].copy()
-            subset = subset.rename(columns={col: value_col})
-            subset["from_region"] = from_zone
-            subset["to_region"] = to_zone
-            rows.append(subset)
-    if rows:
-        result = pd.concat(rows, ignore_index=True)
-        return result[["timestamp_utc", "from_region", "to_region", value_col]]
-    return pd.DataFrame(columns=["timestamp_utc", "from_region", "to_region", value_col])
+    df = df.rename(columns={"region": "from_region"})
+    df["to_region"] = "DK1"
 
+    return df[["timestamp_utc", "from_region", "to_region", value_col]]
 
 NORMALIZERS = {
     "day_ahead_prices":              _normalize_prices,
