@@ -8,6 +8,6 @@ CURRENT_DIR = Path(__file__).parent
 
 if __name__ == "__main__":
     csv_dir = CURRENT_DIR / "../data/data_csv_merged/"
-    db_path = CURRENT_DIR / "../data/database/benchmark.db"
+    db_path = CURRENT_DIR / "../data/database/ENTSOE.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     build_database(csv_dir, db_path)
