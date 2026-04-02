@@ -9,7 +9,7 @@ import cdsapi
 import xarray as xr
 
 #region era5 variables
-DATASET = "reanalysis-era5-single-levels"
+DATASET = "reanalysis-era5-single-levels-timeseries"
 VARIABLES = [
     "10m_u_component_of_wind",
     "10m_v_component_of_wind",
@@ -62,60 +62,42 @@ ZONE_POINTS = [
 
 #region ERA5 data retrieval functions
 
-def build_request(year: int, zone: ZonePoint) -> dict:
+def build_request(zone: ZonePoint) -> dict:
     """
-    Build a CDS API request dict for one year and one zone point.
+    Build a CDS API request dict for the entire period for a single point and all variables.
     """
-    delta = 0.01 # ~1km buffer around the point to ensure we get data for that grid cell
     return {
-        "product_type": "reanalysis",
         "variable": VARIABLES,
-        "year": str(year),
-        "month": ALL_MONTHS,
-        "day": ALL_DAYS,
-        "time": ALL_HOURS,
-        "data_format": "netcdf",
-        "download_format": "unarchived",
-        "area": [
-            zone.lat + delta,  # North
-            zone.lon - delta,  # West
-            zone.lat - delta,  # South
-            zone.lon + delta,  # East
-        ],
+        "location": {
+            "latitude": zone.lat,
+            "longitude": zone.lon
+        },
+        "date": ["2019-01-01/2025-12-31"],
+        "data_format": "csv",
     }
+    
 
-def download_era5_year(year: int, zone: ZonePoint, output_dir: Path, client: Optional[cdsapi.Client] = None, dry_run: bool = False) -> Optional[Path]:
+def download_era5_zone(zone: ZonePoint, output_path: Path, client: Optional[cdsapi.Client] = None) -> Optional[Path]:
     """
-    Download one year of ERA5 data for a single zone point.
- 
-    Returns the path to the downloaded NetCDF file, or None on failure.
+    Download ERA5 data for a single zone for the entire period (2019-2025) and save as a single csv file
     """
-    nc_dir = output_dir / "netcdf"
-    nc_dir.mkdir(parents=True, exist_ok=True)
-    target = nc_dir / f"era5_{zone.region}_{year}.nc"
- 
-    if target.exists():
-        print(f"  [skip] {target.name} already exists")
-        return target
- 
-    request = build_request(year, zone)
- 
-    if dry_run:
-        print(f"  [dry-run] Would request: {zone.region}/{year}")
-        print(f"            Area: {request['area']}")
-        return None
- 
+    if output_path.exists():
+        print(f"  [skip] {output_path.name} already exists")
+        return output_path
+
     if client is None:
         client = cdsapi.Client()
- 
-    print(f"Downloading {zone.region}/{year} → {target.name} ...")
+
+    request = build_request(zone)
+
+    print(f"  Downloading {zone.region} ...")
     try:
-        client.retrieve(DATASET, request, str(target))
-        print(f"Data downloaded successfully: {target.name}")
-        return target
+        client.retrieve(DATASET, request, str(output_path))
     except Exception as e:
-        print(f"Error downloading {zone.region}/{year}: {e}")
-        return None
+        print(f"  [ERROR] {zone.region}: {e}")
+
+    print(f"  [done] Downloaded {zone.region} -> {output_path.name}")
+    return output_path
     
 #endregion
 
