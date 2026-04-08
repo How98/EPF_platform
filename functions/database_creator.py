@@ -109,6 +109,20 @@ CREATE TABLE IF NOT EXISTS water_reservoirs (
     stored_mwh    DOUBLE,
     PRIMARY KEY (timestamp_utc, region)
 );
+
+CREATE TABLE IF NOT EXISTS weather_actuals (
+    timestamp_utc    TIMESTAMPTZ NOT NULL,
+    region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    latitude         DOUBLE,
+    longitude        DOUBLE,
+    wind_speed_100m  DOUBLE,
+    wind_speed_10m   DOUBLE,
+    ssrd_wm2         DOUBLE,
+    temperature_2m   DOUBLE,
+    surface_pressure DOUBLE,
+    precipitation_mm DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
 """
 
 REGION_SEED = [
@@ -135,6 +149,7 @@ FILE_TABLE_MAP = {
     "scheduled_transsmisions_merged.csv":       "scheduled_transmissions",
     "Forcasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
     "water_reservoirs_merged.csv":              "water_reservoirs",
+    "ERA5_2019-2025_merged.csv":                "weather_actuals",
 }
 
 #possible generation types in ENTSOE documentation, used for column normalization
@@ -285,6 +300,9 @@ def load_file(con: duckdb.DuckDBPyConnection, filepath: Path) -> int:
 
     print(f"  {filepath.name} -> {table_name}")
     df = pd.read_csv(filepath, parse_dates=["timestamp_utc"])
+    # Ensure timestamp is timezone-aware in UTC
+    if df['timestamp_utc'].dt.tz is None:
+        df['timestamp_utc'] = df['timestamp_utc'].dt.tz_localize('UTC')
 
     normalizer = NORMALIZERS.get(table_name)
     if normalizer:
@@ -320,6 +338,7 @@ def validate_database(con: duckdb.DuckDBPyConnection) -> list[str]:
     region_tables = [
         "day_ahead_prices", "day_ahead_load_forecast", "total_load",
         "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
+        "weather_actuals",
     ]
     for table in region_tables:
         count = con.execute(f"""
@@ -347,7 +366,7 @@ def validate_database(con: duckdb.DuckDBPyConnection) -> list[str]:
 
 #region database builder function 
 
-def build_database(csv_dir: Path, db_path: Path) -> None:
+def build_database(csv_dir: Path, db_path: Path, extra_dirs: list[Path] = None) -> None:
     print(f"Database: {db_path}")
     print(f"CSV source: {csv_dir}\n")
 
@@ -357,6 +376,12 @@ def build_database(csv_dir: Path, db_path: Path) -> None:
     total = 0
     for csv_file in sorted(csv_dir.glob("*_merged.csv")):
         total += load_file(con, csv_file)
+
+    if extra_dirs:
+        for extra_dir in extra_dirs:
+            print(f"\nProcessing extra CSVs from: {extra_dir}")
+            for csv_file in sorted(extra_dir.glob("*_merged.csv")):
+                total += load_file(con, csv_file)
 
     warnings = validate_database(con)
     if warnings:
