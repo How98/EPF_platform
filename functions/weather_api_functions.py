@@ -17,7 +17,6 @@ VARIABLES = [
     "100m_v_component_of_wind",
     "surface_solar_radiation_downwards",  # accumulated J/m² 
     "2m_temperature",
-    "total_cloud_cover",
     "total_precipitation",               # accumulated m 
     "surface_pressure",
 ]
@@ -51,12 +50,12 @@ class ZonePoint:
     description: str
 
 ZONE_POINTS = [
-    ZonePoint("DK1",   56.20,   8.10, "Jutland onshore wind belt"),
-    ZonePoint("DK2",   55.40,  12.30, "Zealand"),
-    ZonePoint("DE_LU", 54.00,   8.50, "North Sea coast / offshore wind"),
-    ZonePoint("NO2",   59.00,   5.70, "Stavanger / hydro region"),
-    ZonePoint("NL",    52.50,   4.80, "North Sea coast"),
-    ZonePoint("SE3",   59.30,  18.10, "Stockholm region"),
+    ZonePoint("DK1",   56.25,   8.00, "Jutland / Horns Rev / Thor offshore cluster"),
+    ZonePoint("DK2",   55.00,  13.00, "Kriegers Flak offshore wind farm"),
+    ZonePoint("DE_LU", 54.00,   7.00, "German North Sea offshore cluster"),
+    ZonePoint("NO2",   59.00,   5.75, "Stavanger / Rogaland hydro region"),
+    ZonePoint("NL",    52.50,   4.75, "IJmuiden / North Sea coast"),
+    ZonePoint("SE3",   59.25,  18.00, "Stockholm load center"),
 ]
 #endregion
 
@@ -168,8 +167,66 @@ def nc_to_dataframe(nc_path: Path, region: str) -> pd.DataFrame:
  
     return df
 
+def wind_vector_calculator(u: pd.Series, v: pd.Series) -> pd.Series:
+    """
+    Calculate wind speed from u and v components.
+    """
+    return np.sqrt(u**2 + v**2)
 
-#TODO: add function to combine multiple years by zone and save 
+def merge_and_rename_all_zones_csv(input_dir: Path, output_csv: Path) -> Optional[pd.DataFrame]:
+    '''
+    Reads all the csv files from the ERA5 time series dataset and merges them into a single csv file with addition of the region column
+    '''
+    all_dfs = []
+    for csv_file in input_dir.glob("*.csv"):
+        region_name = csv_file.stem.split("_2019-2025", 1)[0]  # Extract region from filename
+        df = pd.read_csv(csv_file, parse_dates=["valid_time"], index_col="valid_time")
+        df.insert(0, "region", region_name)
+        # preprocessing the data
+        
+        # Transform wind components to wind speed
+        if "u100" in df.columns and "v100" in df.columns:
+            df["wind_speed_100m"] = wind_vector_calculator(df["u100"], df["v100"])
+            df = df.drop(columns=["u100", "v100"])
+        if "u10" in df.columns and "v10" in df.columns:
+            df["wind_speed_10m"] = wind_vector_calculator(df["u10"], df["v10"])
+            df = df.drop(columns=["u10", "v10"])
+
+        # unit conversion for surface solar radiation downwards from J/m2 to W/m2
+        if "ssrd" in df.columns:
+            df["ssrd_wm2"] = (df["ssrd"] / 3600.0).clip(lower=0) #clip = ReLU function
+            df = df.drop(columns="ssrd")
+
+        # unit conversion for the temperature from Kelvin to Celsius
+        if "t2m" in df.columns:
+            df["temperature_2m"] = df["t2m"] - 273.15
+            df = df.drop(columns="t2m")
+
+        # unit conversion for the surface pressure from Pa to hPa
+        if "sp" in df.columns:
+            df["surface_pressure"] = df["sp"] / 100.0
+            df = df.drop(columns="sp")
+        
+        # unit conversion for the total precipitation from m to mm
+        if "tp" in df.columns:
+            df["precipitation_mm"] = (df["tp"] * 1000.0).clip(lower=0)
+            df = df.drop(columns="tp")
+
+        # rename the time to timestamp_utc for consistency
+        df = df.rename(columns={"valid_time": "timestamp_utc"})
+        df.index.name = "timestamp_utc"
+
+        all_dfs.append(df)
+
+    if not all_dfs:
+        print("No CSV files found in the input directory.")
+        return None
+    merged_df = pd.concat(all_dfs).sort_index()
+    merged_df.to_csv(output_csv)
+    print(f"Merged {len(all_dfs)} files into {output_csv.name}")
+    return merged_df
+    
+
 
 
 #endregion
