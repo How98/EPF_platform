@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import cdsapi
 import xarray as xr
+import requests
+import time
 
 #region era5 variables
 DATASET = "reanalysis-era5-single-levels-timeseries"
@@ -231,20 +233,161 @@ def merge_and_rename_all_zones_csv(input_dir: Path, output_csv: Path) -> Optiona
 
 #endregion
 
+#region open meteo variables
 
+OPEN_METEO_BASE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
+OPEN_METEO_HOURLY_VARIABLES = [
+    "temperature_2m",
+    "wind_speed_10m",
+    "wind_speed_120m",
+    "surface_pressure",
+    "precipitation",
+    "shortwave_radiation",
+]
 
+OPEN_METEO_COL_MAP = {
+    "temperature_2m":       "temperature_2m",
+    "wind_speed_10m":       "wind_speed_10m",
+    "wind_speed_120m":      "wind_speed_100m",     # approximate 100m with 120m variable
+    "surface_pressure":     "surface_pressure",
+    "precipitation":        "precipitation_mm",
+    "shortwave_radiation":  "ssrd_wm2",
+}
 
+#endregion
 
+#region open meteo data retrieval functions
 
+def download_open_meteo_zone(zone: ZonePoint, start_date: str, end_date: str, output_path: Optional[Path] = None, max_retries: int = 3) -> pd.DataFrame:
+    """
+    Download historical forecast data for a single zone from Open-Meteo.
+    No API key required for non-commercial use.
+    """
+    params = {
+        "latitude": zone.lat,
+        "longitude": zone.lon,
+        "start_date": start_date,
+        "end_date": end_date,
+        "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
+        "wind_speed_unit": "ms",
+        "timezone": "UTC",
+    }
+ 
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = requests.get(OPEN_METEO_BASE_URL, params=params, timeout=180)
+            response.raise_for_status()
+            data = response.json()
+            break
+        except requests.exceptions.RequestException as e:
+            if attempt == max_retries:
+                print(f"  [ERROR] {zone.region}: {e}")
+                return pd.DataFrame()
+            wait = 2 ** attempt
+            print(f"  [RETRY] {zone.region} attempt {attempt}/{max_retries}, "
+                  f"waiting {wait}s: {e}")
+            time.sleep(wait)
+ 
+    if "hourly" not in data:
+        print(f"  [ERROR] {zone.region}: no 'hourly' key in response")
+        return pd.DataFrame()
+ 
+    hourly = data["hourly"]
+    df = pd.DataFrame({
+        "timestamp_utc": pd.to_datetime(hourly["time"], utc=True),
+        **{var: hourly[var] for var in OPEN_METEO_HOURLY_VARIABLES if var in hourly},
+    })
+    df.insert(0, "region", zone.region)
+    df["latitude"] = data.get("latitude", zone.lat)
+    df["longitude"] = data.get("longitude", zone.lon)
+ 
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(output_path, index=False)
+        print(f"  [done] {zone.region} → {output_path.name} ({len(df)} rows)")
+ 
+    return df
 
+def download_open_meteo_all_zones(start_date: str, end_date: str, output_dir: Path, zones: Optional[list[ZonePoint]] = None, delay: float = 1.0) -> list[pd.DataFrame]:
+    """
+    Download historical forecast data for all zones sequentially.
+    Skips zones whose output file already exists.
+    """
+    if zones is None:
+        zones = ZONE_POINTS
+ 
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dfs = []
+ 
+    for zone in zones:
+        filename = f"{zone.region}_{start_date.split('-', 1)[0]}_{end_date.split('-', 1)[0]}_OpenMeteo.csv"
+        out_path = output_dir / filename
+ 
+        if out_path.exists():
+            print(f"  [skip] {filename} already exists")
+            df = pd.read_csv(out_path, parse_dates=["timestamp_utc"])
+            dfs.append(df)
+            continue
+ 
+        print(f"  Downloading {zone.region} ...")
+        df = download_open_meteo_zone(zone, start_date, end_date, out_path)
+        if not df.empty:
+            dfs.append(df)
+ 
+        if delay > 0:
+            time.sleep(delay)
+ 
+    return dfs
 
+#endregion
 
+#region open meteo data processing functions
 
+def format_open_meteo_df(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Rename columns from Open-Meteo names to weather_actuals schema names.
+    No unit conversion needed
+    """
+    out = pd.DataFrame()
+    out["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
+    out["region"] = df["region"]
+    out["latitude"] = df["latitude"]
+    out["longitude"] = df["longitude"]
+ 
+    for src_col, dst_col in OPEN_METEO_COL_MAP.items():
+        if src_col in df.columns:
+            out[dst_col] = df[src_col].astype(float)
+        else:
+            out[dst_col] = None
+ 
+    out = out.drop_duplicates(subset=["timestamp_utc", "region"], keep="last")
+    out = out.sort_values(["region", "timestamp_utc"]).reset_index(drop=True)
+    return out
 
-
-
-
+def merge_and_format_open_meteo(input_dir: Path, output_csv: Path) -> Optional[pd.DataFrame]:
+    """
+    Read all per-zone Open-Meteo CSVs, format, merge, and save.
+    Mirrors merge_and_rename_all_zones_csv for ERA5.
+    """
+    all_dfs = []
+    for csv_file in sorted(input_dir.glob("*OpenMeteo.csv")):
+        df = pd.read_csv(csv_file, parse_dates=["timestamp_utc"])
+        all_dfs.append(df)
+ 
+    if not all_dfs:
+        print("No CSV files found in the input directory.")
+        return None
+ 
+    merged = pd.concat(all_dfs, ignore_index=True)
+    formatted = format_open_meteo_df(merged)
+ 
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    formatted.to_csv(output_csv, index=False)
+    print(f"Merged {len(all_dfs)} files into {output_csv.name} "
+          f"({len(formatted)} rows, {formatted['region'].nunique()} zones)")
+ 
+    return formatted
 
 
 
