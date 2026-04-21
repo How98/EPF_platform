@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS water_reservoirs (
 CREATE TABLE IF NOT EXISTS weather_actuals (
     timestamp_utc    TIMESTAMPTZ NOT NULL,
     region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    source           VARCHAR     NOT NULL DEFAULT 'ERA5',
     latitude         DOUBLE,
     longitude        DOUBLE,
     wind_speed_100m  DOUBLE,
@@ -121,7 +122,7 @@ CREATE TABLE IF NOT EXISTS weather_actuals (
     temperature_2m   DOUBLE,
     surface_pressure DOUBLE,
     precipitation_mm DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
+    PRIMARY KEY (timestamp_utc, region, source)
 );
 """
 
@@ -150,6 +151,7 @@ FILE_TABLE_MAP = {
     "Forcasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
     "water_reservoirs_merged.csv":              "water_reservoirs",
     "ERA5_2019-2025_merged.csv":                "weather_actuals",
+    "OpenMeteo_2019-2025_merged.csv":           "weather_actuals",
 }
 
 #possible generation types in ENTSOE documentation, used for column normalization
@@ -226,6 +228,11 @@ def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     df["to_region"] = "DK1"
 
     return df[["timestamp_utc", "from_region", "to_region", value_col]]
+
+def _normalize_weather(df: pd.DataFrame, source: str) -> pd.DataFrame:
+    """Add source column to weather data."""
+    df["source"] = source
+    return df
 
 NORMALIZERS = {
     "day_ahead_prices":              _normalize_prices,
@@ -308,6 +315,17 @@ def load_file(con: duckdb.DuckDBPyConnection, filepath: Path) -> int:
     if normalizer:
         df = normalizer(df)
 
+    # Inject source column for weather_actuals based on filename
+    # has to be done here since the normailizer is shared between two different weather sources
+    if table_name == "weather_actuals":
+        if "source" not in df.columns:
+            if "ERA5" in filepath.name:
+                df["source"] = "ERA5"
+            elif "OpenMeteo" in filepath.name:
+                df["source"] = "OpenMeteo"
+            else:
+                df["source"] = "unknown"
+
     is_cross_border = table_name in (
         "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities"
     )
@@ -317,9 +335,16 @@ def load_file(con: duckdb.DuckDBPyConnection, filepath: Path) -> int:
     # df = resample_to_hourly(df, group_cols)
 
     dedup_cols = ["timestamp_utc"] + group_cols
+    if table_name == "weather_actuals" and "source" in df.columns:
+        dedup_cols.append("source")
     df = df.drop_duplicates(subset=dedup_cols, keep="last")
 
-    con.execute(f"DELETE FROM {table_name};")
+    #need to change the delete strategy for weather_actuals since there are two sources in the same table
+    if table_name == "weather_actuals" and "source" in df.columns:
+        source_val = df["source"].iloc[0]
+        con.execute(f"DELETE FROM {table_name} WHERE source = ?;", [source_val])
+    else:
+        con.execute(f"DELETE FROM {table_name};")
     con.register("_staging", df)
     cols = ", ".join(df.columns)
     con.execute(f"INSERT INTO {table_name} ({cols}) SELECT {cols} FROM _staging;")
