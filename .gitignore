@@ -6,7 +6,7 @@ venv
 __pycache__/
 .ipynb_checkpoints
 data_*/
-.db
+*.db
 weather/
 TODO.txt
 .claude
