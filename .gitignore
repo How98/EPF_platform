@@ -5,6 +5,8 @@ venv
 *.csv
 __pycache__/
 .ipynb_checkpoints
-data/
+data_*/
+.db
+weather/
 TODO.txt
 .claude
