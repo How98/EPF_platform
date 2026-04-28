@@ -100,9 +100,10 @@ def _build_sql(config: FeatureViewConfig) -> str:
     WITH
     -- 1. Hourly target spine: every UTC hour where DK1 has a price
     spine AS (
-        SELECT timestamp_utc
-        FROM day_ahead_prices
-        WHERE region = '{target}'
+    SELECT timestamp_utc
+    FROM day_ahead_prices
+    WHERE region = '{target}'
+      AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     ),
  
     -- 2. DK1 single-region facts
@@ -110,16 +111,19 @@ def _build_sql(config: FeatureViewConfig) -> str:
         SELECT timestamp_utc, price_eur_mwh AS dk1_price_eur_mwh
         FROM day_ahead_prices
         WHERE region = '{target}'
+          AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     ),
     dk1_load_fc AS (
         SELECT timestamp_utc, load_mw AS dk1_load_forecast_mw
         FROM day_ahead_load_forecast
         WHERE region = '{target}'
+          AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     ),
     dk1_load_actual AS (
         SELECT timestamp_utc, load_mw AS dk1_load_actual_mw
         FROM total_load
         WHERE region = '{target}'
+            AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     ),
     dk1_gen AS (
         SELECT
@@ -127,6 +131,7 @@ def _build_sql(config: FeatureViewConfig) -> str:
             {gen_cols}
         FROM generation_by_type g
         WHERE region = '{target}'
+          AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     ),
  
     -- 3. Cross-border facts pivoted DK1-as-destination → wide
