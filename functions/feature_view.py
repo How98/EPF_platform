@@ -1,0 +1,319 @@
+
+from __future__ import annotations
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+import duckdb
+import holidays
+import pandas as pd
+
+# region: constants
+DEFAULT_DB_PATH: Final[Path] = Path("data/database/ENTSOE.db") #using class final to make it immutable
+DEFAULT_TARGET_REGION: Final[str] = "DK1"
+WEATHER_SOURCE_CUTOFF: Final[str] = "2022-11-24 00:00:00+00:00" # timestamp when the data switches from ERA5 proxy to Open-Meteo
+CROSS_BORDER_NEIGHBORS: Final[tuple[str, ...]] = ("DK2", "DE_LU", "NO2", "NL", "SE3")
+WEATHER_ZONES: Final[tuple[str, ...]] = ("DK1", "DK2", "DE_LU", "NO2", "NL", "SE3")
+GENERATION_COLUMNS: Final[tuple[str, ...]] = (
+    "biomass", "fossil_brown_coal", "fossil_coal_gas", "fossil_gas",
+    "fossil_hard_coal", "fossil_oil", "geothermal", "hydro_pumped",
+    "hydro_river", "hydro_reservoir", "marine", "nuclear",
+    "other_renewable", "solar", "waste", "wind_offshore",
+    "wind_onshore", "other",
+)
+VIEW_NAME: Final[str] = "vw_dk1_hourly_features"
+# endregion
+
+# region: config
+@dataclass(frozen=True)
+class FeatureViewConfig:
+    db_path: Path = DEFAULT_DB_PATH
+    target_region: str = DEFAULT_TARGET_REGION
+    materialize: bool = True #true for CREATE TABLE, False for CREATE VIEW
+    holiday_country: str = "DK" #holiday calendar for the target region
+# endregion
+
+# region: SQL builders
+def _safe_col(region: str) -> str:
+    """Region codes like 'DE-LU' need sanitization for column names."""
+    return region.replace("-", "_").lower()
+
+def _build_sql(config: FeatureViewConfig) -> str:
+    """
+    Assemble the CREATE TABLE/VIEW DDL. Uses CTEs so the join chain is
+    readable and DuckDB's optimizer can push filters through cleanly.
+    """
+    ddl_kind = "CREATE OR REPLACE TABLE" if config.materialize else "CREATE OR REPLACE VIEW"
+    target = config.target_region
+
+    # Cross-border value columns expand into one column per neighbor.
+    cb_flow_cols = ",\n            ".join(
+        f"MAX(CASE WHEN pf.from_region = '{n}' THEN pf.flow_mw END) "
+        f"AS flow_from_{_safe_col(n)}"
+        for n in CROSS_BORDER_NEIGHBORS
+    )
+    cb_sched_cols = ",\n            ".join(
+        f"MAX(CASE WHEN st.from_region = '{n}' THEN st.flow_mw END) "
+        f"AS sched_from_{_safe_col(n)}"
+        for n in CROSS_BORDER_NEIGHBORS
+    )
+    cb_ntc_cols = ",\n            ".join(
+        f"MAX(CASE WHEN ftc.from_region = '{n}' THEN ftc.capacity_mw END) "
+        f"AS ntc_from_{_safe_col(n)}"
+        for n in CROSS_BORDER_NEIGHBORS
+    )
+    gen_cols = ",\n            ".join(
+        f"g.{c} AS gen_dk1_{c}" for c in GENERATION_COLUMNS
+    )
+
+    res_pivot_cols = ",\n            ".join(
+        clause
+        for z in WEATHER_ZONES
+        for clause in (
+            f"MAX(CASE WHEN region = '{z}' THEN solar END) "
+            f"AS rf_solar_mw_{_safe_col(z)}",
+            f"MAX(CASE WHEN region = '{z}' THEN wind_offshore END) "
+            f"AS rf_wind_offshore_mw_{_safe_col(z)}",
+            f"MAX(CASE WHEN region = '{z}' THEN wind_onshore END) "
+            f"AS rf_wind_onshore_mw_{_safe_col(z)}",
+        )
+    )
+    res_zones_filter = ", ".join(f"'{z}'" for z in WEATHER_ZONES)
+     
+    wx_vars = (
+        ("temperature_2m",   "wx_temperature_2m_c"),
+        ("wind_speed_10m",   "wx_wind_speed_10m_ms"),
+        ("wind_speed_100m",  "wx_wind_speed_100m_ms"),
+        ("ssrd_wm2",         "wx_ssrd_wm2"),
+        ("surface_pressure", "wx_surface_pressure_hpa"),
+        ("precipitation_mm", "wx_precipitation_mm"),
+    )
+    wx_pivot_cols = ",\n            ".join(
+        f"MAX(CASE WHEN region = '{z}' THEN {src} END) "
+        f"AS {dst}_{_safe_col(z)}"
+        for z in WEATHER_ZONES
+        for src, dst in wx_vars
+    )
+
+
+    sql = f"""
+    {ddl_kind} {VIEW_NAME} AS
+    WITH
+    -- 1. Hourly target spine: every UTC hour where DK1 has a price
+    spine AS (
+        SELECT timestamp_utc
+        FROM day_ahead_prices
+        WHERE region = '{target}'
+    ),
+ 
+    -- 2. DK1 single-region facts
+    dk1_price AS (
+        SELECT timestamp_utc, price_eur_mwh AS dk1_price_eur_mwh
+        FROM day_ahead_prices
+        WHERE region = '{target}'
+    ),
+    dk1_load_fc AS (
+        SELECT timestamp_utc, load_mw AS dk1_load_forecast_mw
+        FROM day_ahead_load_forecast
+        WHERE region = '{target}'
+    ),
+    dk1_load_actual AS (
+        SELECT timestamp_utc, load_mw AS dk1_load_actual_mw
+        FROM total_load
+        WHERE region = '{target}'
+    ),
+    dk1_gen AS (
+        SELECT
+            g.timestamp_utc,
+            {gen_cols}
+        FROM generation_by_type g
+        WHERE region = '{target}'
+    ),
+ 
+    -- 3. Cross-border facts pivoted DK1-as-destination → wide
+    cb_flows AS (
+        SELECT
+            pf.timestamp_utc,
+            {cb_flow_cols}
+        FROM physical_flows pf
+        WHERE pf.to_region = '{target}'
+        GROUP BY pf.timestamp_utc
+    ),
+    cb_sched AS (
+        SELECT
+            st.timestamp_utc,
+            {cb_sched_cols}
+        FROM scheduled_transmissions st
+        WHERE st.to_region = '{target}'
+        GROUP BY st.timestamp_utc
+    ),
+    cb_ntc AS (
+        SELECT
+            ftc.timestamp_utc,
+            {cb_ntc_cols}
+        FROM forecasted_transfer_capacities ftc
+        WHERE ftc.to_region = '{target}'
+        GROUP BY ftc.timestamp_utc
+    ),
+ 
+    -- 4. RES forecasts pivoted wide across DK1 + neighboring zones
+    res_fc_wide AS (
+        SELECT
+            timestamp_utc,
+            {res_pivot_cols}
+        FROM day_ahead_solar_wind
+        WHERE region IN ({res_zones_filter})
+        GROUP BY timestamp_utc
+    ),
+ 
+    -- 5. Weather actuals pivoted wide across DK1 + neighboring zones.
+    --    weather_source flag derives from timestamp_utc and applies to
+    --    every zone identically (the ERA5 -> Open-Meteo cutoff is global).
+    weather_wide AS (
+        SELECT
+            timestamp_utc,
+            {wx_pivot_cols},
+            MAX(source) AS weather_source
+        FROM weather_actuals
+        WHERE region IN ({res_zones_filter})
+        GROUP BY timestamp_utc
+    )
+ 
+    -- 6. Final join. spine drives row count; LEFT JOIN preserves rows
+    --    even when an upstream fact is missing for a given hour.
+    SELECT
+        s.timestamp_utc,
+ 
+        -- target
+        p.dk1_price_eur_mwh,
+ 
+        -- DK1 single-region facts
+        lf.dk1_load_forecast_mw,
+        la.dk1_load_actual_mw,
+        g.* EXCLUDE (timestamp_utc),
+ 
+        -- cross-border (DK1 as destination)
+        cf.* EXCLUDE (timestamp_utc),
+        cs.* EXCLUDE (timestamp_utc),
+        cn.* EXCLUDE (timestamp_utc),
+ 
+        -- RES forecasts: DK1 + neighbors
+        rf.* EXCLUDE (timestamp_utc),
+ 
+        -- weather: DK1 + neighbors + source flag
+        w.* EXCLUDE (timestamp_utc)
+    FROM spine s
+    LEFT JOIN dk1_price       p  USING (timestamp_utc)
+    LEFT JOIN dk1_load_fc     lf USING (timestamp_utc)
+    LEFT JOIN dk1_load_actual la USING (timestamp_utc)
+    LEFT JOIN dk1_gen         g  USING (timestamp_utc)
+    LEFT JOIN cb_flows        cf USING (timestamp_utc)
+    LEFT JOIN cb_sched        cs USING (timestamp_utc)
+    LEFT JOIN cb_ntc          cn USING (timestamp_utc)
+    LEFT JOIN res_fc_wide     rf USING (timestamp_utc)
+    LEFT JOIN weather_wide    w  USING (timestamp_utc)
+    ORDER BY s.timestamp_utc;
+    """
+    return sql
+# endregion
+
+# region: build entry point
+def build_feature_view(config: FeatureViewConfig | None = None) -> int:
+    """
+    Build (or rebuild) ``vw_dk1_hourly_features`` in the configured DB.
+
+    Returns: Row count of the resulting table, useful as a test.
+    """
+    cfg = config or FeatureViewConfig()
+    if not cfg.db_path.exists():
+        raise FileNotFoundError(
+            f"DuckDB file not found: {cfg.db_path.resolve()}"
+        )
+
+    sql = _build_sql(cfg)
+    with duckdb.connect(str(cfg.db_path)) as con:
+        con.execute(sql)
+        n_rows = con.execute(
+            f"SELECT COUNT(*) FROM {VIEW_NAME}"
+        ).fetchone()[0]
+        n_unique = con.execute(
+            f"SELECT COUNT(DISTINCT timestamp_utc) FROM {VIEW_NAME}"
+        ).fetchone()[0]
+
+    assert n_rows == n_unique, (
+        f"{VIEW_NAME} has {n_rows - n_unique} duplicate timestamps. "
+        "Likely a DST handling bug upstream."
+    )
+    return n_rows
+# endregion
+
+# region: query helper
+def _add_calendar_columns(df: pd.DataFrame, country: str) -> pd.DataFrame:
+    idx = df.index
+    local_idx = idx.tz_convert("Europe/Copenhagen")  # for DST detection
+
+    df = df.copy()
+    df["hour"]      = idx.hour.astype("int8")
+    df["dow"]       = idx.dayofweek.astype("int8")  # Mon=0
+    df["month"]     = idx.month.astype("int8")
+    df["iso_week"]  = idx.isocalendar().week.astype("int16").to_numpy()
+    df["is_dst"]    = (
+        local_idx.map(lambda t: bool(t.dst()))
+        .astype("bool")
+    )
+
+    holiday_cal = getattr(holidays, country)(years=range(idx.year.min(), idx.year.max() + 1))
+    df["is_holiday"] = (idx.tz_convert("Europe/Copenhagen").date)
+    df["is_holiday"] = pd.Series(df["is_holiday"], index=df.index).map(lambda d: d in holiday_cal).astype("bool")
+    return df
+
+def load_feature_frame(
+    start: str | pd.Timestamp,
+    end:   str | pd.Timestamp,
+    config: FeatureViewConfig | None = None,
+    *,
+    add_calendar: bool = True,
+) -> pd.DataFrame:
+    """
+    Load a slice of the feature view as a pandas DataFrame.
+
+    Calendar columns are appended in pandas (not in SQL) so the holiday
+    calendar can use python-holidays without a DuckDB UDF.
+    """
+    cfg = config or FeatureViewConfig()
+    start_ts = pd.Timestamp(start, tz="UTC")
+    end_ts   = pd.Timestamp(end,   tz="UTC")
+
+    query = f"""
+        SELECT *
+        FROM {VIEW_NAME}
+        WHERE timestamp_utc BETWEEN ? AND ?
+        ORDER BY timestamp_utc
+    """
+    with duckdb.connect(str(cfg.db_path), read_only=True) as con:
+        df = con.execute(query, [start_ts, end_ts]).df()
+
+    df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
+    df = df.set_index("timestamp_utc").sort_index()
+
+    if add_calendar:
+        df = _add_calendar_columns(df, cfg.holiday_country)
+
+    return df
+# endregion
+
+# region: CLI smoke test
+if __name__ == "__main__":
+    """
+    Run as a module for a quick build + sanity check:
+        python -m functions.feature_view
+    """
+    n = build_feature_view()
+    print(f"Built {VIEW_NAME}: {n:,} rows")
+
+    sample = load_feature_frame("2024-01-01", "2024-01-07")
+    print(f"Sample week loaded: {sample.shape[0]:,} rows × "
+          f"{sample.shape[1]:,} cols")
+    print(f"Date range: {sample.index.min()} → {sample.index.max()}")
+    print(f"Weather sources present: "
+          f"{sample['weather_source'].dropna().unique().tolist()}")
+# endregion

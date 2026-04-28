@@ -13,6 +13,7 @@ duckdb==1.5.1
 ecmwf-datastores-client==0.5.1
 executing==2.2.1
 fonttools==4.62.1
+holidays==0.95
 idna==3.11
 ipykernel==7.2.0
 ipython==9.12.0
