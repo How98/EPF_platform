@@ -217,17 +217,44 @@ def _normalize_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
 
 def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     """
-    Cross-border CSVs are DK1-centric: 'region' is the counterpart zone,
-    DK1 is always the other side. Rename columns to match the DB schema.
+    Cross-border CSVs are DK1-centric: 'region' is the counterpart zone.
+
     """
+    has_in  = "phys_flow_in"  in df.columns
+    has_out = "phys_flow_out" in df.columns
+ 
+    if has_in or has_out:
+        # Shape B — bidirectional. Build two halves and concat.
+        halves = []
+ 
+        if has_in:
+            inbound = df[["timestamp_utc", "region", "phys_flow_in"]].copy()
+            inbound = inbound.dropna(subset=["phys_flow_in"])
+            inbound = inbound.rename(
+                columns={"region": "from_region", "phys_flow_in": value_col}
+            )
+            inbound["to_region"] = "DK1"
+            halves.append(inbound[["timestamp_utc", "from_region", "to_region", value_col]])
+ 
+        if has_out:
+            outbound = df[["timestamp_utc", "region", "phys_flow_out"]].copy()
+            outbound = outbound.dropna(subset=["phys_flow_out"])
+            outbound = outbound.rename(
+                columns={"region": "to_region", "phys_flow_out": value_col}
+            )
+            outbound["from_region"] = "DK1"
+            halves.append(outbound[["timestamp_utc", "from_region", "to_region", value_col]])
+ 
+        return pd.concat(halves, axis=0, ignore_index=True)
+ 
+    # Shape A — legacy single-column. Original behavior preserved verbatim.
     non_meta = [c for c in df.columns if c not in ("timestamp_utc", "region")]
     if non_meta:
         df = df.rename(columns={non_meta[0]: value_col})
-
     df = df.rename(columns={"region": "from_region"})
     df["to_region"] = "DK1"
-
     return df[["timestamp_utc", "from_region", "to_region", value_col]]
+
 
 def _normalize_weather(df: pd.DataFrame, source: str) -> pd.DataFrame:
     """Add source column to weather data."""

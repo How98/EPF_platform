@@ -72,6 +72,12 @@ ZONE_LABELS = {
     "10Y1001A1001A46L": "SE3",
     "10Y1001A1001A47J": "SE4",
 }
+
+CROSS_BORDER_FLOW_DIRS = {"physical_transmissions", "physical_transsmisions", "physical_transmisions"} #I messed up the naming in a few places
+
+FOLDER_REGION_CANONICAL = {
+    "DE": "DE_LU",
+} #again problems with the convention in names
 #endregion
 
 #region xml parsing functions
@@ -296,6 +302,35 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
  
     return df
 
+
+def _rename_flow_columns(df: pd.DataFrame, target_zone: str = "DK1") -> pd.DataFrame:
+    """
+    Collapse direction-encoded flow columns into the canonical
+    phys_flow_in / phys_flow_out schema.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Output of pd.concat over per-XML DataFrames.
+    target_zone : str
+        The zone treated as DK1-equivalent for the in/out distinction.
+        Default: "DK1".
+ 
+    Returns
+    -------
+    pd.DataFrame
+        Same frame with renamed columns.
+    """
+    rename_map: dict[str, str] = {}
+    for col in df.columns:
+        if not col.startswith("phys_flow_"):
+            continue
+        if col.endswith(f"_to_{target_zone}"):
+            rename_map[col] = "phys_flow_in"
+        elif col.startswith(f"phys_flow_{target_zone}_to_"):
+            rename_map[col] = "phys_flow_out"
+    return df.rename(columns=rename_map) if rename_map else df
+
 #endregion
 
 
@@ -352,6 +387,7 @@ def process_directory(input_dir: Path, output_dir: Path, region: Optional[str] =
  
     if region is None:
         region = input_dir.name
+    region = FOLDER_REGION_CANONICAL.get(region, region) #handle folder naming issues
  
     xml_files = sorted(input_dir.glob("*.xml"))
     if not xml_files:
@@ -378,7 +414,13 @@ def process_directory(input_dir: Path, output_dir: Path, region: Optional[str] =
  
     # Remove duplicate timestamps (keep last = most recent revision)
     merged = merged[~merged.index.duplicated(keep="last")]
- 
+
+    print(f'DEBUG: parent dir: {input_dir.parent.name}')
+    if input_dir.parent.name in CROSS_BORDER_FLOW_DIRS:
+        print("  Detected cross-border flow data, renaming columns...")
+        merged = _rename_flow_columns(merged, target_zone="DK1")
+
+
     # Add region column
     merged.insert(0, "region", region)
  
@@ -387,4 +429,34 @@ def process_directory(input_dir: Path, output_dir: Path, region: Optional[str] =
     print(f"  -> Saved {out_path} ({len(merged)} rows, {len(merged.columns)} columns)\n")
  
     return merged
+
+
+def merge_per_region_csvs(per_region_dir: Path, merged_output_path: Path) -> pd.DataFrame:
+    """
+    Concatenate per-region CSVs from ``per_region_dir`` into a single
+    merged CSV at ``merged_output_path``.
+    """
+    csv_files = sorted(per_region_dir.glob("*.csv"))
+    if not csv_files:
+        print(f"No per-region CSVs found in {per_region_dir}")
+        return pd.DataFrame()
+ 
+    print(f"Merging {len(csv_files)} per-region CSV(s) from {per_region_dir}")
+    dfs = []
+    for f in csv_files:
+        df = pd.read_csv(f, parse_dates=["timestamp_utc"])
+        # print(f"  {f.name}: {len(df):,} rows x {len(df.columns)} cols")
+        dfs.append(df)
+ 
+    merged = pd.concat(dfs, axis=0, ignore_index=True)
+ 
+    # Sort for determinism. Useful when comparing rebuilds.
+    merged = merged.sort_values(["region", "timestamp_utc"]).reset_index(drop=True)
+ 
+    merged_output_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.to_csv(merged_output_path, index=False)
+    print(f"  -> Saved {merged_output_path} "
+          f"({len(merged):,} rows × {len(merged.columns)} cols)\n")
+    return merged
+
 
