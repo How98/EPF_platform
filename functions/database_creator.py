@@ -146,9 +146,9 @@ FILE_TABLE_MAP = {
     "total_load_merged.csv":                    "total_load",
     "generation_by_type_merged.csv":            "generation_by_type",
     "day_ahead_solar_wind_merged.csv":          "day_ahead_solar_wind",
-    "physical_transsmisions_merged.csv":        "physical_flows",
-    "scheduled_transsmisions_merged.csv":       "scheduled_transmissions",
-    "Forcasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
+    "physical_transmissions_merged.csv":        "physical_flows",
+    "scheduled_transmissions_merged.csv":       "scheduled_transmissions",
+    "forecasted_transfer_capacities_merged.csv": "forecasted_transfer_capacities",
     "water_reservoirs_merged.csv":              "water_reservoirs",
     "ERA5_2019-2025_merged.csv":                "weather_actuals",
     "OpenMeteo_2019-2025_merged.csv":           "weather_actuals",
@@ -216,38 +216,30 @@ def _normalize_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
-    """
-    Cross-border CSVs are DK1-centric: 'region' is the counterpart zone.
+    has_in  = "flow_in"  in df.columns   
+    has_out = "flow_out" in df.columns   
 
-    """
-    has_in  = "phys_flow_in"  in df.columns
-    has_out = "phys_flow_out" in df.columns
- 
     if has_in or has_out:
-        # Shape B — bidirectional. Build two halves and concat.
         halves = []
- 
         if has_in:
-            inbound = df[["timestamp_utc", "region", "phys_flow_in"]].copy()
-            inbound = inbound.dropna(subset=["phys_flow_in"])
+            inbound = df[["timestamp_utc", "region", "flow_in"]].copy()
+            inbound = inbound.dropna(subset=["flow_in"])
             inbound = inbound.rename(
-                columns={"region": "from_region", "phys_flow_in": value_col}
+                columns={"region": "from_region", "flow_in": value_col}
             )
             inbound["to_region"] = "DK1"
             halves.append(inbound[["timestamp_utc", "from_region", "to_region", value_col]])
- 
         if has_out:
-            outbound = df[["timestamp_utc", "region", "phys_flow_out"]].copy()
-            outbound = outbound.dropna(subset=["phys_flow_out"])
+            outbound = df[["timestamp_utc", "region", "flow_out"]].copy()
+            outbound = outbound.dropna(subset=["flow_out"])
             outbound = outbound.rename(
-                columns={"region": "to_region", "phys_flow_out": value_col}
+                columns={"region": "to_region", "flow_out": value_col}
             )
             outbound["from_region"] = "DK1"
             halves.append(outbound[["timestamp_utc", "from_region", "to_region", value_col]])
- 
         return pd.concat(halves, axis=0, ignore_index=True)
- 
-    # Shape A — legacy single-column. Original behavior preserved verbatim.
+
+    # Legacy single-column path unchanged
     non_meta = [c for c in df.columns if c not in ("timestamp_utc", "region")]
     if non_meta:
         df = df.rename(columns={non_meta[0]: value_col})

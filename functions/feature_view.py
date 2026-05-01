@@ -47,9 +47,12 @@ def _build_sql(config: FeatureViewConfig) -> str:
 
     # Cross-border value columns expand into one column per neighbor.
     cb_flow_cols = ",\n            ".join(
-        f"MAX(CASE WHEN pf.from_region = '{n}' THEN pf.flow_mw END) "
-        f"AS flow_from_{_safe_col(n)}"
-        for n in CROSS_BORDER_NEIGHBORS
+    f"COALESCE(MAX(CASE WHEN from_region = '{n}' AND to_region = '{target}' "
+    f"THEN flow_mw END), 0) "
+    f"- COALESCE(MAX(CASE WHEN from_region = '{target}' AND to_region = '{n}' "
+    f"THEN flow_mw END), 0) "
+    f"AS net_flow_{_safe_col(n)}"
+    for n in CROSS_BORDER_NEIGHBORS
     )
     cb_sched_cols = ",\n            ".join(
         f"MAX(CASE WHEN st.from_region = '{n}' THEN st.flow_mw END) "
@@ -136,12 +139,13 @@ def _build_sql(config: FeatureViewConfig) -> str:
  
     -- 3. Cross-border facts pivoted DK1-as-destination → wide
     cb_flows AS (
-        SELECT
-            pf.timestamp_utc,
-            {cb_flow_cols}
-        FROM physical_flows pf
-        WHERE pf.to_region = '{target}'
-        GROUP BY pf.timestamp_utc
+    SELECT
+        timestamp_utc,
+        {cb_flow_cols}
+    FROM physical_flows
+    WHERE '{target}' IN (from_region, to_region)
+      AND EXTRACT(MINUTE FROM timestamp_utc) = 0
+    GROUP BY timestamp_utc
     ),
     cb_sched AS (
         SELECT

@@ -73,7 +73,12 @@ ZONE_LABELS = {
     "10Y1001A1001A47J": "SE4",
 }
 
-CROSS_BORDER_FLOW_DIRS = {"physical_transmissions", "physical_transsmisions", "physical_transmisions"} #I messed up the naming in a few places
+CROSS_BORDER_FLOW_DIRS = {
+    "physical_transmissions",  
+    "physical_transsmisions",  
+    "physical_transmisions",   
+    "schedule_transmision",    
+} #bad spelling in the raw data folders
 
 FOLDER_REGION_CANONICAL = {
     "DE": "DE_LU",
@@ -305,30 +310,18 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
 
 def _rename_flow_columns(df: pd.DataFrame, target_zone: str = "DK1") -> pd.DataFrame:
     """
-    Collapse direction-encoded flow columns into the canonical
-    phys_flow_in / phys_flow_out schema.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Output of pd.concat over per-XML DataFrames.
-    target_zone : str
-        The zone treated as DK1-equivalent for the in/out distinction.
-        Default: "DK1".
- 
-    Returns
-    -------
-    pd.DataFrame
-        Same frame with renamed columns.
+    Collapse direction-encoded cross-border columns into the canonical
+    flow_in / flow_out schema, regardless of the doc type prefix.
     """
     rename_map: dict[str, str] = {}
+    target_in_suffix  = f"_to_{target_zone}"
+    target_out_prefix_marker = f"_{target_zone}_to_"
+
     for col in df.columns:
-        if not col.startswith("phys_flow_"):
-            continue
-        if col.endswith(f"_to_{target_zone}"):
-            rename_map[col] = "phys_flow_in"
-        elif col.startswith(f"phys_flow_{target_zone}_to_"):
-            rename_map[col] = "phys_flow_out"
+        if col.endswith(target_in_suffix):
+            rename_map[col] = "flow_in"
+        elif target_out_prefix_marker in col:
+            rename_map[col] = "flow_out"
     return df.rename(columns=rename_map) if rename_map else df
 
 #endregion
