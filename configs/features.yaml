@@ -1,19 +1,22 @@
 # =============================================================================
-# Feature engineering config for DK1 day-ahead price forecasting.
+# Feature engineering config for DK1 day-ahead price forecasting (Phase 2).
 #
-# Aligned to the actual columns of vw_dk1_hourly_features. Adjusting any
-# value here invalidates `features_dk1_hourly.parquet` and requires a
-# full rebuild via `scripts/build_features.py`.
+# Aligned to the cleaned vw_dk1_hourly_features (106 cols) after the
+# Phase 1 fixes for solar/hydro/waste null semantics, cross-zone load
+# forecasts, cross-zone generation actuals (DE-LU + NO2), and dropping
+# of structurally-absent NTC and high-null scheduled flows.
 #
 # Sources for design choices:
-# - Lag set {24, 48, 72, 168} — Lago et al. (2021) §3.4, §4.2; the
-#   canonical EPF specification used in the open benchmark.
+# - Lag set {24, 48, 72, 168} — Lago et al. (2021) §3.4, §4.2; canonical
+#   EPF spec used in the open benchmark.
 # - Future-known vs. lagged-only discipline — Lago et al. (2021) §3.5
-#   warns that confusing forecasts with realized actuals is the
-#   dominant EPF leakage bug.
-# - Cross-zone weather/RES exogenous — Lago et al. (2021) §3.4 includes
-#   exogenous variables from neighbouring zones because price coupling
-#   in Day-Ahead markets propagates supply shocks across borders.
+#   (leakage is the dominant EPF reproducibility bug).
+# - Per-group null-fill, 168h cap on at-hour features — Lago et al.
+#   (2021) §3.4 on ENTSOE publication-driven missingness; weekly cycle
+#   matches NTC/scheduled-flow re-publication cadence.
+# - Cross-zone exogenous — Lago et al. (2021) §3.4: neighbouring-zone
+#   forecasts and generation are admissible because price coupling
+#   propagates supply/demand shocks across borders.
 # =============================================================================
 
 # region: target & key
@@ -22,25 +25,47 @@ index_col:  timestamp_utc
 region:     DK1
 # endregion
 
+# region: build window
+# Train: 2019-02-01 → 2024-12-31 (~6 years)
+# Test:  2025-01-01 → 2025-06-30 (H1 2025, locked in Step 3)
+# Weather actuals end at 2026-01-01, so the window cannot be extended
+# without refreshing ERA5/Open-Meteo data.
+
+# start: "2019-02-01T00:00:00Z"
+# end:   "2025-06-30T23:00:00Z"
+
+#test
+start: "2024-01-01T00:00:00Z"
+end:   "2024-02-01T00:00:00Z"
+
+output_path: "data/features/features_dk1_hourly.parquet"
+# endregion
+
 # region: lag specification (hours)
-# Applied to the target and to all "*_lagged_only" columns below.
-price_lags_h: [24, 48, 72, 168]
-load_lags_h:  [24, 48, 168]
-gen_lags_h:   [24, 168]              # DK1 generation actuals (all gen_dk1_*)
-flow_lags_h:  [24]                   # net_flow_* are realized; lag-only
+# Applied to the target and to all "*_columns_to_lag" lists below.
+price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
+load_lags_h:  [24, 48, 168]          # daily + weekly seasonality
+gen_lags_h:   [24, 168]              # daily + weekly seasonality
+flow_lags_h:  [24]                   # net flows are realized; daily lag suffices
 # endregion
 
 # region: future-known exogenous (read at forecast hour h, no shift)
 # These are PUBLISHED before day-ahead gate closure (12:00 CET, day d-1)
-# and are therefore admissible without a lag.
+# and are admissible without a lag.
 
-# DK1 load forecast (only DK1's is in the view)
-future_known_load_forecast:
+# Cross-zone load forecasts (added to view in Step 4)
+future_known_load_forecasts:
   - dk1_load_forecast_mw
+  - dk2_load_forecast_mw
+  - de_lu_load_forecast_mw
+  - no2_load_forecast_mw
+  - nl_load_forecast_mw
+  - se3_load_forecast_mw
 
-# RES forecasts: solar + wind (onshore/offshore) for all 6 zones.
-# Cross-zone RES forecasts matter because Nord Pool / DE-LU coupling
-# means a wind surplus in DE-LU depresses DK1 prices via interconnectors.
+# RES forecasts: solar + wind (onshore/offshore) for available zones.
+# NO2 and SE3-offshore RES are excluded — structurally null in the view
+# (NO2 has no published RES forecast; SE3 offshore is structurally zero
+# but is reported as null when zero in the raw publication).
 future_known_res_forecasts:
   - rf_solar_mw_dk1
   - rf_wind_offshore_mw_dk1
@@ -51,34 +76,23 @@ future_known_res_forecasts:
   - rf_solar_mw_de_lu
   - rf_wind_offshore_mw_de_lu
   - rf_wind_onshore_mw_de_lu
-  - rf_solar_mw_no2
-  - rf_wind_offshore_mw_no2
-  - rf_wind_onshore_mw_no2
   - rf_solar_mw_nl
   - rf_wind_offshore_mw_nl
   - rf_wind_onshore_mw_nl
   - rf_solar_mw_se3
-  - rf_wind_offshore_mw_se3
   - rf_wind_onshore_mw_se3
 
-# Cross-border admissible-at-hour: scheduled flows (set at gate closure)
-# and NTC (published as the day-ahead capacity envelope).
+# Cross-border at-hour: scheduled flows (set at gate closure).
+# Pruned to DE-LU + DK2 in Step 6d (NL/NO2/SE3 dropped for >50% null).
+# NTC dropped entirely — DE-LU was the only zone with any data and
+# coverage was 24% with multi-month gaps.
 future_known_cross_border:
-  - sched_from_dk2
   - sched_from_de_lu
-  - sched_from_no2
-  - sched_from_nl
-  - sched_from_se3
-  - ntc_from_dk2
-  - ntc_from_de_lu
-  - ntc_from_no2
-  - ntc_from_nl
-  - ntc_from_se3
+  - sched_from_dk2
 # endregion
 
-# region: weather features at the forecast hour (Open-Meteo serves the
-# day-d forecast issued on day d-1; future-known by construction)
-# All 6 zones included for the same coupling reason as RES forecasts.
+# region: weather features at the forecast hour (Open-Meteo issues
+# day-d forecasts on day d-1; future-known by construction)
 future_known_weather:
   - wx_temperature_2m_c_dk1
   - wx_wind_speed_10m_ms_dk1
@@ -118,34 +132,48 @@ future_known_weather:
   - wx_precipitation_mm_se3
 # endregion
 
-# region: actuals — only ever consumed via lags
-# Listed explicitly so the leakage guard can assert these names never
-# appear un-lagged in the final feature frame.
-# Sources: dk1_price_eur_mwh is the target itself (excluded from features
-# on the un-lagged side); dk1_load_actual_mw is the realized load (use
-# the forecast un-shifted instead); gen_dk1_* are realized generation;
-# net_flow_* are realized cross-border flows.
+# region: actuals — only ever consumed via lags (leakage guard list)
+# The Phase 2 leakage gate asserts these names never appear un-lagged
+# in the output frame. Sourced from the cleaned view's actuals columns.
 actuals_lagged_only:
+  # target
   - dk1_price_eur_mwh
+  # DK1 load actual
   - dk1_load_actual_mw
+  # DK1 generation actuals (10 cols after Step 5)
   - gen_dk1_biomass
-  - gen_dk1_fossil_brown_coal
-  - gen_dk1_fossil_coal_gas
   - gen_dk1_fossil_gas
   - gen_dk1_fossil_hard_coal
   - gen_dk1_fossil_oil
-  - gen_dk1_geothermal
-  - gen_dk1_hydro_pumped
   - gen_dk1_hydro_river
-  - gen_dk1_hydro_reservoir
-  - gen_dk1_marine
-  - gen_dk1_nuclear
   - gen_dk1_other_renewable
   - gen_dk1_solar
   - gen_dk1_waste
   - gen_dk1_wind_offshore
   - gen_dk1_wind_onshore
-  - gen_dk1_other
+  # DE-LU generation actuals (15 cols after Step 5b)
+  - gen_de_lu_biomass
+  - gen_de_lu_fossil_brown_coal
+  - gen_de_lu_fossil_gas
+  - gen_de_lu_fossil_hard_coal
+  - gen_de_lu_fossil_oil
+  - gen_de_lu_geothermal
+  - gen_de_lu_hydro_pumped
+  - gen_de_lu_hydro_river
+  - gen_de_lu_hydro_reservoir
+  - gen_de_lu_nuclear
+  - gen_de_lu_other_renewable
+  - gen_de_lu_solar
+  - gen_de_lu_waste
+  - gen_de_lu_wind_offshore
+  - gen_de_lu_wind_onshore
+  # NO2 generation actuals (5 cols after Step 5b)
+  - gen_no2_hydro_pumped
+  - gen_no2_hydro_river
+  - gen_no2_hydro_reservoir
+  - gen_no2_waste
+  - gen_no2_wind_onshore
+  # cross-border net flows (realized)
   - net_flow_dk2
   - net_flow_de_lu
   - net_flow_no2
@@ -154,15 +182,18 @@ actuals_lagged_only:
 # endregion
 
 # region: which subset of actuals to actually lag (others dropped)
-# Many DK1 generation columns are sparse-zero (geothermal, marine, nuclear
-# in DK1 are structurally zero — DK has no nuclear and minimal hydro).
-# Lagging structural zeros wastes feature dimensions and adds noise to
-# LASSO's selection problem (Lago et al. 2021 §4.2 LEAR feature pruning).
-# Keep only the columns that carry signal in DK1.
+# Pruning rationale: actuals lists above are exhaustive for the
+# leakage guard, but only signal-bearing columns are lagged into
+# features. Structural near-zeros and very sparse columns are
+# excluded (Lago et al. 2021 §4.2 LEAR feature pruning).
+
 load_columns_to_lag:
   - dk1_load_actual_mw
 
-gen_columns_to_lag:
+# DK1 generation lags: only the volume sources matter for price.
+# Dropped: fossil_oil (sparse peaker), hydro_river (dropped — DK1
+# hydro is structurally tiny).
+gen_columns_to_lag_dk1:
   - gen_dk1_solar
   - gen_dk1_wind_offshore
   - gen_dk1_wind_onshore
@@ -171,6 +202,27 @@ gen_columns_to_lag:
   - gen_dk1_biomass
   - gen_dk1_waste
   - gen_dk1_other_renewable
+
+# DE-LU generation lags: marginal fuel mix drives DE-LU price, which
+# couples to DK1. Keep the volume sources and the marginal-cost types
+# (gas, hard_coal, brown_coal, nuclear pre-2023). Drop low-volume types.
+gen_columns_to_lag_de_lu:
+  - gen_de_lu_solar
+  - gen_de_lu_wind_offshore
+  - gen_de_lu_wind_onshore
+  - gen_de_lu_fossil_gas
+  - gen_de_lu_fossil_hard_coal
+  - gen_de_lu_fossil_brown_coal
+  - gen_de_lu_nuclear
+  - gen_de_lu_biomass
+  - gen_de_lu_hydro_reservoir
+
+# NO2 generation lags: hydro reservoir is the price-relevant driver
+# (export pressure into DK1 via NordLink/Skagerrak).
+gen_columns_to_lag_no2:
+  - gen_no2_hydro_reservoir
+  - gen_no2_hydro_river
+  - gen_no2_wind_onshore
 
 flow_columns_to_lag:
   - net_flow_dk2
@@ -180,10 +232,7 @@ flow_columns_to_lag:
   - net_flow_se3
 # endregion
 
-# region: calendar (already in the view — passthrough only)
-# These are computed in functions/feature_view.py and carried through as-is.
-# The calendar/ module of the features package is unused on the build path
-# but kept for ad-hoc analysis (e.g., notebook exploration).
+# region: calendar passthrough (already computed in feature_view.py)
 calendar_passthrough:
   - hour
   - dow
@@ -197,10 +246,36 @@ calendar_passthrough:
 weather_source_col: weather_source
 # endregion
 
-# region: build window & I/O
-# `start` is chosen so the longest lag (168h) has full warm-up before
-# the first usable row.
-start: "2019-01-01T00:00:00Z"
-end:   null                          # null => use max(timestamp_utc) in the view
-output_path: "data/features/features_dk1_hourly.parquet"
+# region: null-fill strategy (per-group, applied BEFORE lags)
+# Each entry is a glob-pattern -> {method, max_consecutive_hours}.
+# Applied to the view's at-hour columns before lag construction so
+# downstream lags inherit the filled values.
+#
+# 'ffill' = forward-fill within max_consecutive_hours of the last
+#           non-null value; gaps wider than the cap remain NaN and
+#           the no-NaN gate will flag them.
+# 'zero'  = replace null with 0 (for columns where null semantically
+#           means zero — already done in the view for solar/hydro/waste,
+#           but kept available for the builder).
+#
+# Source: Lago et al. (2021) §3.4 — 168h (1 week) is the standard cap
+# matching ENTSOE's NTC/scheduled-flow re-publication cycle.
+fill_strategies:
+  # Cross-border: DE-LU has 23.7% null clustered into multi-day gaps,
+  # DK2 has 42.6% — both benefit from a week of forward-fill.
+  "sched_from_*":      {method: ffill, max_consecutive_hours: 168}
+  # Net flows: 8.1% null, mostly short publication gaps.
+  "net_flow_*":        {method: ffill, max_consecutive_hours: 168}
+  # Weather: 1.3% null all from the 2026-01 boundary, but a few short
+  # gaps may exist. Atmospheric continuity makes ffill safe at 168h.
+  "wx_*":              {method: ffill, max_consecutive_hours: 168}
+  # RES forecasts: ~0.5–8% null depending on zone, all publication gaps.
+  "rf_*":              {method: ffill, max_consecutive_hours: 168}
+  # Load forecasts: <0.5% null, short publication gaps.
+  "*_load_forecast_mw": {method: ffill, max_consecutive_hours: 168}
+  # Load + generation actuals: lagged-only, but fill before lagging
+  # so the lagged feature has a value rather than propagating nulls
+  # through the lag operation.
+  "dk1_load_actual_mw": {method: ffill, max_consecutive_hours: 168}
+  "gen_*":             {method: ffill, max_consecutive_hours: 168}
 # endregion

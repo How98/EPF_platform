@@ -13,8 +13,13 @@ DEFAULT_TARGET_REGION: Final[str] = "DK1"
 LOAD_FORECAST_ZONES: Final[tuple[str, ...]] = ("DK1", "DK2", "DE_LU", "NO2", "NL", "SE3")
 WEATHER_SOURCE_CUTOFF: Final[str] = "2022-11-24 00:00:00+00:00" # timestamp when the data switches from ERA5 proxy to Open-Meteo
 CROSS_BORDER_NEIGHBORS: Final[tuple[str, ...]] = ("DK2", "DE_LU", "NO2", "NL", "SE3")
-SCHED_FLOW_NEIGHBORS: Final[tuple[str, ...]] = ("DK2", "DE_LU", "NO2", "NL")
-NTC_NEIGHBORS: Final[tuple[str, ...]] = ("DE_LU")
+# ENTSOE scheduled transmissions to DK1: dropped NL (57% null after
+# forward-fill) and NO2 (57% null) — publication-driven missingness
+SCHED_FLOW_NEIGHBORS: Final[tuple[str, ...]] = ("DK2", "DE_LU")
+
+# ENTSOE NTC publication for DK1 is too sparse to be useful: DE-LU has
+# only ~24% coverage in 2019-2024 and gaps span months at a time.
+NTC_NEIGHBORS: Final[tuple[str, ...]] = ()
 WEATHER_ZONES: Final[tuple[str, ...]] = ("DK1", "DK2", "DE_LU", "NO2", "NL", "SE3")
 #full ENTSOE options
 GENERATION_COLUMNS_ALL: Final[tuple[str, ...]] = (
@@ -97,6 +102,23 @@ def _build_sql(config: FeatureViewConfig) -> str:
         f"AS ntc_from_{_safe_col(n)}"
         for n in NTC_NEIGHBORS
     )
+    # Forward-fill column expressions: fall back to the most recent
+    # non-null value within a 24-row window (≈24h on hourly data).
+    cb_sched_ffill_cols = ",\n            ".join(
+        f"COALESCE(sched_from_{_safe_col(n)}, "
+        f"LAST_VALUE(sched_from_{_safe_col(n)} IGNORE NULLS) OVER ("
+        f"ORDER BY timestamp_utc ROWS BETWEEN 24 PRECEDING AND CURRENT ROW"
+        f")) AS sched_from_{_safe_col(n)}"
+        for n in SCHED_FLOW_NEIGHBORS
+    )
+    cb_ntc_ffill_cols = ",\n            ".join(
+        f"COALESCE(ntc_from_{_safe_col(n)}, "
+        f"LAST_VALUE(ntc_from_{_safe_col(n)} IGNORE NULLS) OVER ("
+        f"ORDER BY timestamp_utc ROWS BETWEEN 24 PRECEDING AND CURRENT ROW"
+        f")) AS ntc_from_{_safe_col(n)}"
+        for n in NTC_NEIGHBORS
+    )
+
     def _gen_cols_for_zone(zone: str) -> str:
         """Build SELECT fragment for one zone's generation columns."""
         cols = GENERATION_COLUMNS_BY_ZONE[zone]
@@ -146,6 +168,31 @@ def _build_sql(config: FeatureViewConfig) -> str:
         for z in LOAD_FORECAST_ZONES
     )
     load_fc_zones_filter = ", ".join(f"'{z}'" for z in LOAD_FORECAST_ZONES)
+
+    # NTC CTEs are only emitted if any NTC neighbors are configured.
+    if NTC_NEIGHBORS:
+        ntc_ctes = f""",
+        cb_ntc_raw AS (
+            SELECT
+                ftc.timestamp_utc,
+                {cb_ntc_cols}
+            FROM forecasted_transfer_capacities ftc
+            WHERE ftc.to_region = '{target}'
+            AND EXTRACT(MINUTE FROM ftc.timestamp_utc) = 0
+            GROUP BY ftc.timestamp_utc
+        ),
+        cb_ntc AS (
+            SELECT
+                timestamp_utc,
+                {cb_ntc_ffill_cols}
+            FROM cb_ntc_raw
+        )"""
+        ntc_select = "        cn.* EXCLUDE (timestamp_utc),"
+        ntc_join   = "    LEFT JOIN cb_ntc          cn  USING (timestamp_utc)"
+    else:
+        ntc_ctes   = ""
+        ntc_select = ""
+        ntc_join   = ""
 
     sql = f"""
     {ddl_kind} {VIEW_NAME} AS
@@ -215,23 +262,23 @@ def _build_sql(config: FeatureViewConfig) -> str:
       AND EXTRACT(MINUTE FROM timestamp_utc) = 0
     GROUP BY timestamp_utc
     ),
-    cb_sched AS (
+    -- Forward-fill cross-border scheduled flows and NTC within 24h.
+    cb_sched_raw AS (
         SELECT
             st.timestamp_utc,
             {cb_sched_cols}
         FROM scheduled_transmissions st
         WHERE st.to_region = '{target}'
+          AND EXTRACT(MINUTE FROM st.timestamp_utc) = 0
         GROUP BY st.timestamp_utc
     ),
-    cb_ntc AS (
+    cb_sched AS (
         SELECT
-            ftc.timestamp_utc,
-            {cb_ntc_cols}
-        FROM forecasted_transfer_capacities ftc
-        WHERE ftc.to_region = '{target}'
-        GROUP BY ftc.timestamp_utc
+            timestamp_utc,
+            {cb_sched_ffill_cols}
+        FROM cb_sched_raw
     ),
- 
+    {ntc_ctes}
     -- 4. RES forecasts pivoted wide across DK1 + neighboring zones
     res_fc_wide AS (
         SELECT
@@ -273,7 +320,7 @@ def _build_sql(config: FeatureViewConfig) -> str:
         -- cross-border (DK1 as destination)
         cf.* EXCLUDE (timestamp_utc),
         cs.* EXCLUDE (timestamp_utc),
-        cn.* EXCLUDE (timestamp_utc),
+        {ntc_select}
  
         -- RES forecasts: DK1 + neighbors
         rf.* EXCLUDE (timestamp_utc),
@@ -289,7 +336,7 @@ def _build_sql(config: FeatureViewConfig) -> str:
     LEFT JOIN no2_gen         gno USING (timestamp_utc)
     LEFT JOIN cb_flows        cf USING (timestamp_utc)
     LEFT JOIN cb_sched        cs USING (timestamp_utc)
-    LEFT JOIN cb_ntc          cn USING (timestamp_utc)
+    {ntc_join}
     LEFT JOIN res_fc_wide     rf USING (timestamp_utc)
     LEFT JOIN weather_wide    w  USING (timestamp_utc)
     ORDER BY s.timestamp_utc;
