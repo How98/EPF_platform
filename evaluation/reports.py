@@ -1,0 +1,162 @@
+"""
+Disk persistence for `EvaluationResult` objects. Writes three artifacts
+plus a metadata file to a per-run output directory:
+
+    results/{model_name}_{run_id}/
+        forecasts.parquet         long-format per-timestamp forecasts
+        per_block_metrics.csv     per-recalibration-block metrics
+        metrics.yaml              global MAE / RMSE / sMAPE / rMAE
+        metadata.yaml             config snapshot for reproducibility
+
+"""
+
+from __future__ import annotations
+import logging
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+import pandas as pd
+import yaml
+
+from .runner import EvaluationResult
+from .splits import WalkForwardConfig
+
+LOG = logging.getLogger(__name__)
+
+FORECASTS_FILE   = "forecasts.parquet"
+PER_BLOCK_FILE   = "per_block_metrics.csv"
+METRICS_FILE     = "metrics.yaml"
+METADATA_FILE    = "metadata.yaml"
+
+# region: write
+def write_evaluation_result(
+    result: EvaluationResult,
+    cfg: WalkForwardConfig,
+    output_root: Path | str = "results",
+    run_id: str | None = None,
+) -> Path:
+    """
+    Persist an EvaluationResult to disk under a per-run directory.
+    """
+    if run_id is None:
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+    out_dir = Path(output_root) / f"{result.model_name}_{run_id}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    LOG.info("Writing run artifacts to %s", out_dir)
+
+    # 1. Forecasts — parquet preserves dtypes (timestamps, ints, floats)
+    forecasts_path = out_dir / FORECASTS_FILE
+    result.forecasts.to_parquet(forecasts_path, engine="pyarrow")
+
+    # 2. Per-block metrics — CSV is fine here; the dtypes are simple
+    per_block_path = out_dir / PER_BLOCK_FILE
+    result.per_block_metrics.to_csv(per_block_path, index=False)
+
+    # 3. Global metrics — YAML, with float() casts to avoid numpy-float
+    metrics_path = out_dir / METRICS_FILE
+    metrics_clean = {k: float(v) for k, v in result.metrics.items()}
+    with open(metrics_path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(metrics_clean, fh, sort_keys=True)
+
+    # 4. Metadata — config snapshot + run summary.
+    metadata_path = out_dir / METADATA_FILE
+    metadata = _build_metadata(result, cfg, run_id)
+    with open(metadata_path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(metadata, fh, sort_keys=False)
+
+    LOG.info(
+        "Wrote: %s, %s, %s, %s",
+        FORECASTS_FILE, PER_BLOCK_FILE, METRICS_FILE, METADATA_FILE,
+    )
+    return out_dir
+# endregion
+
+
+# region: load (round-trip for Phase 6)
+def load_evaluation_result(run_dir: Path | str) -> EvaluationResult:
+    """
+    Inverse of `write_evaluation_result`. Reads the four files back
+    into an `EvaluationResult`.
+    """
+    run_dir = Path(run_dir)
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
+
+    forecasts_path = run_dir / FORECASTS_FILE
+    per_block_path = run_dir / PER_BLOCK_FILE
+    metrics_path   = run_dir / METRICS_FILE
+    metadata_path  = run_dir / METADATA_FILE
+
+    for p in (forecasts_path, per_block_path, metrics_path):
+        if not p.exists():
+            raise FileNotFoundError(f"Required artifact missing: {p}")
+
+    # Forecasts — parquet round-trip
+    forecasts = pd.read_parquet(forecasts_path, engine="pyarrow")
+
+    # Per-block metrics — CSV round-trip; coerce timestamp cols
+    per_block = pd.read_csv(per_block_path)
+    for col in ("block_start", "block_end"):
+        if col in per_block.columns:
+            per_block[col] = pd.to_datetime(per_block[col], utc=True)
+    if "block_id" in per_block.columns:
+        per_block = per_block.set_index("block_id", drop=False)
+
+    # Metrics — YAML round-trip
+    with open(metrics_path, "r", encoding="utf-8") as fh:
+        metrics = yaml.safe_load(fh) or {}
+
+    # Model name — prefer metadata.yaml, fall back to directory parsing
+    model_name = "unknown"
+    if metadata_path.exists():
+        with open(metadata_path, "r", encoding="utf-8") as fh:
+            metadata = yaml.safe_load(fh) or {}
+        model_name = metadata.get("model_name", "unknown")
+
+    return EvaluationResult(
+        forecasts=forecasts,
+        metrics=metrics,
+        per_block_metrics=per_block,
+        model_name=model_name,
+    )
+# endregion
+
+
+# region: internals
+def _build_metadata(
+    result: EvaluationResult,
+    cfg: WalkForwardConfig,
+    run_id: str,
+) -> dict[str, Any]:
+    """
+    Assemble the metadata dict that gets dumped to metadata.yaml.
+
+    Stored as plain Python types so PyYAML emits a clean, readable file
+    with no python-object tags. Timestamps are ISO 8601 strings.
+    """
+    return {
+        "run_id":     run_id,
+        "model_name": result.model_name,
+        "written_at_utc": datetime.now(timezone.utc).isoformat(),
+        "config": {
+            "train_start": cfg.train_start.isoformat(),
+            "test_start":  cfg.test_start.isoformat(),
+            "test_end":    cfg.test_end.isoformat(),
+            "recalibration_step_hours": int(cfg.recalibration_step_hours),
+            "min_train_hours":          int(cfg.min_train_hours),
+            "train_window_hours": (
+                int(cfg.train_window_hours)
+                if cfg.train_window_hours is not None
+                else None
+            ),
+        },
+        "summary": {
+            "n_forecasts": int(len(result.forecasts)),
+            "n_blocks":    int(len(result.per_block_metrics)),
+            # Cast metric values to plain floats for YAML.
+            "metrics": {k: float(v) for k, v in result.metrics.items()},
+        },
+    }
+# endregion
