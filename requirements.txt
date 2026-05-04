@@ -49,6 +49,8 @@ pytz==2026.1.post1
 PyYAML==6.0.3
 pyzmq==27.1.0
 requests==2.33.1
+scipy==1.17.1
+scypy==0.0.8
 seaborn==0.13.2
 six==1.17.0
 stack-data==0.6.3
