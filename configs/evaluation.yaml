@@ -21,7 +21,7 @@ walk_forward:
 
 artifact:
   # Path to the Phase 2 feature parquet, relative to project root.
-  path: 'data/features/dk1_features_v1.parquet'
+  path: 'data/features/features_dk1_hourly.parquet'
 
   # The target column to forecast.
   target_col: 'dk1_price_eur_mwh'

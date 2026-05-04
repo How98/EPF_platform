@@ -14,16 +14,18 @@ The runner is the convergence point of the harness:
     model.fit/predict -> the thing under test
 
 """
-
 from __future__ import annotations
+# import sys
+# from pathlib import Path
+# sys.path.insert(0, str(Path(__file__).parent.parent))
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 import numpy as np
 import pandas as pd
-from benchmarks import naive_last_week
-from metrics import all_metrics
-from splits import WalkForwardConfig, iterate_walk_forward
+from .benchmarks import naive_last_week
+from .metrics import all_metrics
+from .splits import WalkForwardConfig, iterate_walk_forward
 
 LOG = logging.getLogger(__name__)
 

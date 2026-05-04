@@ -18,6 +18,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent.parent))
 from features.build_features import FeatureConfig, build_feature_frame
 
 # region: logging
