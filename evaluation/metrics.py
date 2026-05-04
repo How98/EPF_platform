@@ -119,7 +119,6 @@ def rmae(y_true: ArrayLike, y_pred: ArrayLike, y_naive: ArrayLike) -> float:
     return mae_model / mae_naive
 # endregion
 
-
 # region: aggregator
 def all_metrics(y_true: ArrayLike, y_pred: ArrayLike, y_naive: ArrayLike | None = None) -> dict[str, float]:
     """
