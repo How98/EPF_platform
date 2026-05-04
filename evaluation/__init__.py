@@ -1,0 +1,87 @@
+"""
+evaluation
+==========
+
+Phase 3 walk-forward evaluation harness for day-ahead electricity price
+forecasting (DK1 bidding zone).
+
+This package provides a methodologically rigorous test bed for
+comparing forecasting models. The design follows Lago et al. (2021)
+§3.7 (walk-forward + recalibration), §6.1 (the four EPF metrics), and
+§6.3 (Diebold-Mariano significance testing).
+"""
+
+from __future__ import annotations
+
+# region: configuration & split iteration
+from .splits import (
+    WalkForwardConfig,
+    iterate_walk_forward,
+)
+# endregion
+
+# region: metrics
+from .metrics import (
+    mae,
+    rmse,
+    smape,
+    rmae,
+    all_metrics,
+)
+# endregion
+
+# region: benchmarks
+from .benchmarks import (
+    naive_last_week,
+    NaiveLastWeekModel,
+    NAIVE_LAG_HOURS,
+)
+# endregion
+
+# region: statistical tests
+from .statistics import (
+    diebold_mariano,
+)
+# endregion
+
+# region: orchestration
+from .runner import (
+    ModelProtocol,
+    EvaluationResult,
+    run_evaluation,
+)
+# endregion
+
+# region: persistence
+from .reports import (
+    write_evaluation_result,
+    load_evaluation_result,
+)
+# endregion
+
+
+# Public API surface — keeps `from evaluation import *` predictable and
+__all__ = [
+    # Configuration & splits
+    "WalkForwardConfig",
+    "iterate_walk_forward",
+    # Metrics
+    "mae",
+    "rmse",
+    "smape",
+    "rmae",
+    "all_metrics",
+    # Benchmarks
+    "naive_last_week",
+    "NaiveLastWeekModel",
+    "NAIVE_LAG_HOURS",
+    # Statistical tests
+    "diebold_mariano",
+    # Orchestration
+    "ModelProtocol",
+    "EvaluationResult",
+    "run_evaluation",
+    # Persistence
+    "write_evaluation_result",
+    "load_evaluation_result",
+]
