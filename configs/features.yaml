@@ -31,12 +31,12 @@ region:     DK1
 # Weather actuals end at 2026-01-01, so the window cannot be extended
 # without refreshing ERA5/Open-Meteo data.
 
-# start: "2019-02-01T00:00:00Z"
-# end:   "2025-06-30T23:00:00Z"
+start: "2019-02-01T00:00:00Z"
+end:   "2025-06-30T23:00:00Z"
 
 #test
-start: "2024-01-01T00:00:00Z"
-end:   "2024-02-01T00:00:00Z"
+# start: "2024-03-01T00:00:00Z"
+# end:   "2024-04-01T00:00:00Z"
 
 output_path: "data/features/features_dk1_hourly.parquet"
 # endregion
@@ -82,13 +82,16 @@ future_known_res_forecasts:
   - rf_solar_mw_se3
   - rf_wind_onshore_mw_se3
 
-# Cross-border at-hour: scheduled flows (set at gate closure).
-# Pruned to DE-LU + DK2 in Step 6d (NL/NO2/SE3 dropped for >50% null).
-# NTC dropped entirely — DE-LU was the only zone with any data and
-# coverage was 24% with multi-month gaps.
-future_known_cross_border:
-  - sched_from_de_lu
-  - sched_from_dk2
+# Cross-border at-hour: empty.
+# Scheduled flows (sched_from_*) were dropped after the Step 11 build
+# revealed that sched_from_dk2 (40% null) and sched_from_de_lu (21% null)
+# had publication gaps concentrated in the 2019-2022 ERA5 period,
+# wiping out 4 years of training data via the no-NaN gate.
+# Net flows (net_flow_*, lagged) and load/RES forecasts already capture
+# cross-border information content. Lago et al. (2021) §3.4 notes that
+# scheduled flows are commonly excluded from EPF features for this reason.
+# NTC dropped earlier (Step 6d) for the same reason.
+future_known_cross_border: []
 # endregion
 
 # region: weather features at the forecast hour (Open-Meteo issues
@@ -263,7 +266,7 @@ weather_source_col: weather_source
 fill_strategies:
   # Cross-border: DE-LU has 23.7% null clustered into multi-day gaps,
   # DK2 has 42.6% — both benefit from a week of forward-fill.
-  "sched_from_*":      {method: ffill, max_consecutive_hours: 168}
+  # "sched_from_*":      {method: ffill, max_consecutive_hours: 168}
   # Net flows: 8.1% null, mostly short publication gaps.
   "net_flow_*":        {method: ffill, max_consecutive_hours: 168}
   # Weather: 1.3% null all from the 2026-01 boundary, but a few short

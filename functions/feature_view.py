@@ -290,15 +290,36 @@ def _build_sql(config: FeatureViewConfig) -> str:
     ),
  
     -- 5. Weather actuals pivoted wide across DK1 + neighboring zones.
-    --    weather_source flag derives from timestamp_utc and applies to
-    --    every zone identically (the ERA5 -> Open-Meteo cutoff is global).
+    --    Filtered to one source per row before pivoting:
+    --      timestamp_utc <  WEATHER_SOURCE_CUTOFF -> source = 'ERA5'
+    --      timestamp_utc >= WEATHER_SOURCE_CUTOFF -> source = 'OpenMeteo'
+    --
+    --    Reason: weather_actuals carries BOTH ERA5 (full historical
+    --    backfill) and OpenMeteo (forecast-issued archive) for every
+    --    timestamp. Without filtering, MAX(source) ascends to
+    --    'OpenMeteo' alphabetically and the per-zone wx_* MAX
+    --    aggregates pick non-deterministic values across the two
+    --    sources. Filtering before pivot enforces source consistency.
+    --    Source: dk1_implementation_plan.md Phase 1 design — ERA5 covers
+    --    2019..2022-11-23 (proxy gap), OpenMeteo from 2022-11-24 onward.
+    weather_filtered AS (
+        SELECT *
+        FROM weather_actuals
+        WHERE region IN ({res_zones_filter})
+          AND (
+              (timestamp_utc <  TIMESTAMPTZ '{WEATHER_SOURCE_CUTOFF}'
+                  AND source = 'ERA5')
+              OR
+              (timestamp_utc >= TIMESTAMPTZ '{WEATHER_SOURCE_CUTOFF}'
+                  AND source = 'OpenMeteo')
+          )
+    ),
     weather_wide AS (
         SELECT
             timestamp_utc,
             {wx_pivot_cols},
             MAX(source) AS weather_source
-        FROM weather_actuals
-        WHERE region IN ({res_zones_filter})
+        FROM weather_filtered
         GROUP BY timestamp_utc
     )
  

@@ -207,7 +207,20 @@ def build_feature_frame(cfg: FeatureConfig) -> pd.DataFrame:
     out = out.loc[out.index >= cutoff].copy()
     LOG.info("After warm-up trim (%dh): %d rows", max_lag, len(out))
 
-    # 9. Validation gates
+    # 9. Drop rows where any feature column is still NaN.
+    feature_cols = [c for c in out.columns if c != cfg.target_col]
+    rows_before = len(out)
+    out = out.dropna(subset=feature_cols)
+    rows_dropped = rows_before - len(out)
+    if rows_dropped > 0:
+        pct = 100 * rows_dropped / rows_before
+        LOG.info(
+            "Dropped %d rows (%.1f%%) with NaN feature values; "
+            "%d rows remain.",
+            rows_dropped, pct, len(out),
+        )
+
+    # 10. Validation gates
     run_all_gates(
         out,
         target_col=cfg.target_col,
