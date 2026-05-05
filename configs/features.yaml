@@ -32,7 +32,8 @@ region:     DK1
 # without refreshing ERA5/Open-Meteo data.
 
 start: "2019-02-01T00:00:00Z"
-end:   "2025-06-30T23:00:00Z"
+# end:   "2025-06-30T23:00:00Z" #changed to incorporate a bigger test window
+end:   "2025-12-31T23:00:00Z" 
 
 #test
 # start: "2024-03-01T00:00:00Z"
@@ -77,8 +78,8 @@ future_known_res_forecasts:
   - rf_wind_offshore_mw_de_lu
   - rf_wind_onshore_mw_de_lu
   - rf_solar_mw_nl
-  - rf_wind_offshore_mw_nl
-  - rf_wind_onshore_mw_nl
+  # - rf_wind_offshore_mw_nl
+  # - rf_wind_onshore_mw_nl
   - rf_solar_mw_se3
   - rf_wind_onshore_mw_se3
 
@@ -204,7 +205,7 @@ gen_columns_to_lag_dk1:
   - gen_dk1_fossil_hard_coal
   - gen_dk1_biomass
   - gen_dk1_waste
-  - gen_dk1_other_renewable
+  # - gen_dk1_other_renewable #removed <2% of generation with publication gaps
 
 # DE-LU generation lags: marginal fuel mix drives DE-LU price, which
 # couples to DK1. Keep the volume sources and the marginal-cost types

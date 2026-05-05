@@ -3,7 +3,8 @@ walk_forward:
   # --- Test window boundaries (ISO 8601, parsed as UTC) ---
   train_start: '2019-02-08'
   test_start:  '2025-01-01'
-  test_end:    '2025-06-30 23:00:00'
+  # test_end:    '2025-06-30 23:00:00' #change to incorporate a bigger test window for better evaluation of the models
+  test_end:    '2025-12-24 22:00:00' #changed to this data for data gaps in the last week of December 2025
 
   # --- Recalibration cadence ---
   # 168 = weekly (LEAR, LightGBM, naive)
