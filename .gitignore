@@ -12,3 +12,4 @@ TODO.txt
 .claude
 test*.py
 data/features/*
+results/*

@@ -4,6 +4,7 @@ walk_forward:
   train_start: '2019-02-08'
   test_start:  '2025-01-01'
   # test_end:    '2025-06-30 23:00:00' #change to incorporate a bigger test window for better evaluation of the models
+  # test_end: 2025-01-07 23:00:00 #small test window for debugging
   test_end:    '2025-12-24 22:00:00' #changed to this data for data gaps in the last week of December 2025
 
   # --- Recalibration cadence ---
@@ -50,7 +51,8 @@ model:
   # Which model to instantiate. Must be a key in MODEL_REGISTRY in
   # scripts/run_evaluation.py. Phase 3 only ships 'naive_last_week';
   # Phase 4 adds 'lear', 'lightgbm', 'lstm'.
-  name: 'naive_last_week'
+  # name: 'naive_last_week'
+  name: 'lear'
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).

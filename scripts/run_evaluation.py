@@ -46,6 +46,7 @@ from evaluation.benchmarks import NaiveLastWeekModel
 from evaluation.reports import write_evaluation_result
 from evaluation.runner import ModelProtocol, run_evaluation
 from evaluation.splits import WalkForwardConfig
+from models.base import ModelConfig, get_forecaster
 from models.lear import LEARForecaster   
 
 
@@ -136,24 +137,13 @@ def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
     )
 
 
-def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
+def instantiate_model(model_cfg: dict, full_cfg: dict) -> "ModelProtocol":
     """
-    Look up the named model in MODEL_REGISTRY and call its factory.
+    Build a forecaster via models.base._REGISTRY (populated by the
+    @register decorator on each concrete subclass).
     """
     name = model_cfg["name"]
-    if name not in MODEL_REGISTRY:
-        raise ValueError(
-            f"Unknown model {name!r}. Available: {sorted(MODEL_REGISTRY)}."
-        )
-    factory = MODEL_REGISTRY[name]
-
-    # Naive baseline takes no args; concrete models take a ModelConfig
-    if name == "naive_last_week":
-        return factory()
-
-    # Build ModelConfig with model-specific params section
-    from models.base import ModelConfig
-    params = full_cfg.get(name, {})  
+    params = full_cfg.get(name, {})
     seed = int(model_cfg.get("random_seed") or params.get("seed", 42))
     cfg = ModelConfig(
         name=name,
@@ -161,7 +151,7 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
         target_col=full_cfg["artifact"]["target_col"],
         params=params,
     )
-    return factory(cfg)
+    return get_forecaster(name, cfg)
 # endregion
 
 

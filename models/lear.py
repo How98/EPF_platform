@@ -98,6 +98,11 @@ class _InvariantScaler:
 # endregion
 
 # region: feature reshape helpers
+_CALENDAR_CATEGORIES: dict[str, list[int]] = {
+    "dow":   list(range(7)),    # 0=Mon..6=Sun
+    "month": list(range(1, 13)),
+}
+
 def _one_hot_calendar(
     df: pd.DataFrame,
     one_hot_cols: tuple[str, ...],
@@ -107,11 +112,25 @@ def _one_hot_calendar(
     new DataFrame with one_hot_cols removed and `<col>_<value>` columns
     added (drop_first=False to retain Lago's full-dummy convention).
 
-    Uses pandas.get_dummies which is vectorized
+    Categories are *fixed* by domain (dow: 0..6, month: 1..12) so the
+    dummy schema is identical across train/test slices. Without this,
+    pd.get_dummies emits different columns for slices that don't
+    contain every category, breaking predict() schema drift checks.
     """
     present = [c for c in one_hot_cols if c in df.columns]
     if not present:
         return df
+
+    # Coerce to Categorical with full domain BEFORE get_dummies
+    df = df.copy()
+    for col in present:
+        if col in _CALENDAR_CATEGORIES:
+            df[col] = pd.Categorical(
+                df[col], categories=_CALENDAR_CATEGORIES[col], ordered=False
+            )
+        # If a column is in one_hot_cols but not in _CALENDAR_CATEGORIES,
+        # we fall through and use whatever values appear (caller's risk).
+
     return pd.get_dummies(
         df,
         columns=present,
@@ -130,21 +149,29 @@ def _split_continuous_vs_dummy(
     """
     Return (continuous_idx, dummy_idx) — column indices into the
     feature matrix. Continuous columns get scaled; dummy columns
-    pass through untransformed (matching Lago's reference, which
-    excludes the 7 weekday dummies from the scaler).
+    pass through untransformed.
     """
-    binary_calendar = {"is_dst", "is_holiday"}
     one_hot_prefixes = tuple(f"{c}_" for c in one_hot_cols)
+    passthrough_set = set(passthrough_calendar)
 
     dummy_idx = []
     cont_idx = []
     for i, name in enumerate(feature_names):
         is_dummy = (
             name.startswith(one_hot_prefixes)
-            or name in binary_calendar
+            or name in passthrough_set
         )
         (dummy_idx if is_dummy else cont_idx).append(i)
     return cont_idx, dummy_idx
+
+def _drop_constant_columns(X: np.ndarray, atol: float = 1e-12) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Identify columns with zero (or near-zero) variance and return both
+    the trimmed matrix and the boolean keep-mask.
+    """
+    col_std = X.std(axis=0)
+    keep = col_std > atol
+    return X[:, keep], keep
 # endregion
 
 # region: LEARForecaster
@@ -182,6 +209,7 @@ class LEARForecaster(BaseForecaster):
         # Hash of the training feature schema; fit() vs predict() schema
         # mismatch is caught early.
         self._feature_schema: tuple[str, ...] | None = None
+        self._keep_masks: dict[int, np.ndarray] = {}
 
     # region: ModelProtocol surface (used by runner)
     def fit(  # type: ignore[override]
@@ -328,6 +356,18 @@ class LEARForecaster(BaseForecaster):
 
         if len(y) == 0:
             raise ValueError("LEAR.fit received empty training set after NaN-target drop.")
+        
+        n_features = X.shape[1]
+        min_rows_per_hour = n_features + 10  # +10 safety margin for AIC
+        min_total_rows = min_rows_per_hour * 24
+        if len(y) < min_total_rows:
+            raise ValueError(
+                f"LEAR.fit: training window too short. "
+                f"Got {len(y)} rows total ({len(y) // 24} per hour); "
+                f"need >= {min_total_rows} ({min_rows_per_hour} per hour) "
+                f"for AIC noise-variance estimation with {n_features} features. "
+                f"Increase evaluation.yaml's min_train_hours / train_window_hours."
+            )
 
         # Reset state (cold restart per recalibrate())
         self._models.clear()
@@ -337,10 +377,13 @@ class LEARForecaster(BaseForecaster):
         for h in range(24):
             mask = hours == h
             n_h = mask.sum()
-            if n_h < 10:
-                # Pathological: too few rows for hour h. 
-                LOG.warning("LEAR.fit: only %d rows for hour=%d; skipping", n_h, h)
-                continue
+            if n_h <= n_features:
+                raise ValueError(
+                    f"LEAR.fit: hour={h} has only {n_h} rows but the "
+                    f"design matrix has {n_features} features. "
+                    f"(rule of thumb: >= {n_features * 24} total rows = "
+                    f"{n_features * 24 // 24} days minimum)."
+                )
 
             X_h = X[mask]
             y_h = y[mask]
@@ -349,24 +392,28 @@ class LEARForecaster(BaseForecaster):
             x_scaler = _InvariantScaler().fit(X_h[:, cont_idx])
             X_h_scaled = X_h.copy()
             X_h_scaled[:, cont_idx] = x_scaler.transform(X_h[:, cont_idx])
-            # Dummies pass through untouched
+
+            # Drop columns that are constant within this hour's slice
+            X_h_pruned, keep_mask = _drop_constant_columns(X_h_scaled)
 
             # Per-hour y scaler
             y_scaler = _InvariantScaler().fit(y_h.reshape(-1, 1))
             y_h_scaled = y_scaler.transform(y_h.reshape(-1, 1)).ravel()
 
-            # Stage 1: alpha selection on the LARS path
+            # Stage 1: alpha selection on the LARS path (with effective p < n_h)
             ic = LassoLarsIC(criterion=criterion, max_iter=max_iter)
-            ic.fit(X_h_scaled, y_h_scaled)
+            ic.fit(X_h_pruned, y_h_scaled)
             alpha_star = float(ic.alpha_)
 
-            # Stage 2: refit with coordinate-descent Lasso
+            # Stage 2: refit with coordinate-descent Lasso on same pruned space
             model = Lasso(alpha=alpha_star, max_iter=max_iter)
-            model.fit(X_h_scaled, y_h_scaled)
+            model.fit(X_h_pruned, y_h_scaled)
 
             self._models[h] = model
             self._x_scalers[h] = x_scaler
             self._y_scalers[h] = y_scaler
+            # cache per-hour keep mask for predict
+            self._keep_masks[h] = keep_mask
 
         # Cache resolved schema for predict-time validation
         self._feature_names = list(prep.feature_names)
@@ -411,8 +458,9 @@ class LEARForecaster(BaseForecaster):
             X_h_scaled[:, self._cont_idx] = self._x_scalers[h].transform(
                 X_h[:, self._cont_idx]
             )
+            X_h_pruned = X_h_scaled[:, self._keep_masks[h]]
 
-            y_h_scaled = model.predict(X_h_scaled)
+            y_h_scaled = model.predict(X_h_pruned)
             y_h = self._y_scalers[h].inverse_transform(
                 y_h_scaled.reshape(-1, 1)
             ).ravel()
