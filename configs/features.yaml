@@ -50,6 +50,54 @@ gen_lags_h:   [24, 168]              # daily + weekly seasonality
 flow_lags_h:  [24]                   # net flows are realized; daily lag suffices
 # endregion
 
+# region: exogenous lag specification (hours)
+# Lago et al. (2021) §4.2 specifies D-1 and D-7 lags for exogenous
+# variables in the canonical LEAR formulation. We extend to [24, 48, 168].
+#
+# Scope: DK1 + the two strongest-coupling neighbors (DE-LU via direct
+# interconnection, NO2 via NordLink/Skagerrak hydro pressure). DK2, NL,
+# SE3 future-known variables remain at-hour only — their cross-zone
+# coupling to DK1 is weaker and lagging them adds noise without strong
+# literature support.
+exogenous_lags_h: [24, 48, 168]
+
+# DK1 future-known columns to lag
+exog_columns_to_lag_dk1:
+  - dk1_load_forecast_mw
+  - rf_solar_mw_dk1
+  - rf_wind_offshore_mw_dk1
+  - rf_wind_onshore_mw_dk1
+  - wx_temperature_2m_c_dk1
+  - wx_wind_speed_10m_ms_dk1
+  - wx_wind_speed_100m_ms_dk1
+  - wx_ssrd_wm2_dk1
+  - wx_surface_pressure_hpa_dk1
+  - wx_precipitation_mm_dk1
+
+# DE-LU future-known columns to lag
+exog_columns_to_lag_de_lu:
+  - de_lu_load_forecast_mw
+  - rf_solar_mw_de_lu
+  - rf_wind_offshore_mw_de_lu
+  - rf_wind_onshore_mw_de_lu
+  - wx_temperature_2m_c_de_lu
+  - wx_wind_speed_10m_ms_de_lu
+  - wx_wind_speed_100m_ms_de_lu
+  - wx_ssrd_wm2_de_lu
+  - wx_surface_pressure_hpa_de_lu
+  - wx_precipitation_mm_de_lu
+
+# NO2 future-known columns to lag (no RES forecasts published for NO2 )
+exog_columns_to_lag_no2:
+  - no2_load_forecast_mw
+  - wx_temperature_2m_c_no2
+  - wx_wind_speed_10m_ms_no2
+  - wx_wind_speed_100m_ms_no2
+  - wx_ssrd_wm2_no2
+  - wx_surface_pressure_hpa_no2
+  - wx_precipitation_mm_no2
+# endregion
+
 # region: future-known exogenous (read at forecast hour h, no shift)
 # These are PUBLISHED before day-ahead gate closure (12:00 CET, day d-1)
 # and are admissible without a lag.

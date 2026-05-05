@@ -1,0 +1,45 @@
+# =============================================================================
+# LEAR (LASSO-Estimated Auto-Regressive) model config for DK1 day-ahead
+# price forecasting (Phase 4).
+#
+# Walk-forward iteration boundaries (train_start, test_start, test_end,
+# recalibration_step_hours, min_train_hours, train_window_hours) are
+# defined in configs/evaluation.yaml and shared with all models. This
+# file holds only LEAR-specific knobs.
+#
+# =============================================================================
+
+# region: alpha-selection
+# Two-stage: pick alpha via LARS+IC, then refit a coordinate-descent
+# Lasso at that alpha (matches the reference implementation).
+alpha_selection:
+  criterion: aic           # 'aic' or 'bic' — LassoLarsIC criterion
+  max_iter: 2500           # both LassoLarsIC and final Lasso
+# endregion
+
+# region: feature handling inside prepare_inputs
+feature_handling:
+  # One-hot encode integer calendar columns (Lago §4.2 uses 7 dow
+  # dummies; we extend to month for seasonality and keep is_dst /
+  # is_holiday as binaries, iso_week as integer to bound dimensionality)
+  one_hot_columns:
+    - dow                 # 7 columns
+    - month               # 12 columns
+
+  # Columns kept as-is (already binary or low-cardinality integer)
+  passthrough_calendar:
+    - hour
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
+# region: per-hour scalers
+# 24 independent scalers, one per hour-of-day, each fit only on rows matching that hour
+scaler:
+  scope: per_hour          # 'per_hour' or 'global'
+# endregion
+
+# region: reproducibility
+seed: 42
+# endregion

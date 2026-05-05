@@ -92,6 +92,10 @@ class FeatureConfig:
     gen_columns_to_lag_de_lu: tuple[str, ...]
     gen_columns_to_lag_no2: tuple[str, ...]
     flow_columns_to_lag: tuple[str, ...]
+    exogenous_lags_h: tuple[int, ...]
+    exog_columns_to_lag_dk1: tuple[str, ...]
+    exog_columns_to_lag_de_lu: tuple[str, ...]
+    exog_columns_to_lag_no2: tuple[str, ...]
 
     calendar_passthrough: tuple[str, ...]
     weather_source_col: str
@@ -141,6 +145,10 @@ class FeatureConfig:
             gen_columns_to_lag_de_lu=_t("gen_columns_to_lag_de_lu"),
             gen_columns_to_lag_no2=_t("gen_columns_to_lag_no2"),
             flow_columns_to_lag=_t("flow_columns_to_lag"),
+            exogenous_lags_h=_t("exogenous_lags_h"),
+            exog_columns_to_lag_dk1=_t("exog_columns_to_lag_dk1"),
+            exog_columns_to_lag_de_lu=_t("exog_columns_to_lag_de_lu"),
+            exog_columns_to_lag_no2=_t("exog_columns_to_lag_no2"),
             calendar_passthrough=_t("calendar_passthrough"),
             weather_source_col=raw["weather_source_col"],
             fill_strategies=fills,
@@ -244,11 +252,15 @@ def load_feature_artifact(path: Path | str | None = None) -> pd.DataFrame:
 # region: internals
 def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
     """
-    Map column -> lag-hours tuple. Three generation pools (DK1, DE-LU,
-    NO2) all share `gen_lags_h` per Lago et al. (2021) §4.2 (uniform
-    lag structure across exogenous actuals).
+    Map column -> lag-hours tuple. Three actuals pools (load, generation,
+    flows) carry the lagged-only EPF tradition (Lago et al. 2021 §4.2).
+    Three exogenous pools (DK1, DE-LU, NO2 future-known forecasts) add
+    the parameter-rich LEAR exogenous lag block (Lago §4.2 — D-1/D-7;
+    extended to include D-2 per Ziel & Weron 2018 §3).
     """
     spec: dict[str, tuple[int, ...]] = {cfg.target_col: cfg.price_lags_h}
+
+    # Actuals (lagged-only — no leakage)
     for col in cfg.load_columns_to_lag:
         spec[col] = cfg.load_lags_h
     for col in cfg.gen_columns_to_lag_dk1:
@@ -259,11 +271,26 @@ def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
         spec[col] = cfg.gen_lags_h
     for col in cfg.flow_columns_to_lag:
         spec[col] = cfg.flow_lags_h
+
+    # Future-known exogenous (also passed through at-hour; lagged)
+    for col in cfg.exog_columns_to_lag_dk1:
+        spec[col] = cfg.exogenous_lags_h
+    for col in cfg.exog_columns_to_lag_de_lu:
+        spec[col] = cfg.exogenous_lags_h
+    for col in cfg.exog_columns_to_lag_no2:
+        spec[col] = cfg.exogenous_lags_h
+
     return spec
 
 
 def _max_lag_hours(cfg: FeatureConfig) -> int:
-    pools = (cfg.price_lags_h, cfg.load_lags_h, cfg.gen_lags_h, cfg.flow_lags_h)
+    pools = (
+        cfg.price_lags_h,
+        cfg.load_lags_h,
+        cfg.gen_lags_h,
+        cfg.flow_lags_h,
+        cfg.exogenous_lags_h,
+    )
     return max((max(p) for p in pools if p), default=0)
 
 
@@ -281,6 +308,9 @@ def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
         + list(cfg.gen_columns_to_lag_de_lu)
         + list(cfg.gen_columns_to_lag_no2)
         + list(cfg.flow_columns_to_lag)
+        + list(cfg.exog_columns_to_lag_dk1)
+        + list(cfg.exog_columns_to_lag_de_lu)
+        + list(cfg.exog_columns_to_lag_no2)
     )
     missing = sorted(set(needed) - set(base.columns))
     if missing:
