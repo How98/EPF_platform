@@ -46,13 +46,14 @@ from evaluation.benchmarks import NaiveLastWeekModel
 from evaluation.reports import write_evaluation_result
 from evaluation.runner import ModelProtocol, run_evaluation
 from evaluation.splits import WalkForwardConfig
+from models.lear import LEARForecaster   
 
 
 # region: constants
 DEFAULT_CONFIG_PATH = Path("configs/evaluation.yaml")
 MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "naive_last_week": NaiveLastWeekModel,
-    # "lear":      LEARForecaster,        # Phase 4
+    "lear":      LEARForecaster,        # Phase 4
     # "lightgbm":  LightGBMForecaster,    # Phase 4
     # "lstm":      LSTMForecaster,        # Phase 4
 }
@@ -71,11 +72,18 @@ def load_full_config(path: Path) -> dict:
         raise ValueError(
             f"Top-level YAML in {path} must be a mapping; got {type(cfg).__name__}."
         )
+    #validation
     for required in ("walk_forward", "artifact", "output", "model"):
         if required not in cfg:
             raise ValueError(
                 f"Missing required section '{required}' in {path}."
             )
+    #merge per model config if present
+    model_name = cfg["model"]["name"]
+    model_cfg_path = Path(f"configs/{model_name}.yaml")
+    if model_cfg_path.exists():
+        with open(model_cfg_path, "r", encoding="utf-8") as fh:
+            cfg[model_name] = yaml.safe_load(fh)
     return cfg
 
 
@@ -128,14 +136,32 @@ def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
     )
 
 
-def instantiate_model(model_cfg: dict) -> ModelProtocol:
-    """Look up the named model in MODEL_REGISTRY and call its factory."""
+def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
+    """
+    Look up the named model in MODEL_REGISTRY and call its factory.
+    """
     name = model_cfg["name"]
     if name not in MODEL_REGISTRY:
         raise ValueError(
             f"Unknown model {name!r}. Available: {sorted(MODEL_REGISTRY)}."
         )
-    return MODEL_REGISTRY[name]()
+    factory = MODEL_REGISTRY[name]
+
+    # Naive baseline takes no args; concrete models take a ModelConfig
+    if name == "naive_last_week":
+        return factory()
+
+    # Build ModelConfig with model-specific params section
+    from models.base import ModelConfig
+    params = full_cfg.get(name, {})  
+    seed = int(model_cfg.get("random_seed") or params.get("seed", 42))
+    cfg = ModelConfig(
+        name=name,
+        seed=seed,
+        target_col=full_cfg["artifact"]["target_col"],
+        params=params,
+    )
+    return factory(cfg)
 # endregion
 
 
@@ -174,7 +200,7 @@ def main(args: argparse.Namespace) -> int:
             "rolling" if wf.train_window_hours else "expanding",
         )
 
-        model = instantiate_model(cfg["model"])
+        model = instantiate_model(cfg["model"], cfg)
         log.info("Model: %s", getattr(model, "name", "unknown"))
 
         # 4. Run the harness
