@@ -1,33 +1,37 @@
 """
 models/dnn.py
 
-Deep Feedforward Neural Network forecaster for DK1 day-ahead electricity
-prices.
+Per-row single-output Deep Feedforward Neural Network forecaster for
+DK1 day-ahead electricity prices.
 
-Architecture (Lago et al. 2021 §4.5; reference implementation
-github.com/jeslago/epftoolbox/blob/master/epftoolbox/models/_dnn.py):
+Architecture (Catalão et al. 2007 §3; adapted to consume the lag-rich
+feature artifact of Phase 2):
     - 2-3 hidden layers of [50..1000] neurons (Optuna-tuned)
     - Optional batch normalization between layers
     - Configurable activation: relu / elu / selu / tanh
     - Configurable dropout in [0.0..0.5]
-    - Single-shot multi-output: predicts 24-hour vector for day d+1
+    - Per-row single-output: predicts y[t] from X[t] for any hour t
     - StandardScaler on continuous features (per fold)
     - L1 (MAE) loss + Adam optimizer + early stopping
     - Optuna 50-trial Bayesian search at blocks 0 and 26
     - Optional ensemble: train N models with different seeds and average
 
-Why DNN (not LSTM)
-------------------
-Lago et al. (2021) §4.5 explicitly tests both DNN and LSTM and selects DNN
-as the canonical neural reference: with engineered lag features, the
-recurrence in LSTM offers little marginal benefit. Marcjasz et al. (2023)
-follows the same choice. See phase4_decisions.md §D.1.
+Departure from Lago et al. (2021) §4.5 multi-output reference
+-------------------------------------------------------------
+Lago's reference DNN predicts a 24-vector for day d+1 from features
+aggregated through day d. Our artifact stores per-hour features (Phase 2
+design: each row at time t carries lags + day-ahead-published exogenous
+forecasts for hour t). LEAR and LightGBM use this per-row mapping. The
+DNN here matches that contract for harness compatibility and apples-to-
+apples DM-test comparison. Per Lago et al. (2021) §4.5, the empirical
+penalty of single-output vs multi-output is ~1-2% MAE; we accept this
+for methodological consistency. Documented in phase4_decisions.md §D.2.
 
 Block counter
 -------------
 Mirrors LightGBM's mechanism (see models/lightgbm_model.py): the
 evaluation runner calls fit() per block, so block_idx is tracked via
-self._fit_call_count, incremented on each fit() invocation. retune
+self._fit_call_count, incremented on each fit() invocation. Retune
 happens when (block_idx in retune_blocks) or (best_params is None).
 """
 
@@ -37,7 +41,6 @@ from __future__ import annotations
 import logging
 import math
 import random
-from dataclasses import dataclass
 from typing import Any
 import numpy as np
 import optuna
@@ -49,7 +52,6 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 from pathlib import Path
 import sys
-
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
 
@@ -122,7 +124,6 @@ def _one_hot_calendar(
         dtype=np.int8,
     )
 
-
 def _split_continuous_vs_dummy(
     feature_names: list[str],
     one_hot_cols: tuple[str, ...],
@@ -142,87 +143,11 @@ def _split_continuous_vs_dummy(
     return cont, dummy
 # endregion
 
-# region: 24-hour panel reshape
-@dataclass(frozen=True)
-class _DailyPanel:
-    """
-    Multi-output reshape: rows where hour==0 carry the target vector for
-    that whole calendar day. X at hour=0 is the feature row at hour=0.
-
-    Attributes
-    ----------
-    X : np.ndarray
-        Shape (n_days, n_features) — features at hour=0 of each day.
-    Y : np.ndarray
-        Shape (n_days, 24) — target prices for hours 0..23 of each day.
-    day_index : pd.DatetimeIndex
-        Midnight UTC timestamp of each day. Length n_days.
-    """
-    X: np.ndarray
-    Y: np.ndarray
-    day_index: pd.DatetimeIndex
-
-def _to_daily_panel(
-    X_hourly: np.ndarray,
-    y_hourly: np.ndarray,
-    index: pd.DatetimeIndex,
-    feature_names: list[str],
-) -> _DailyPanel:
-    """
-    Group hourly rows into (day, 24-hour) panels. Days where any of the 24
-    target hours are NaN, OR where the hour=0 feature row is NaN, are
-    dropped — DNN cannot accept NaN targets in its loss.
-
-    DST handling: spring-forward days have 23 hours, fall-back has 25.
-    These days are dropped from the panel (cannot form a clean 24-vector).
-    Lago's reference does the same.
-    """
-    if "hour" not in feature_names:
-        raise KeyError("DNN multi-output reshape requires the 'hour' column.")
-    hour_idx = feature_names.index("hour")
-    hours = X_hourly[:, hour_idx].astype(np.int64)
-
-    # Floor each timestamp to its UTC date
-    dates = index.floor("D")
-    unique_dates = pd.DatetimeIndex(sorted(set(dates)))
-
-    rows_X, rows_Y, kept_dates = [], [], []
-    for d in unique_dates:
-        mask = dates == d
-        n = int(mask.sum())
-        if n != 24:
-            continue  # DST day or partial day at edges of training window
-        d_hours = hours[mask]
-        if not (d_hours == np.arange(24)).all():
-            continue  # missing or duplicated hour; drop
-        d_y = y_hourly[mask]
-        if not np.isfinite(d_y).all():
-            continue  # NaN target -> drop the day
-
-        # Feature row at hour=0
-        d_X_at_0 = X_hourly[mask][0]
-        if not np.isfinite(d_X_at_0).all():
-            continue
-
-        rows_X.append(d_X_at_0)
-        rows_Y.append(d_y)
-        kept_dates.append(d)
-
-    if not rows_X:
-        raise ValueError("Daily-panel reshape produced 0 valid days.")
-
-    return _DailyPanel(
-        X=np.stack(rows_X, axis=0),
-        Y=np.stack(rows_Y, axis=0),
-        day_index=pd.DatetimeIndex(kept_dates),
-    )
-# endregion
-
 # region: PyTorch model
 class _DNNModule(nn.Module):
     """
     Feedforward MLP. Layer block:  Linear -> [BatchNorm] -> Activation -> Dropout
-    Output head: Linear(_, 24) — one neuron per hour of day d+1.
+    Output head: Linear(_, 1) — single neuron emitting the price forecast.
     """
 
     _ACTIVATIONS: dict[str, type[nn.Module]] = {
@@ -240,7 +165,6 @@ class _DNNModule(nn.Module):
         dropout_rate: float,
         batch_normalization: bool,
         activation: str,
-        n_outputs: int = 24,
     ) -> None:
         super().__init__()
         if activation not in self._ACTIVATIONS:
@@ -258,11 +182,12 @@ class _DNNModule(nn.Module):
                 layers.append(nn.Dropout(dropout_rate))
             in_dim = n_neurons
 
-        layers.append(nn.Linear(in_dim, n_outputs))
+        layers.append(nn.Linear(in_dim, 1))     # single-output head
         self.net = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+        # Squeeze trailing dim so output is shape (n_rows,) not (n_rows, 1)
+        return self.net(x).squeeze(-1)
 # endregion
 
 # region: deterministic seeding helper
@@ -282,9 +207,9 @@ def _seed_everything(seed: int, deterministic: bool) -> None:
 # region: trainer
 def _train_one(
     X_tr: np.ndarray,
-    Y_tr: np.ndarray,
+    y_tr: np.ndarray,
     X_val: np.ndarray,
-    Y_val: np.ndarray,
+    y_val: np.ndarray,
     n_features: int,
     hyperparams: dict,
     training: dict,
@@ -296,9 +221,7 @@ def _train_one(
     Train a single DNN with the given hyperparameters. Returns the trained
     model and the best validation MAE achieved.
 
-    Used by both the Optuna trial loop and the final fit (with locked
-    hyperparameters). Ensembling calls this multiple times with different
-    seeds.
+    Per-row single-output: y_tr and y_val are 1D arrays.
     """
     _seed_everything(seed, deterministic)
 
@@ -322,17 +245,16 @@ def _train_one(
     bs = int(hyperparams["batch_size"])
     train_ds = TensorDataset(
         torch.tensor(X_tr, dtype=torch.float32),
-        torch.tensor(Y_tr, dtype=torch.float32),
+        torch.tensor(y_tr, dtype=torch.float32),
     )
     train_loader = DataLoader(
         train_ds, batch_size=bs, shuffle=True,
         num_workers=int(training.get("num_workers", 0)),
-        # drop_last keeps batch sizes uniform;
         drop_last=True,
     )
 
     X_val_t = torch.tensor(X_val, dtype=torch.float32, device=device)
-    Y_val_t = torch.tensor(Y_val, dtype=torch.float32, device=device)
+    y_val_t = torch.tensor(y_val, dtype=torch.float32, device=device)
 
     max_epochs = int(training.get("max_epochs", 1500))
     patience = int(training.get("early_stopping_patience", 40))
@@ -356,7 +278,7 @@ def _train_one(
         model.eval()
         with torch.no_grad():
             val_pred = model(X_val_t)
-            val_mae = nn.functional.l1_loss(val_pred, Y_val_t).item()
+            val_mae = nn.functional.l1_loss(val_pred, y_val_t).item()
 
         if val_mae < best_val - 1e-6:
             best_val = val_mae
@@ -370,22 +292,16 @@ def _train_one(
     if best_state is not None:
         model.load_state_dict(best_state)
 
-    # Move to CPU for storage; predict() moves it back to device on demand
     model = model.cpu()
     return model, best_val
 # endregion
-
 
 # region: DNNForecaster
 @register("dnn")
 class DNNForecaster(BaseForecaster):
     """
-    Deep feedforward neural network forecaster — multi-output 24-hour
-    head, single-shot per-day forecasting, Optuna-tuned hyperparameters
-    re-tuned at scheduled blocks.
-
-    Block counter mirrors LightGBM (see models/lightgbm_model.py): runner
-    calls fit() per block; we increment _fit_call_count on each call.
+    Per-row single-output deep feedforward neural network forecaster.
+    Optuna-tuned hyperparameters re-tuned at scheduled blocks.
     """
     name = "dnn"
 
@@ -399,7 +315,7 @@ class DNNForecaster(BaseForecaster):
         self._best_params: dict[str, Any] | None = None
 
         # Per-fold trained state
-        self._models: list[_DNNModule] = []   # one per ensemble seed
+        self._models: list[_DNNModule] = []     # one per ensemble seed
         self._x_scaler: StandardScaler | None = None
         self._cont_idx: list[int] | None = None
         self._dummy_idx: list[int] | None = None
@@ -448,6 +364,7 @@ class DNNForecaster(BaseForecaster):
     ) -> PreparedInputs:
         """
         DNN-specific reshape: one-hot calendar columns, drop metadata.
+        Returns the standard per-row layout — same as LEAR consumes.
         """
         target_col = config.target_col
 
@@ -458,8 +375,6 @@ class DNNForecaster(BaseForecaster):
                 "weather_source must be excluded via evaluation.yaml "
                 "metadata_cols before reaching DNN.prepare_inputs."
             )
-        if "hour" not in feature_df.columns:
-            raise KeyError("DNN requires the integer 'hour' column.")
 
         params = config.params or {}
         feat_cfg = params.get("feature_handling", {})
@@ -475,7 +390,7 @@ class DNNForecaster(BaseForecaster):
             y=y,
             index=df_encoded.index,
             feature_names=list(X.columns),
-            extras={"hour": X["hour"].to_numpy(dtype=np.int8)},
+            extras={},
         )
 
     def recalibrate(
@@ -503,6 +418,8 @@ class DNNForecaster(BaseForecaster):
         device_setting = params.get("device", "auto")
         deterministic = bool(params.get("deterministic", True))
         self._device = _resolve_device(device_setting)
+        LOG.info("DNN device resolved: %s (cuda available: %s)",
+                 self._device, torch.cuda.is_available())
 
         # Resolve continuous vs dummy column indices once
         feat_cfg = params.get("feature_handling", {})
@@ -515,25 +432,33 @@ class DNNForecaster(BaseForecaster):
             ),
         )
 
-        # Reshape hourly -> (n_days, n_features) at hour=0, (n_days, 24) targets
-        panel = _to_daily_panel(prep.X, prep.y, prep.index, prep.feature_names)
-        LOG.info(
-            "DNN block_idx=%d: %d daily panels (n_features=%d)",
-            block_idx, panel.X.shape[0], panel.X.shape[1],
-        )
+        # Drop training rows where target is NaN 
+        X_full = prep.X
+        y_full = prep.y
+        finite_mask = np.isfinite(y_full)
+        if not finite_mask.all():
+            X_full = X_full[finite_mask]
+            y_full = y_full[finite_mask]
+        if len(y_full) == 0:
+            raise ValueError("DNN.fit received empty training set.")
 
-        # Chronological 90/10 split on DAYS (not hours)
+        # Chronological 90/10 split on rows (per-row, not per-day)
         val_cfg = params.get("tuning", {}).get(
             "validation", {"method": "tail_fraction", "fraction": 0.10}
         )
-        n_days = panel.X.shape[0]
-        n_val = max(int(n_days * float(val_cfg["fraction"])), 7)  # >= 1 week of days
-        if n_val >= n_days:
-            raise ValueError(f"Val size {n_val} >= train size {n_days}")
-        split = n_days - n_val
+        n = len(y_full)
+        n_val = max(int(n * float(val_cfg["fraction"])), 168)  # >= 1 week of hours
+        if n_val >= n:
+            raise ValueError(f"Val size {n_val} >= train size {n}")
+        split = n - n_val
 
-        X_tr_raw, X_val_raw = panel.X[:split], panel.X[split:]
-        Y_tr,     Y_val     = panel.Y[:split], panel.Y[split:]
+        X_tr_raw, X_val_raw = X_full[:split], X_full[split:]
+        y_tr,     y_val     = y_full[:split], y_full[split:]
+
+        LOG.info(
+            "DNN block_idx=%d: %d total rows (n_features=%d)",
+            block_idx, n, X_full.shape[1],
+        )
 
         # Per-fold StandardScaler on continuous columns only
         self._x_scaler = StandardScaler()
@@ -547,18 +472,18 @@ class DNNForecaster(BaseForecaster):
         # Tune (or reuse locked params)
         if force_tune:
             LOG.info(
-                "DNN tuning at block_idx=%d (n_trials=%d, train_days=%d, val_days=%d)",
+                "DNN tuning at block_idx=%d (n_trials=%d, train_rows=%d, val_rows=%d)",
                 block_idx,
                 int(params.get("tuning", {}).get("n_trials", 50)),
                 len(X_tr), len(X_val),
             )
             self._best_params = self._run_optuna(
-                X_tr, Y_tr, X_val, Y_val, n_features, params,
+                X_tr, y_tr, X_val, y_val, n_features, params,
             )
             LOG.info("DNN tuned params @ block_idx=%d: %s", block_idx, self._best_params)
         else:
             LOG.info(
-                "DNN block_idx=%d (reusing locked params, train_days=%d, val_days=%d)",
+                "DNN block_idx=%d (reusing locked params, train_rows=%d, val_rows=%d)",
                 block_idx, len(X_tr), len(X_val),
             )
 
@@ -567,7 +492,7 @@ class DNNForecaster(BaseForecaster):
         self._models = []
         for seed in seeds:
             model, val_mae = _train_one(
-                X_tr=X_tr, Y_tr=Y_tr, X_val=X_val, Y_val=Y_val,
+                X_tr=X_tr, y_tr=y_tr, X_val=X_val, y_val=y_val,
                 n_features=n_features,
                 hyperparams=self._best_params,
                 training=training,
@@ -585,9 +510,9 @@ class DNNForecaster(BaseForecaster):
     def _run_optuna(
         self,
         X_tr: np.ndarray,
-        Y_tr: np.ndarray,
+        y_tr: np.ndarray,
         X_val: np.ndarray,
-        Y_val: np.ndarray,
+        y_val: np.ndarray,
         n_features: int,
         params: dict,
     ) -> dict[str, Any]:
@@ -610,15 +535,13 @@ class DNNForecaster(BaseForecaster):
                 name: _suggest_param(trial, name, spec)
                 for name, spec in search_space.items()
             }
-            # Train with a fixed Optuna-trial seed so the trial is reproducible
-            # but each trial is decorrelated from the others
             _, val_mae = _train_one(
-                X_tr=X_tr, Y_tr=Y_tr, X_val=X_val, Y_val=Y_val,
+                X_tr=X_tr, y_tr=y_tr, X_val=X_val, y_val=y_val,
                 n_features=n_features,
                 hyperparams=sampled,
                 training=training,
                 device=self._device,
-                seed=42 + trial.number,    # unique per trial
+                seed=42 + trial.number,
                 deterministic=deterministic,
             )
             return val_mae
@@ -633,9 +556,9 @@ class DNNForecaster(BaseForecaster):
 
     def _predict_prepared(self, prep: PreparedInputs) -> np.ndarray:
         """
-        Per-row prediction. Reshape the prediction frame into daily panels,
-        run each ensemble model, average across seeds, scatter back to
-        per-hour predictions aligned with the input index.
+        Per-row prediction: for each row, run all ensemble models,
+        average the predictions. Returns a 1D array aligned with the
+        input row order 
         """
         self._require_fitted()
         if not self._models:
@@ -647,70 +570,22 @@ class DNNForecaster(BaseForecaster):
                 f"predict={len(prep.feature_names)}."
             )
 
-        # Per-hour output buffer in the input row order
-        y_pred_hourly = np.full(prep.X.shape[0], np.nan, dtype=np.float64)
+        # Apply per-fold scaler to continuous columns
+        X_scaled = prep.X.copy()
+        X_scaled[:, self._cont_idx] = self._x_scaler.transform(prep.X[:, self._cont_idx])
 
-        # Reshape the predict slice into daily panels — re-uses _to_daily_panel.
-        if "hour" not in prep.feature_names:
-            raise KeyError("DNN predict requires 'hour' column.")
-        hour_idx_col = prep.feature_names.index("hour")
-        hours = prep.X[:, hour_idx_col].astype(np.int64)
-        dates = prep.index.floor("D")
-        unique_dates = pd.DatetimeIndex(sorted(set(dates)))
+        X_t = torch.tensor(X_scaled, dtype=torch.float32, device=self._device)
 
-        rows_X, day_starts, day_indices_in_input = [], [], []
-        for d in unique_dates:
-            mask = dates == d
-            n = int(mask.sum())
-            if n != 24:
-                continue
-            d_hours = hours[mask]
-            if not (d_hours == np.arange(24)).all():
-                continue
-            d_X_at_0 = prep.X[mask][0]
-            if not np.isfinite(d_X_at_0).all():
-                continue
-
-            rows_X.append(d_X_at_0)
-            # Indices into y_pred_hourly where this day's 24 predictions go
-            day_indices_in_input.append(np.where(mask)[0])
-
-        if not rows_X:
-            LOG.warning("DNN predict: 0 valid daily panels in slice; returning all-NaN.")
-            return y_pred_hourly
-
-        X_block = np.stack(rows_X, axis=0)
-        # Apply per-fold scaler to continuous cols
-        X_block_scaled = X_block.copy()
-        X_block_scaled[:, self._cont_idx] = self._x_scaler.transform(
-            X_block[:, self._cont_idx]
-        )
-
-        X_t = torch.tensor(X_block_scaled, dtype=torch.float32, device=self._device)
-
-        # Average ensemble predictions
+        # Average ensemble predictions (single forward pass per model)
         ensemble_pred = torch.zeros(
-            X_block_scaled.shape[0], 24, dtype=torch.float32, device=self._device
+            X_scaled.shape[0], dtype=torch.float32, device=self._device
         )
         for model in self._models:
             model.to(self._device).eval()
             with torch.no_grad():
                 ensemble_pred += model(X_t)
         ensemble_pred /= len(self._models)
-        ensemble_pred_np = ensemble_pred.cpu().numpy()
 
-        # Scatter back into hourly buffer
-        for daily_pred, idx_in_input in zip(ensemble_pred_np, day_indices_in_input):
-            # idx_in_input is sorted ascending (hour 0..23 for that day)
-            y_pred_hourly[idx_in_input] = daily_pred
-
-        n_missing = int(np.isnan(y_pred_hourly).sum())
-        if n_missing > 0:
-            LOG.info(
-                "DNN predict: %d/%d hourly rows have no panel match (DST / partial day / NaN feature).",
-                n_missing, len(y_pred_hourly),
-            )
-
-        return y_pred_hourly
+        return ensemble_pred.cpu().numpy().astype(np.float64)
     # endregion
 # endregion

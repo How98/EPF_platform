@@ -44,6 +44,7 @@ from dotenv import load_dotenv
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import models.lear           
 import models.lightgbm_model 
+import models.dnn
 import evaluation.benchmarks   
 from evaluation.benchmarks import NaiveLastWeekModel
 from evaluation.reports import write_evaluation_result
@@ -51,16 +52,17 @@ from evaluation.runner import ModelProtocol, run_evaluation
 from evaluation.splits import WalkForwardConfig
 from models.base import ModelConfig, get_forecaster
 from models.lear import LEARForecaster
-import models.dnn
+from models.lightgbm_model import LightGBMForecaster
+from models.dnn import DNNForecaster
 
 
 # region: constants
 DEFAULT_CONFIG_PATH = Path("configs/evaluation.yaml")
 MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "naive_last_week": NaiveLastWeekModel,
-    "lear":      LEARForecaster,        # Phase 4
-    # "lightgbm":  LightGBMForecaster,    # Phase 4
-    # "lstm":      LSTMForecaster,        # Phase 4
+    "lear":      LEARForecaster,        
+    "lightgbm":  LightGBMForecaster,    
+    "dnn":       DNNForecaster,         
 }
 # endregion
 
@@ -139,7 +141,6 @@ def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
             else None
         ),
     )
-
 
 def instantiate_model(model_cfg: dict, full_cfg: dict) -> "ModelProtocol":
     """
