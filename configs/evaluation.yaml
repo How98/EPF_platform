@@ -3,6 +3,7 @@ walk_forward:
   # --- Test window boundaries (ISO 8601, parsed as UTC) ---
   train_start: '2019-02-08'
   test_start:  '2025-01-01'
+  # test_end:   "2025-01-14T23:00:00Z" #!debugg
   # test_end:    '2025-06-30 23:00:00' #change to incorporate a bigger test window for better evaluation of the models
   # test_end: 2025-01-07 23:00:00 #small test window for debugging
   test_end:    '2025-12-24 22:00:00' #changed to this data for data gaps in the last week of December 2025
@@ -52,7 +53,8 @@ model:
   # scripts/run_evaluation.py. Phase 3 only ships 'naive_last_week';
   # Phase 4 adds 'lear', 'lightgbm', 'lstm'.
   # name: 'naive_last_week'
-  name: 'lear'
+  # name: 'lear'
+  name: 'lightgbm' 
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).

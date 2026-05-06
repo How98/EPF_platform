@@ -42,12 +42,15 @@ import yaml
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import models.lear           
+import models.lightgbm_model 
+import evaluation.benchmarks   
 from evaluation.benchmarks import NaiveLastWeekModel
 from evaluation.reports import write_evaluation_result
 from evaluation.runner import ModelProtocol, run_evaluation
 from evaluation.splits import WalkForwardConfig
 from models.base import ModelConfig, get_forecaster
-from models.lear import LEARForecaster   
+from models.lear import LEARForecaster
 
 
 # region: constants

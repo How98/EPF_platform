@@ -1,0 +1,97 @@
+# =============================================================================
+# LightGBM model config for DK1 day-ahead price forecasting (Phase 4).
+#
+# Walk-forward iteration boundaries are defined in configs/evaluation.yaml
+# and shared across models. This file holds only LightGBM-specific knobs.
+#
+# =============================================================================
+
+# region: tuning schedule
+tuning:
+  retune_at_blocks: [0, 26]
+  n_trials: 50
+  # retune_at_blocks: [0,1] #!debugg
+  # n_trials: 5 #!debugg
+  sampler: tpe                   # 'tpe' or 'random'
+  sampler_seed: 42
+  # Validation split for both tuning and final fit's early stopping
+  validation:
+    method: tail_fraction        # 'tail_fraction' or 'tail_rows'
+    fraction: 0.10               # last 10% of training window
+    # If method=tail_rows, ignore fraction and use:
+    # rows: 168
+# endregion
+
+# region: search space (Marcjasz et al. 2023 §4.2)
+# Boundaries are inclusive. distribution: 'log_uniform', 'uniform',
+# 'int_uniform', 'int_log_uniform'.
+search_space:
+  learning_rate:
+    distribution: log_uniform
+    low: 0.01
+    high: 0.3
+  num_leaves:
+    distribution: int_log_uniform
+    low: 16
+    high: 256
+  max_depth:
+    distribution: int_uniform
+    low: 4
+    high: 12
+  min_data_in_leaf:
+    distribution: int_log_uniform
+    low: 10
+    high: 200
+  feature_fraction:
+    distribution: uniform
+    low: 0.5
+    high: 1.0
+  bagging_fraction:
+    distribution: uniform
+    low: 0.5
+    high: 1.0
+  bagging_freq:
+    distribution: int_uniform
+    low: 1
+    high: 10
+  lambda_l1:
+    distribution: log_uniform
+    low: 0.001
+    high: 10.0
+  lambda_l2:
+    distribution: log_uniform
+    low: 0.001
+    high: 10.0
+# endregion
+
+# region: fixed LightGBM parameters (not searched)
+# These don't change across trials or recalibrations.
+fixed_params:
+  objective: regression_l1       # MAE objective; matches our reporting metric
+  metric: mae                    # for early stopping
+  boosting_type: gbdt
+  n_estimators: 5000             # upper bound; early stopping decides
+  early_stopping_rounds: 50
+  num_threads: 16                # 9900X has 24 threads; leave headroom for OS
+  verbose: -1                    # silence per-iteration output
+  random_state: 42
+  deterministic: true            # reproducibility on CPU
+  force_col_wise: true           # silences a benign LightGBM warning
+  feature_pre_filter: false      # required when reusing Dataset across Optuna trials with varying min_data_in_leaf
+# endregion
+
+# region: feature handling inside prepare_inputs
+# Single source of truth: same artifact as LEAR. LightGBM-specific reshape
+feature_handling:
+  categorical_columns:
+    - hour
+    - dow
+    - month
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
+# region: reproducibility
+seed: 42
+# endregion
