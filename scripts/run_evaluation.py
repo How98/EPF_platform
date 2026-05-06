@@ -51,6 +51,7 @@ from evaluation.runner import ModelProtocol, run_evaluation
 from evaluation.splits import WalkForwardConfig
 from models.base import ModelConfig, get_forecaster
 from models.lear import LEARForecaster
+import models.dnn
 
 
 # region: constants

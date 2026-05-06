@@ -1,0 +1,99 @@
+# =============================================================================
+# DNN (Deep Feedforward Neural Network) config for DK1 day-ahead price
+# forecasting (Phase 4).
+#
+# Walk-forward iteration boundaries are defined in configs/evaluation.yaml
+# and shared across models. This file holds only DNN-specific knobs.
+#
+# =============================================================================
+
+# region: tuning schedule
+tuning:
+  retune_at_blocks: [0, 26]
+  n_trials: 50
+  sampler: tpe
+  sampler_seed: 42
+  validation:
+    method: tail_fraction
+    fraction: 0.10
+# endregion
+
+# region: search space
+search_space:
+  n_layers:
+    distribution: int_uniform
+    low: 2
+    high: 3
+  n_neurons:
+    distribution: int_log_uniform
+    low: 50
+    high: 1000
+  learning_rate:
+    distribution: log_uniform
+    low: 1.0e-5
+    high: 1.0e-1
+  dropout_rate:
+    distribution: uniform
+    low: 0.0
+    high: 0.5      # capped at 0.5 vs Lago's 1.0; >0.5 dropout in EPF empirically
+                   # collapses gradient flow, wasting trials per Marcjasz et al. 2023
+  weight_decay:
+    distribution: log_uniform
+    low: 1.0e-5
+    high: 1.0
+  batch_size:
+    distribution: int_log_uniform
+    low: 192
+    high: 768
+  batch_normalization:
+    distribution: categorical
+    choices: [true, false]
+  activation:
+    distribution: categorical
+    choices: [relu, elu, selu, tanh]
+    # Lago's reference also includes sigmoid + prelu. Pruned here:
+    # - sigmoid: vanishing gradients on deep nets, rarely picked
+    # - prelu: requires extra learnable params, ~10% slower per epoch with no
+    #   demonstrated EPF benefit
+# endregion
+
+# region: fixed training parameters (not searched)
+training:
+  max_epochs: 1500
+  early_stopping_patience: 40       # epochs without val MAE improvement
+  loss: l1                          # 'l1' (MAE) or 'mse' (RMSE)
+  optimizer: adam
+  gradient_clip_norm: 1.0           # guard against exploding gradients
+  num_workers: 4                    # PyTorch DataLoader workers
+# endregion
+
+# region: ensemble
+# seeds is a LIST. For single-DNN: [42]. For 2-ensemble: [42, 1337].
+ensemble:
+  seeds: [42]
+# endregion
+
+# region: feature handling inside prepare_inputs
+feature_handling:
+  # Continuous columns get StandardScaler (per-fold).
+  one_hot_columns:
+    - dow                           # 7 columns
+    - month                         # 12 columns
+  passthrough_calendar:
+    - hour                          # int 0..23
+    - iso_week                      # int 1..53
+    - is_dst                        # binary 0/1
+    - is_holiday                    # binary 0/1
+# endregion
+
+# region: compute target
+# 'auto' -> CUDA if torch.cuda.is_available(), else CPU
+# 'cuda' -> force GPU (errors if unavailable)
+# 'cpu'  -> force CPU
+device: auto
+# endregion
+
+# region: reproducibility
+seed: 42
+deterministic: true                 # torch.use_deterministic_algorithms(True)
+# endregion
