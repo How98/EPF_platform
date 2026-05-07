@@ -59,6 +59,14 @@ from .reports import (
 )
 # endregion
 
+from .compare import (
+    DEFAULT_MODEL_ORDER,
+    build_naive_result_from_peer,
+    load_all_runs,
+    pairwise_dm_matrix,
+    per_segment_metrics,
+)
+
 
 # Public API surface — keeps `from evaluation import *` predictable and
 __all__ = [
@@ -84,4 +92,10 @@ __all__ = [
     # Persistence
     "write_evaluation_result",
     "load_evaluation_result",
+    # Comparison
+    "DEFAULT_MODEL_ORDER",
+    "build_naive_result_from_peer",
+    "load_all_runs",
+    "pairwise_dm_matrix",
+    "per_segment_metrics",
 ]
