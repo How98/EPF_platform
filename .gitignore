@@ -13,3 +13,4 @@ TODO.txt
 test*.py
 data/features/*
 results/*
+documentation/*
