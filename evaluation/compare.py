@@ -318,6 +318,179 @@ def per_segment_metrics(
     return pd.DataFrame(rows)
 # endregion
 
+# region: residual diagnostics
+def residual_diagnostics(
+    results: Mapping[str, EvaluationResult],
+    segment_columns: Iterable[str] = (
+        "hour_of_day",
+        "day_of_week",
+        "quarter",
+        "peak_window",
+        "week_regime",
+    ),
+    *,
+    spike_blocks: set[int] | None = None,
+    spike_block_quantile: float = 0.75,
+    price_bin_quantiles: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0),
+) -> pd.DataFrame:
+    """
+    Per-segment residual statistics for bias and heteroscedasticity
+    inspection.
+
+    Residual is defined as `y_true - y_pred` (the same sign
+    convention as `evaluation.statistics.diebold_mariano`). A
+    positive mean residual means the model systematically
+    *under-forecasts*; negative means systematic *over-forecast*.
+    """
+    assert_aligned(results)
+
+    # Global price-quantile edges — y_true is shared
+    peer_name = next(iter(results))
+    peer_y_true = results[peer_name].forecasts["y_true"].to_numpy()
+    price_edges = np.quantile(
+        peer_y_true,
+        price_bin_quantiles,
+        method="linear",
+    )
+    # Bin labels like 'Q1[low]'..'Q4[high]' for readable plot axes.
+    n_bins = len(price_bin_quantiles) - 1
+    price_labels = [f"P{i+1}" for i in range(n_bins)]
+
+    rows: list[dict] = []
+    for model_name, res in results.items():
+        per_block_mae = (
+            res.per_block_metrics["mae"]
+            if (
+                spike_blocks is None
+                and "mae" in res.per_block_metrics.columns
+            )
+            else None
+        )
+        annotated = _attach_segment_columns(
+            res.forecasts,
+            spike_block_quantile=spike_block_quantile,
+            per_block_mae=per_block_mae,
+            spike_blocks=spike_blocks,
+        )
+        # Add the price-quantile segment column. `pd.cut` with
+        # include_lowest=True is needed so the global minimum
+        # doesn't fall outside the leftmost bin.
+        annotated["price_quantile"] = pd.cut(
+            annotated["y_true"],
+            bins=price_edges,
+            labels=price_labels,
+            include_lowest=True,
+        )
+        annotated["residual"] = (
+            annotated["y_true"] - annotated["y_pred"]
+        )
+
+        all_segments = tuple(segment_columns) + ("price_quantile",)
+        for segment_type in all_segments:
+            if segment_type not in annotated.columns:
+                LOG.warning(
+                    "Segment '%s' missing; skipping.", segment_type,
+                )
+                continue
+            for segment_value, group in annotated.groupby(
+                segment_type, sort=True, observed=True,
+            ):
+                r = group["residual"].to_numpy()
+                # Drop any non-finite residuals defensively.
+                r = r[np.isfinite(r)]
+                if r.size == 0:
+                    continue
+                mean = float(r.mean())
+                std = float(r.std(ddof=1)) if r.size > 1 else float("nan")
+                # Bias t-statistic with HAC=lag-0 
+                t_stat = (
+                    mean / (std / np.sqrt(r.size))
+                    if std and std > 0 else float("nan")
+                )
+                rows.append(
+                    {
+                        "model":         model_name,
+                        "segment_type":  segment_type,
+                        "segment_value": segment_value,
+                        "n_obs":         int(r.size),
+                        "res_mean":      mean,
+                        "res_std":       std,
+                        "res_p10":       float(np.percentile(r, 10)),
+                        "res_p50":       float(np.percentile(r, 50)),
+                        "res_p90":       float(np.percentile(r, 90)),
+                        "bias_t_stat":   float(t_stat),
+                    }
+                )
+
+    return pd.DataFrame(rows)
+
+def residual_autocorrelation(
+    results: Mapping[str, EvaluationResult],
+    lags: Iterable[int] = (1, 24, 168),
+) -> pd.DataFrame:
+    """
+    Ljung-Box test on residuals at the given lags, per model.
+
+    The Ljung-Box test (Ljung & Box 1978) is the standard portmanteau
+    test for residual autocorrelation. Under H0, residuals up to lag
+    `k` are jointly uncorrelated; rejection means the model left
+    structured temporal information on the table at that horizon.
+
+    Implementation uses `statsmodels.stats.diagnostic.acorr_ljungbox`
+    rather than a hand-rolled version - same algorithm, same result,
+    one less function to maintain.
+    """
+    # Local import keeps statsmodels optional for the rest of the module
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    assert_aligned(results)
+    lags_list = sorted(set(int(l) for l in lags))
+
+    rows: list[dict] = []
+    for model_name, res in results.items():
+        residual = (
+            res.forecasts["y_true"] - res.forecasts["y_pred"]
+        )
+        # Reindex onto a continuous hourly grid so lag positions are
+        # wall-clock hours rather than row indices. Gaps appear as
+        # NaN, which `acorr_ljungbox` tolerates after dropna.
+        full_grid = pd.date_range(
+            start=residual.index.min(),
+            end=residual.index.max(),
+            freq="h",
+            tz=residual.index.tz,
+        )
+        gridded = residual.reindex(full_grid)
+        # `acorr_ljungbox` does not handle NaN; drop and warn 
+        gap_frac = float(gridded.isna().mean())
+        if gap_frac > 0.05:
+            LOG.warning(
+                "%s: %.1f%% of the hourly grid is gap-filled; "
+                "Ljung-Box assumes a regularly-spaced series and "
+                "may be optimistic.",
+                model_name, gap_frac * 100.0,
+            )
+        clean = gridded.dropna()
+
+        lb = acorr_ljungbox(
+            clean,
+            lags=lags_list,
+            return_df=True,
+        )
+        # `lb` is indexed by lag. Convert to long format.
+        for lag in lags_list:
+            rows.append(
+                {
+                    "model":     model_name,
+                    "lag":       lag,
+                    "lb_stat":   float(lb.loc[lag, "lb_stat"]),
+                    "lb_pvalue": float(lb.loc[lag, "lb_pvalue"]),
+                }
+            )
+
+    return pd.DataFrame(rows)
+# endregion
+
 # region: convenience entry point
 def load_all_runs(
     run_dirs: Mapping[str, "Path | None"],

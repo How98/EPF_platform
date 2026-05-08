@@ -3,8 +3,6 @@
 orchestration: loads all four model runs plus the
 naive baseline (synthesised from any model's `y_naive` column) and
 produces the cross-run analysis artifacts under `results/analysis/`.
-
-Stage 1 (this commit) — pairwise Diebold-Mariano matrices
 """
 
 from __future__ import annotations
@@ -20,6 +18,8 @@ from evaluation.compare import (
     load_all_runs,
     pairwise_dm_matrix,
     per_segment_metrics,
+    residual_autocorrelation,
+    residual_diagnostics,
 )
 
 LOG = logging.getLogger("results_analysis")
@@ -70,35 +70,20 @@ def stage_dm_matrices(
 def stage_per_segment(
     results: dict,
     out_dir: Path,
-    spike_quantile: float = 0.75,
+    spike_blocks: set[int],
 ) -> pd.DataFrame:
     """
-    Write `per_segment_metrics.csv` to `out_dir` and return the
-    long-format DataFrame for inline inspection.
+    Write `per_segment_metrics.csv` to `out_dir`. The `spike_blocks`
+    set is computed once in `main()` and reused across stages 2 and
+    3 so the calm/spike segmentation is consistent across artifacts.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Any model's forecasts work; pick the first available.
-    peer_name = next(iter(results))
-    spike_blocks = compute_global_spike_blocks(
-        results[peer_name].forecasts,
-        quantile=spike_quantile,
-    )
-    LOG.info(
-        "Identified %d spike blocks (top %.0f%% by per-block "
-        "first-difference std): %s",
-        len(spike_blocks),
-        (1.0 - spike_quantile) * 100,
-        sorted(spike_blocks),
-    )
 
     df = per_segment_metrics(results, spike_blocks=spike_blocks)
     out_path = out_dir / "per_segment_metrics.csv"
     df.to_csv(out_path, index=False, float_format="%.6f")
     LOG.info("  Wrote %s (%d rows)", out_path, len(df))
 
-    # Persist the spike-block roster too, so the figure captions can
-    # cite which weeks were flagged without re-running this script.
     spike_path = out_dir / "spike_blocks.csv"
     pd.Series(sorted(spike_blocks), name="block_id").to_csv(
         spike_path, index=False,
@@ -106,6 +91,33 @@ def stage_per_segment(
     LOG.info("  Wrote %s", spike_path)
 
     return df
+# endregion
+
+# region: stage 3 — residual diagnostics
+def stage_residuals(
+    results: dict,
+    out_dir: Path,
+    spike_blocks: set[int],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Write `residual_diagnostics.csv` and `residual_autocorrelation.csv`
+    to `out_dir`. Returns both DataFrames for inline inspection.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    LOG.info("Computing per-segment residual diagnostics...")
+    diag = residual_diagnostics(results, spike_blocks=spike_blocks)
+    diag_path = out_dir / "residual_diagnostics.csv"
+    diag.to_csv(diag_path, index=False, float_format="%.6f")
+    LOG.info("  Wrote %s (%d rows)", diag_path, len(diag))
+
+    LOG.info("Computing residual Ljung-Box autocorrelation...")
+    autocorr = residual_autocorrelation(results, lags=(1, 24, 168))
+    autocorr_path = out_dir / "residual_autocorrelation.csv"
+    autocorr.to_csv(autocorr_path, index=False, float_format="%.6e")
+    LOG.info("  Wrote %s", autocorr_path)
+
+    return diag, autocorr
 # endregion
 
 # region: reporting helpers
@@ -164,10 +176,19 @@ def main() -> None:
     LOG.info("stage 1 complete. Artifacts in %s/", ANALYSIS_DIR)
 
     # Stage 2: per-segment metrics.
-    seg_df = stage_per_segment(results, ANALYSIS_DIR, spike_quantile=0.75)
-
-    # Quick aggregate preview: MAE per model, per segment_type, for
-    # the discussion chapter's first-look table.
+    peer_name = next(iter(results))
+    spike_blocks = compute_global_spike_blocks(
+        results[peer_name].forecasts, quantile=0.75,
+    )
+    LOG.info(
+        "Identified %d spike blocks (top 25%% by per-block "
+        "first-difference std): %s",
+        len(spike_blocks), sorted(spike_blocks),
+    )
+    seg_df = stage_per_segment(
+        results, ANALYSIS_DIR, spike_blocks=spike_blocks,
+    )
+    # Quick aggregate preview: MAE per model, per segment_type
     preview = (
         seg_df[seg_df["metric"] == "mae"]
         .pivot_table(
@@ -178,6 +199,47 @@ def main() -> None:
         .reindex(columns=[m for m in DEFAULT_MODEL_ORDER if m in results])
     )
     LOG.info("MAE per segment (preview):\n%s", preview.round(2).to_string())
+
+    # Stage 3: residual diagnostics.
+    diag_df, autocorr_df = stage_residuals(
+        results, ANALYSIS_DIR, spike_blocks=spike_blocks,
+    )
+
+    # Bias preview: which (model, segment_type, segment_value)
+    # combinations have a |t-stat| > 3 (significant systematic bias).
+    biased = (
+        diag_df.assign(abs_t=diag_df["bias_t_stat"].abs())
+        .query("abs_t > 3")
+        .sort_values("abs_t", ascending=False)
+        [["model", "segment_type", "segment_value",
+          "n_obs", "res_mean", "bias_t_stat"]]
+        .head(20)
+    )
+    LOG.info(
+        "Top 20 segments with |bias t-stat| > 3:\n%s",
+        biased.to_string(index=False),
+    )
+
+    # Autocorrelation preview. P-values floor at 0 for all models at
+    # this sample size, so the Q-statistic itself is the more useful
+    # ranking metric
+    model_order = [m for m in DEFAULT_MODEL_ORDER if m in results]
+    qstat_pivot = (
+        autocorr_df.pivot(index="model", columns="lag", values="lb_stat")
+        .reindex(index=model_order)
+    )
+    pvalue_pivot = (
+        autocorr_df.pivot(index="model", columns="lag", values="lb_pvalue")
+        .reindex(index=model_order)
+    )
+    LOG.info(
+        "Ljung-Box Q-statistics (lower = less residual structure):\n%s",
+        qstat_pivot.to_string(float_format="%.1f"),
+    )
+    LOG.info(
+        "Ljung-Box p-values (uniformly < 1e-300 at this N):\n%s",
+        pvalue_pivot.to_string(float_format="%.3e"),
+    )
 # endregion
 
 

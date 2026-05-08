@@ -65,6 +65,8 @@ from .compare import (
     load_all_runs,
     pairwise_dm_matrix,
     per_segment_metrics,
+    residual_diagnostics,
+    residual_autocorrelation,
 )
 
 
@@ -98,4 +100,6 @@ __all__ = [
     "load_all_runs",
     "pairwise_dm_matrix",
     "per_segment_metrics",
+    "residual_diagnostics",
+    "residual_autocorrelation",
 ]
