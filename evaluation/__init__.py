@@ -69,6 +69,16 @@ from .compare import (
     residual_autocorrelation,
 )
 
+from .viz import (
+    MODEL_COLORS,
+    figure_dm_heatmap,
+    figure_mae_per_block,
+    figure_mae_per_hour_quarter,
+    figure_residual_histograms,
+    figure_residual_vs_price_quantile,
+    figure_spike_residuals,
+)
+
 
 # Public API surface — keeps `from evaluation import *` predictable and
 __all__ = [
@@ -101,5 +111,13 @@ __all__ = [
     "pairwise_dm_matrix",
     "per_segment_metrics",
     "residual_diagnostics",
-    "residual_autocorrelation",
+    "residual_autocorrelation",\
+    # Visualization
+    "MODEL_COLORS",
+    "figure_dm_heatmap",
+    "figure_mae_per_block",
+    "figure_mae_per_hour_quarter",
+    "figure_residual_histograms",
+    "figure_residual_vs_price_quantile",
+    "figure_spike_residuals",
 ]

@@ -21,6 +21,14 @@ from evaluation.compare import (
     residual_autocorrelation,
     residual_diagnostics,
 )
+from evaluation.viz import (
+    figure_dm_heatmap,
+    figure_mae_per_block,
+    figure_mae_per_hour_quarter,
+    figure_residual_histograms,
+    figure_residual_vs_price_quantile,
+    figure_spike_residuals,
+)
 
 LOG = logging.getLogger("results_analysis")
 
@@ -28,6 +36,7 @@ LOG = logging.getLogger("results_analysis")
 # region: paths and run registry
 RESULTS_ROOT = Path("results")
 ANALYSIS_DIR = RESULTS_ROOT / "analysis"
+PHASE5_FIGURES_DIR = ANALYSIS_DIR / "figures"
 
 # Single source of truth for which run directory each model name corresponds to.
 RUN_DIRS: dict[str, Path | None] = {
@@ -118,6 +127,55 @@ def stage_residuals(
     LOG.info("  Wrote %s", autocorr_path)
 
     return diag, autocorr
+# endregion
+
+# region: stage 4 — visualizations
+def stage_visualizations(
+    results: dict,
+    seg_df: pd.DataFrame,
+    diag_df: pd.DataFrame,
+    dm_matrices: dict[str, pd.DataFrame],
+    spike_blocks: set[int],
+    out_dir: Path,
+) -> dict[str, tuple[Path, Path]]:
+    """
+    Render the six result analysis figures from already-computed artifacts.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    LOG.info("Rendering 6 figures into %s/ ...", out_dir)
+
+    paths: dict[str, tuple[Path, Path]] = {}
+
+    paths["dm_heatmap"] = figure_dm_heatmap(
+        matrices=dm_matrices, out_dir=out_dir,
+    )
+
+    paths["mae_per_hour_quarter"] = figure_mae_per_hour_quarter(
+        seg_df=seg_df, out_dir=out_dir,
+    )
+
+    paths["mae_per_block"] = figure_mae_per_block(
+        results=results, spike_blocks=spike_blocks, out_dir=out_dir,
+    )
+
+    paths["residual_vs_price_quantile"] = (
+        figure_residual_vs_price_quantile(
+            diag_df=diag_df, out_dir=out_dir,
+        )
+    )
+
+    paths["residual_histograms"] = figure_residual_histograms(
+        results=results, out_dir=out_dir,
+    )
+
+    paths["spike_residuals"] = figure_spike_residuals(
+        results=results, spike_blocks=spike_blocks, out_dir=out_dir,
+    )
+
+    for stem, (pdf_path, png_path) in paths.items():
+        LOG.info("  %-30s -> %s", stem, pdf_path.name)
+
+    return paths
 # endregion
 
 # region: reporting helpers
@@ -239,6 +297,21 @@ def main() -> None:
     LOG.info(
         "Ljung-Box p-values (uniformly < 1e-300 at this N):\n%s",
         pvalue_pivot.to_string(float_format="%.3e"),
+    )
+
+    # Stage 4: visualizations.
+    stage_visualizations(
+        results=results,
+        seg_df=seg_df,
+        diag_df=diag_df,
+        dm_matrices=matrices,
+        spike_blocks=spike_blocks,
+        out_dir=PHASE5_FIGURES_DIR,
+    )
+
+    LOG.info(
+        "results visualization complete. Tables in %s/, figures in %s/",
+        ANALYSIS_DIR, PHASE5_FIGURES_DIR,
     )
 # endregion
 
