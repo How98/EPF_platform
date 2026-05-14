@@ -11,7 +11,7 @@
 tuning:
   retune_at_blocks: [0, 26]
   # retune_at_blocks: [0, 1] #!debugg; set to [0, 26] for production
-  n_trials: 50
+  n_trials: 150
   # n_trials: 5 #!debugg
   sampler: tpe
   sampler_seed: 42
@@ -66,14 +66,15 @@ training:
   loss: l1                          # 'l1' (MAE) or 'mse' (RMSE)
   optimizer: adam
   gradient_clip_norm: 1.0           # guard against exploding gradients
-  num_workers: 4                    # PyTorch DataLoader workers
+  num_workers: 8                 # PyTorch DataLoader workers
 # endregion
 
 # region: ensemble
 # seeds is a LIST. For single-DNN: [42]. For 2-ensemble: [42, 1337].
 ensemble:
-  # seeds: [42]
-  seeds: [42, 1337] # 2 ensamble models
+  seeds: [42]
+  # seeds: [42, 1337] # 2 ensamble models
+  # seeds: [42, 1337, 7, 2024] # 4 ensemble models; more models = better performance but longer training
 # endregion
 
 # region: feature handling inside prepare_inputs

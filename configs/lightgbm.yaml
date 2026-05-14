@@ -72,7 +72,7 @@ fixed_params:
   boosting_type: gbdt
   n_estimators: 5000             # upper bound; early stopping decides
   early_stopping_rounds: 50
-  num_threads: 16                # 9900X has 24 threads; leave headroom for OS
+  num_threads: 22               # 9900X has 24 threads; leave headroom for OS
   verbose: -1                    # silence per-iteration output
   random_state: 42
   deterministic: true            # reproducibility on CPU

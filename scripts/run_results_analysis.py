@@ -46,6 +46,15 @@ RUN_DIRS: dict[str, Path | None] = {
     "DNN":      RESULTS_ROOT / "dnn_20260506_102144",
     "DNN-ens":  RESULTS_ROOT / "dnn_20260506_111247",
 }
+
+# Single source of truth for which run directory each model name corresponds to.
+RUN_DIRS: dict[str, Path | None] = {
+    "Naive":    None,
+    "LEAR":     RESULTS_ROOT / "lear_new_weather_coords",
+    "LightGBM": RESULTS_ROOT / "lightgbm_new_weather_coords",
+    "DNN":      RESULTS_ROOT / "dnn_new_weather_coords_single",
+    "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_ensamble",
+}
 # endregion
 
 

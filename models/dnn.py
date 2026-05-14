@@ -250,6 +250,8 @@ def _train_one(
     train_loader = DataLoader(
         train_ds, batch_size=bs, shuffle=True,
         num_workers=int(training.get("num_workers", 0)),
+        pin_memory=(device.type == "cuda"),    # zero-copy host->device transfers
+        persistent_workers=int(training.get("num_workers", 0)) > 0,
         drop_last=True,
     )
 

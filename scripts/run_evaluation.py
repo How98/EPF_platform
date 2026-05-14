@@ -143,11 +143,13 @@ def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
     )
 
 def instantiate_model(model_cfg: dict, full_cfg: dict) -> "ModelProtocol":
-    """
-    Build a forecaster via models.base._REGISTRY (populated by the
-    @register decorator on each concrete subclass).
-    """
+
     name = model_cfg["name"]
+
+    # Special-case the naive: zero-arg adapter, no ModelConfig needed.
+    if name in MODEL_REGISTRY and name not in _registered_names():
+        return MODEL_REGISTRY[name]()
+
     params = full_cfg.get(name, {})
     seed = int(model_cfg.get("random_seed") or params.get("seed", 42))
     cfg = ModelConfig(
@@ -157,6 +159,12 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> "ModelProtocol":
         params=params,
     )
     return get_forecaster(name, cfg)
+
+
+def _registered_names() -> set[str]:
+    """Names known to models.base._REGISTRY (LEAR/LightGBM/DNN)."""
+    from models.base import _REGISTRY
+    return set(_REGISTRY.keys())
 # endregion
 
 
