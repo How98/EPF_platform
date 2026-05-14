@@ -52,8 +52,8 @@ class ZonePoint:
     description: str
 
 ZONE_POINTS = [
-    ZonePoint("DK1",   56.25,   8.00, "Jutland / Horns Rev / Thor offshore cluster"),
-    ZonePoint("DK2",   55.00,  13.00, "Kriegers Flak offshore wind farm"),
+    ZonePoint("DK1",   55.75,   7.75, "Horns Rev"),
+    ZonePoint("DK2",   54.75,  11.75, "between Rødsand and onshore Lolland/Falster wind areas"),
     ZonePoint("DE_LU", 54.00,   7.00, "German North Sea offshore cluster"),
     ZonePoint("NO2",   59.00,   5.75, "Stavanger / Rogaland hydro region"),
     ZonePoint("NL",    52.50,   4.75, "IJmuiden / North Sea coast"),
@@ -181,7 +181,10 @@ def merge_and_rename_all_zones_csv(input_dir: Path, output_csv: Path) -> Optiona
     '''
     all_dfs = []
     for csv_file in input_dir.glob("*.csv"):
+        if "OpenMeteo" in csv_file.name:
+            continue  # skip Open-Meteo files in this function
         region_name = csv_file.stem.split("_2019-2025", 1)[0]  # Extract region from filename
+        print(f'  Processing {csv_file.name} for region {region_name} ...') #! debug print
         df = pd.read_csv(csv_file, parse_dates=["valid_time"], index_col="valid_time")
         df.insert(0, "region", region_name)
         # preprocessing the data
