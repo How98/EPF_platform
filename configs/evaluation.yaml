@@ -54,8 +54,8 @@ model:
   # Phase 4 adds 'lear', 'lightgbm', 'lstm'.
   # name: 'naive_last_week'
   # name: 'lear'
-  # name: 'lightgbm' 
-  name: 'dnn' #added for DNN model
+  name: 'lightgbm' 
+  # name: 'dnn' #added for DNN model
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).

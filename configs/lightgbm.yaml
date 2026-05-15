@@ -9,7 +9,7 @@
 # region: tuning schedule
 tuning:
   retune_at_blocks: [0, 26]
-  n_trials: 50
+  n_trials: 150
   # retune_at_blocks: [0,1] #!debugg
   # n_trials: 5 #!debugg
   sampler: tpe                   # 'tpe' or 'random'

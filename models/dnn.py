@@ -250,8 +250,7 @@ def _train_one(
     train_loader = DataLoader(
         train_ds, batch_size=bs, shuffle=True,
         num_workers=int(training.get("num_workers", 0)),
-        pin_memory=(device.type == "cuda"),    # zero-copy host->device transfers
-        persistent_workers=int(training.get("num_workers", 0)) > 0,
+        pin_memory=(device.type == "cuda"),
         drop_last=True,
     )
 
@@ -295,6 +294,10 @@ def _train_one(
         model.load_state_dict(best_state)
 
     model = model.cpu()
+    del train_loader
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     return model, best_val
 # endregion
 
