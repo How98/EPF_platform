@@ -10,7 +10,6 @@ walk_forward:
 
   # --- Recalibration cadence ---
   # 168 = weekly (LEAR, LightGBM, naive)
-  # 720 = monthly (LSTM; see configs/evaluation_lstm.yaml when added)
   recalibration_step_hours: 168
 
   # --- Soft floor on training-window size ---
@@ -19,7 +18,8 @@ walk_forward:
   # --- Window type ---
   # null  = expanding window from train_start (default; canonical)
   # <int> = rolling window of N hours (sensitivity analysis only)
-  train_window_hours: null
+  # train_window_hours: null
+  train_window_hours: 35040 #4 years rolling window
 
 
 artifact:
@@ -54,8 +54,8 @@ model:
   # Phase 4 adds 'lear', 'lightgbm', 'lstm'.
   # name: 'naive_last_week'
   # name: 'lear'
-  name: 'lightgbm' 
-  # name: 'dnn' #added for DNN model
+  # name: 'lightgbm' 
+  name: 'dnn' #added for DNN model
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).

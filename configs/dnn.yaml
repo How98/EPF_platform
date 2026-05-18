@@ -72,9 +72,9 @@ training:
 # region: ensemble
 # seeds is a LIST. For single-DNN: [42]. For 2-ensemble: [42, 1337].
 ensemble:
-  # seeds: [42]
+  seeds: [42]
   # seeds: [42, 1337] # 2 ensamble models
-  seeds: [42, 1337, 7, 2024] # 4 ensemble models; more models = better performance but longer training
+  # seeds: [42, 1337, 7, 2024] # 4 ensemble models; more models = better performance but longer training
 # endregion
 
 # region: feature handling inside prepare_inputs
