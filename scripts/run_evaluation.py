@@ -45,7 +45,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import models.lear           
 import models.lightgbm_model 
 import models.dnn
-import evaluation.benchmarks   
+import evaluation.benchmarks
+import models.dnn_multi   
 from evaluation.benchmarks import NaiveLastWeekModel
 from evaluation.reports import write_evaluation_result
 from evaluation.runner import ModelProtocol, run_evaluation
@@ -54,6 +55,7 @@ from models.base import ModelConfig, get_forecaster
 from models.lear import LEARForecaster
 from models.lightgbm_model import LightGBMForecaster
 from models.dnn import DNNForecaster
+from models.dnn_multi import DNNMultiForecaster
 
 
 # region: constants
@@ -62,7 +64,8 @@ MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "naive_last_week": NaiveLastWeekModel,
     "lear":      LEARForecaster,        
     "lightgbm":  LightGBMForecaster,    
-    "dnn":       DNNForecaster,         
+    "dnn":       DNNForecaster,  
+    "dnn_multi": DNNMultiForecaster       
 }
 # endregion
 

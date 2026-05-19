@@ -56,12 +56,20 @@ PHASE5_FIGURES_DIR = ANALYSIS_DIR / "figures"
 #     "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_ensamble",
 # }
 
+# RUN_DIRS: dict[str, Path | None] = {
+#     "Naive":     None,
+#     "LEAR":      RESULTS_ROOT / "lear_new_weather_coords",
+#     "LightGBM":  RESULTS_ROOT / "lightgbm_new_weather_coords_lightgbm_150",
+#     "DNN":       RESULTS_ROOT / "dnn_new_weather_coords_dnn_single_150",
+#     "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_dnn_ensemble_l4_150",
+# }
+
 RUN_DIRS: dict[str, Path | None] = {
     "Naive":     None,
-    "LEAR":      RESULTS_ROOT / "lear_new_weather_coords",
-    "LightGBM":  RESULTS_ROOT / "lightgbm_new_weather_coords_lightgbm_150",
-    "DNN":       RESULTS_ROOT / "dnn_new_weather_coords_dnn_single_150",
-    "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_dnn_ensemble_l4_150",
+    "LEAR":      RESULTS_ROOT / "lear_rolling4",
+    "LightGBM":  RESULTS_ROOT / "lightgbm_rolling4",
+    "DNN":       RESULTS_ROOT / "dnn_rolling4",
+    "DNN-ens":  RESULTS_ROOT / "dnn_ens_rolling4",
 }
 # endregion
 

@@ -39,6 +39,7 @@ DEFAULT_MODEL_ORDER: tuple[str, ...] = (
     "LightGBM",
     "DNN",
     "DNN-ens",
+    "DNN-multi"
 )
 
 # Peak window for DK1 (CET local). 17:00-21:00 

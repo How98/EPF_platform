@@ -36,6 +36,7 @@ MODEL_COLORS: dict[str, str] = {
     "LightGBM": BASE_GREEN,
     "DNN":      BASE_SKY_BLUE,
     "DNN-ens":  BASE_VERMILION,
+    "DNN-multi": BASE_PURPLE
 }
 
 def _apply_style() -> None:
