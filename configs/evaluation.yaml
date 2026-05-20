@@ -55,8 +55,8 @@ model:
   # name: 'naive_last_week'
   # name: 'lear'
   # name: 'lightgbm' 
-  # name: 'dnn' #added for DNN model
-  name: 'dnn_multi'
+  name: 'dnn' #added for DNN model
+  # name: 'dnn_multi'
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).

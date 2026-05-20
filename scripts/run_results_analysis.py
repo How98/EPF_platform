@@ -68,8 +68,8 @@ RUN_DIRS: dict[str, Path | None] = {
     "Naive":     None,
     "LEAR":      RESULTS_ROOT / "lear_rolling4",
     "LightGBM":  RESULTS_ROOT / "lightgbm_rolling4",
-    "DNN":       RESULTS_ROOT / "dnn_rolling4",
-    "DNN-ens":  RESULTS_ROOT / "dnn_ens_rolling4",
+    "DNN":       RESULTS_ROOT / "dnn_rolling4_new_scaler",
+    "DNN-ens":   RESULTS_ROOT / "dnn_rolling4_new_scaler_ensemble",
 }
 # endregion
 

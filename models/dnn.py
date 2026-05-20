@@ -48,12 +48,13 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from optuna.samplers import RandomSampler, TPESampler
-from sklearn.preprocessing import StandardScaler
+# from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+from models.lear import _InvariantScaler #not a great idea to import a _class from other module but it works well in this case
 
 LOG = logging.getLogger(__name__)
 
@@ -321,7 +322,9 @@ class DNNForecaster(BaseForecaster):
 
         # Per-fold trained state
         self._models: list[_DNNModule] = []     # one per ensemble seed
-        self._x_scaler: StandardScaler | None = None
+        # self._x_scaler: StandardScaler | None = None
+        self._x_scaler: _InvariantScaler | None = None
+        self._y_scaler: _InvariantScaler | None = None
         self._cont_idx: list[int] | None = None
         self._dummy_idx: list[int] | None = None
         self._feature_schema: tuple[str, ...] | None = None
@@ -465,12 +468,18 @@ class DNNForecaster(BaseForecaster):
             block_idx, n, X_full.shape[1],
         )
 
-        # Per-fold StandardScaler on continuous columns only
-        self._x_scaler = StandardScaler()
+        # Per-fold Invariant scaler on continuous columns only
+        self._x_scaler = _InvariantScaler().fit(X_tr_raw[:, self._cont_idx])
         X_tr = X_tr_raw.copy()
         X_val = X_val_raw.copy()
-        X_tr[:, self._cont_idx]  = self._x_scaler.fit_transform(X_tr_raw[:, self._cont_idx])
+        X_tr[:, self._cont_idx]  = self._x_scaler.transform(X_tr_raw[:, self._cont_idx])
         X_val[:, self._cont_idx] = self._x_scaler.transform(X_val_raw[:, self._cont_idx])
+
+        # Target scaler — same Invariant transform; train in
+        # transformed space, inverse-transform predictions at output
+        self._y_scaler = _InvariantScaler().fit(y_tr.reshape(-1, 1))
+        y_tr  = self._y_scaler.transform(y_tr.reshape(-1, 1)).ravel()
+        y_val = self._y_scaler.transform(y_val.reshape(-1, 1)).ravel()
 
         n_features = X_tr.shape[1]
 
@@ -591,6 +600,9 @@ class DNNForecaster(BaseForecaster):
                 ensemble_pred += model(X_t)
         ensemble_pred /= len(self._models)
 
-        return ensemble_pred.cpu().numpy().astype(np.float64)
+        y_scaled = ensemble_pred.cpu().numpy().astype(np.float64)
+        return self._y_scaler.inverse_transform(
+            y_scaled.reshape(-1, 1)
+        ).ravel()
     # endregion
 # endregion
