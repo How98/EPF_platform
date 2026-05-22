@@ -10,7 +10,8 @@ walk_forward:
 
   # --- Recalibration cadence ---
   # 168 = weekly (LEAR, LightGBM, naive)
-  recalibration_step_hours: 168
+  # recalibration_step_hours: 168
+  recalibration_step_hours: 24 #daily to test
 
   # --- Soft floor on training-window size ---
   min_train_hours: 8760

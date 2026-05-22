@@ -10,7 +10,7 @@
 tuning:
   retune_at_blocks: [0, 26]
   n_trials: 150
-  # retune_at_blocks: [0,1] #!debugg
+  retune_at_blocks: [0,182] #!daily refit
   # n_trials: 5 #!debugg
   sampler: tpe                   # 'tpe' or 'random'
   sampler_seed: 42
