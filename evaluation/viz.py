@@ -279,6 +279,60 @@ def figure_mae_per_hour_quarter(
     return _save(fig, out_dir, stem)
 # endregion
 
+# region: figure 2b — MAE per day of week
+def figure_mae_per_day_of_week(
+    seg_df: pd.DataFrame,
+    out_dir: Path,
+    *,
+    stem: str = "mae_per_day_of_week",
+) -> tuple[Path, Path]:
+    """
+    Grouped bar chart of MAE by day of week (Mon-Sun) per model.
+    Naive included as grey bars to anchor the relative comparison.
+    """
+    day_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+    mae = seg_df[
+        (seg_df["metric"] == "mae")
+        & (seg_df["segment_type"] == "day_of_week")
+    ]
+    models = _ordered_models(mae["model"].unique())
+
+    pivot = (
+        mae.pivot_table(
+            index="segment_value", columns="model", values="value",
+        )
+        .reindex(index=range(7), columns=models)
+    )
+
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+
+    n_groups = 7
+    n_bars   = len(models)
+    bar_w    = 0.82 / n_bars
+    x_base   = np.arange(n_groups)
+    for i, model in enumerate(models):
+        ax.bar(
+            x_base + (i - (n_bars - 1) / 2) * bar_w,
+            pivot[model].to_numpy(),
+            width=bar_w,
+            color=MODEL_COLORS[model],
+            label=model,
+        )
+
+    # Faint vertical band over the weekend group for quick visual reference.
+    ax.axvspan(4.5, 6.5, color="#000000", alpha=0.04, linewidth=0)
+
+    ax.set_xticks(x_base)
+    ax.set_xticklabels(day_labels)
+    ax.set_xlabel("Day of week (CET)")
+    ax.set_ylabel("MAE (€/MWh)")
+    ax.set_title("MAE by day of week")
+    ax.legend(loc="upper right", frameon=False, ncol=2)
+
+    return _save(fig, out_dir, stem)
+# endregion
+
 # region: figure 3 — MAE per block (timeline)
 def figure_mae_per_block(
     results: Mapping[str, EvaluationResult],
