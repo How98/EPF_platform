@@ -10,7 +10,7 @@
 # region: tuning schedule
 tuning:
   retune_at_blocks: [0, 26]
-  retune_at_blocks: [0, 182] #!daily refit
+  # retune_at_blocks: [0, 182] #!daily refit
   n_trials: 150
   # n_trials: 5 #!debugg
   sampler: tpe
