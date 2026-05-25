@@ -40,31 +40,6 @@ ANALYSIS_DIR = RESULTS_ROOT / "analysis"
 PHASE5_FIGURES_DIR = ANALYSIS_DIR / "figures"
 PHASE5_TABLES_DIR  = ANALYSIS_DIR / "tables"
 
-# Domain-meaningful ordering for the segment axes. Anything missing
-# from this dict falls back to the natural sort produced by pivot_table.
-SEGMENT_VALUE_ORDER: dict[str, list] = {
-    "hour_of_day":    list(range(24)),
-    "day_of_week":    list(range(7)),
-    "quarter":        ["Q1", "Q2", "Q3", "Q4"],
-    "peak_window":    ["off_peak", "peak"],
-    "week_regime":    ["calm", "spike"],
-    "price_quantile": ["P1", "P2", "P3", "P4"],
-}
-
-# Labels used when an axis has a non-obvious integer encoding
-SEGMENT_VALUE_LABELS: dict[str, dict] = {
-    "day_of_week": {
-        0: "Mon", 1: "Tue", 2: "Wed", 3: "Thu",
-        4: "Fri", 5: "Sat", 6: "Sun",
-    },
-}
-
-METRIC_ORDER: tuple[str, ...] = ("mae", "rmse", "smape", "rmae")
-BIAS_STAT_ORDER: tuple[str, ...] = (
-    "n_obs", "res_mean", "res_std",
-    "res_p10", "res_p50", "res_p90", "bias_t_stat",
-)
-
 # # Single source of truth for which run directory each model name corresponds to.
 # RUN_DIRS: dict[str, Path | None] = {
 #     "Naive":    None,
@@ -234,126 +209,59 @@ def stage_visualizations(
     return paths
 # endregion
 
-# region: stage 5 — publication-ready tables
-def _reorder_segment_index(df: pd.DataFrame, axis: str) -> pd.DataFrame:
-    """Apply domain-meaningful row order; relabel integer codes."""
-    if axis in SEGMENT_VALUE_ORDER:
-        wanted = [v for v in SEGMENT_VALUE_ORDER[axis] if v in df.index]
-        df = df.reindex(index=wanted)
-    if axis in SEGMENT_VALUE_LABELS:
-        df = df.rename(index=SEGMENT_VALUE_LABELS[axis])
-    df.index.name = axis
-    return df
-
-def _segment_metric_table(
+# region: stage 5 — spike-vs-calm LaTeX table
+def stage_spike_vs_calm_table(
     seg_df: pd.DataFrame,
-    axis: str,
-    model_order: list[str],
-) -> pd.DataFrame:
-    """One axis -> wide table with MultiIndex (metric, model) columns."""
-    sub = seg_df[seg_df["segment_type"] == axis]
-    wide = sub.pivot_table(
-        index="segment_value",
-        columns=["metric", "model"],
-        values="value",
-    )
-    present_metrics = [
-        m for m in METRIC_ORDER
-        if m in wide.columns.get_level_values(0)
-    ]
-    present_models = [
-        m for m in model_order
-        if m in wide.columns.get_level_values(1)
-    ]
-    wide = wide.reindex(
-        columns=pd.MultiIndex.from_product(
-            [present_metrics, present_models],
-            names=["metric", "model"],
-        )
-    )
-    return _reorder_segment_index(wide, axis)
-
-def _bias_table(
-    diag_df: pd.DataFrame,
-    axis: str,
-    model_order: list[str],
-) -> pd.DataFrame:
-    """One axis -> wide bias table with MultiIndex (stat, model) columns."""
-    sub = diag_df[diag_df["segment_type"] == axis]
-    wide = sub.pivot_table(
-        index="segment_value",
-        columns="model",
-        values=list(BIAS_STAT_ORDER),
-    )
-    present_models = [m for m in model_order if m in sub["model"].unique()]
-    wide = wide.reindex(
-        columns=pd.MultiIndex.from_product(
-            [list(BIAS_STAT_ORDER), present_models],
-            names=["stat", "model"],
-        )
-    )
-    return _reorder_segment_index(wide, axis)
-
-def _ljung_box_table(
-    autocorr_df: pd.DataFrame,
-    model_order: list[str],
-) -> pd.DataFrame:
-    """Pivot the long Ljung-Box frame into a model x (stat, lag) table."""
-    wide = autocorr_df.pivot(
-        index="model", columns="lag", values=["lb_stat", "lb_pvalue"],
-    )
-    wide.columns.set_names(["stat", "lag"], inplace=True)
-    present_models = [m for m in model_order if m in wide.index]
-    return wide.reindex(index=present_models)
-
-def stage_publication_tables(
-    seg_df: pd.DataFrame,
-    diag_df: pd.DataFrame,
-    autocorr_df: pd.DataFrame,
-    dm_matrices: dict[str, pd.DataFrame],
     out_dir: Path,
-) -> None:
+    *,
+    stem: str = "spike_vs_calm_metrics",
+) -> Path:
     """
-    Write thesis-ready CSV tables to `out_dir`:
-      - `metrics_<axis>.csv` per segmentation axis (rows=segment value,
-        cols=MultiIndex(metric, model)),
-      - `bias_<axis>.csv` per axis with the residual-diagnostic stats,
-      - `ljung_box.csv` with the per-model Q-statistics and p-values
-        at lags {1, 24, 168},
-      - `dm_pvalues_<loss>.csv` copies of the DM matrices so the
-        directory is self-contained.
+    Write a LaTeX table comparing MAE and RMSE across models on calm
+    and spike weeks. Rows are models, columns are
+    MultiIndex(regime, metric). Rendered via `DataFrame.to_latex`.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    model_order = [
-        m for m in DEFAULT_MODEL_ORDER if m in seg_df["model"].unique()
+    wr = seg_df[
+        (seg_df["segment_type"] == "week_regime")
+        & (seg_df["metric"].isin(["mae", "rmse"]))
     ]
+    pivot = wr.pivot_table(
+        index="model",
+        columns=["segment_value", "metric"],
+        values="value",
+    )
 
-    # Per-segment metric tables.
-    for axis in seg_df["segment_type"].unique():
-        table = _segment_metric_table(seg_df, axis, model_order)
-        path = out_dir / f"metrics_{axis}.csv"
-        table.to_csv(path, float_format="%.4f")
-        LOG.info("  Wrote %s (%d rows)", path, len(table))
+    model_order = [m for m in DEFAULT_MODEL_ORDER if m in pivot.index]
+    pivot = pivot.reindex(
+        index=model_order,
+        columns=pd.MultiIndex.from_product(
+            [["calm", "spike"], ["mae", "rmse"]],
+        ),
+    )
+    # Display labels for the LaTeX header.
+    pivot.columns = pd.MultiIndex.from_product(
+        [["Calm weeks", "Spike weeks"], ["MAE", "RMSE"]],
+    )
+    pivot.index.name = "Model"
 
-    # Bias-diagnostic tables (includes `price_quantile`).
-    for axis in diag_df["segment_type"].unique():
-        table = _bias_table(diag_df, axis, model_order)
-        path = out_dir / f"bias_{axis}.csv"
-        table.to_csv(path, float_format="%.4f")
-        LOG.info("  Wrote %s (%d rows)", path, len(table))
-
-    # Ljung-Box portmanteau table.
-    lb_table = _ljung_box_table(autocorr_df, model_order)
-    lb_path = out_dir / "ljung_box.csv"
-    lb_table.to_csv(lb_path, float_format="%.4e")
-    LOG.info("  Wrote %s", lb_path)
-
-    # DM-test matrices.
-    for loss, m in dm_matrices.items():
-        path = out_dir / f"dm_pvalues_{loss}.csv"
-        m.to_csv(path, float_format="%.4e")
-        LOG.info("  Wrote %s", path)
+    latex_str = pivot.to_latex(
+        float_format="%.2f",
+        multicolumn=True,
+        multicolumn_format="c",
+        column_format="l" + "r" * pivot.shape[1],
+        caption=(
+            "MAE and RMSE (\\euro/MWh) on calm vs. spike weeks. "
+            "Spike weeks are the top quartile of 168-hour recalibration "
+            "blocks by intra-block price volatility."
+        ),
+        label="tab:spike_vs_calm_metrics",
+    )
+    out_path = out_dir / f"{stem}.tex"
+    out_path.write_text(latex_str)
+    LOG.info("  Wrote %s", out_path)
+    return out_path
 # endregion
 
 # region: reporting helpers
@@ -487,19 +395,16 @@ def main() -> None:
         out_dir=PHASE5_FIGURES_DIR,
     )
 
-    # Stage 5: publication-ready tables.
-    LOG.info("Writing publication-ready tables to %s/ ...", PHASE5_TABLES_DIR)
-    stage_publication_tables(
+    # Stage 5: spike-vs-calm LaTeX table.
+    LOG.info("Writing spike-vs-calm LaTeX table to %s/ ...", PHASE5_TABLES_DIR)
+    stage_spike_vs_calm_table(
         seg_df=seg_df,
-        diag_df=diag_df,
-        autocorr_df=autocorr_df,
-        dm_matrices=matrices,
         out_dir=PHASE5_TABLES_DIR,
     )
 
     LOG.info(
         "results visualization complete. "
-        "CSV artifacts in %s/, publication tables in %s/, figures in %s/",
+        "CSV artifacts in %s/, LaTeX tables in %s/, figures in %s/",
         ANALYSIS_DIR, PHASE5_TABLES_DIR, PHASE5_FIGURES_DIR,
     )
 # endregion
