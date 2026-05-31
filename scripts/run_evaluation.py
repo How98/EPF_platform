@@ -227,6 +227,7 @@ def main(args: argparse.Namespace) -> int:
             cfg=wf,
             output_root=cfg["output"]["root"],
             run_id=run_id,
+            model=model,
         )
 
         # 6. Human-readable summary to stdout

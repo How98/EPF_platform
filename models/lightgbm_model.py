@@ -135,6 +135,9 @@ class LightGBMForecaster(BaseForecaster):
         # Per-block state
         self._fit_call_count: int = -1 # increments at the start of fit/recalibrate, so -1 means "not called yet"
         self._best_params: dict[str, Any] | None = None
+        # Snapshot of (block_idx, params) every time Optuna re-tunes,
+        # so we can persist the full retune trace in metadata.yaml.
+        self._best_params_history: list[dict[str, Any]] = []
         self._booster: lgb.Booster | None = None
         self._categorical_cols: list[str] | None = None
         self._feature_schema: tuple[str, ...] | None = None
@@ -290,6 +293,9 @@ class LightGBMForecaster(BaseForecaster):
             )
             self._best_params = self._run_optuna(
                 X_tr, y_tr, X_val, y_val, cat_cols, params,
+            )
+            self._best_params_history.append(
+                {"block_idx": int(block_idx), "params": dict(self._best_params)},
             )
             LOG.info(
                 "LightGBM tuned params @ block_idx=%d: %s",

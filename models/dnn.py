@@ -319,6 +319,9 @@ class DNNForecaster(BaseForecaster):
         # Block-counter state
         self._fit_call_count: int = -1
         self._best_params: dict[str, Any] | None = None
+        # Snapshot of (block_idx, params) every time Optuna re-tunes,
+        # so we can persist the full retune trace in metadata.yaml.
+        self._best_params_history: list[dict[str, Any]] = []
 
         # Per-fold trained state
         self._models: list[_DNNModule] = []     # one per ensemble seed
@@ -493,6 +496,9 @@ class DNNForecaster(BaseForecaster):
             )
             self._best_params = self._run_optuna(
                 X_tr, y_tr, X_val, y_val, n_features, params,
+            )
+            self._best_params_history.append(
+                {"block_idx": int(block_idx), "params": dict(self._best_params)},
             )
             LOG.info("DNN tuned params @ block_idx=%d: %s", block_idx, self._best_params)
         else:

@@ -12,10 +12,11 @@ plus a metadata file to a per-run output directory:
 
 from __future__ import annotations
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -35,6 +36,7 @@ def write_evaluation_result(
     cfg: WalkForwardConfig,
     output_root: Path | str = "results",
     run_id: str | None = None,
+    model: Any | None = None,
 ) -> Path:
     """
     Persist an EvaluationResult to disk under a per-run directory.
@@ -62,7 +64,7 @@ def write_evaluation_result(
 
     # 4. Metadata — config snapshot + run summary.
     metadata_path = out_dir / METADATA_FILE
-    metadata = _build_metadata(result, cfg, run_id)
+    metadata = _build_metadata(result, cfg, run_id, model=model)
     with open(metadata_path, "w", encoding="utf-8") as fh:
         yaml.safe_dump(metadata, fh, sort_keys=False)
 
@@ -129,6 +131,7 @@ def _build_metadata(
     result: EvaluationResult,
     cfg: WalkForwardConfig,
     run_id: str,
+    model: Any | None = None,
 ) -> dict[str, Any]:
     """
     Assemble the metadata dict that gets dumped to metadata.yaml.
@@ -136,7 +139,7 @@ def _build_metadata(
     Stored as plain Python types so PyYAML emits a clean, readable file
     with no python-object tags. Timestamps are ISO 8601 strings.
     """
-    return {
+    meta: dict[str, Any] = {
         "run_id":     run_id,
         "model_name": result.model_name,
         "written_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -159,4 +162,76 @@ def _build_metadata(
             "metrics": {k: float(v) for k, v in result.metrics.items()},
         },
     }
+
+    if model is not None:
+        hparams = _extract_hyperparameters(model)
+        if hparams:
+            meta["hyperparameters"] = hparams
+
+    return meta
+
+
+def _extract_hyperparameters(model: Any) -> dict[str, Any]:
+    """
+    Best-effort capture of a model's hyperparameters for metadata.yaml.
+    """
+    getter = getattr(model, "get_hyperparameters", None)
+    if callable(getter):
+        try:
+            value = getter()
+        except Exception as exc:  
+            LOG.warning(
+                "model.get_hyperparameters() raised; falling back (%s).", exc,
+            )
+        else:
+            safe = _yaml_safe(value)
+            if safe:
+                LOG.info("Captured hyperparameters from `get_hyperparameters()`.")
+                return safe if isinstance(safe, dict) else {"value": safe}
+
+    out: dict[str, Any] = {}
+
+    history = getattr(model, "_best_params_history", None)
+    if history:
+        out["per_block"] = _yaml_safe(history)
+
+    for attr in ("_best_params", "best_params", "hyperparams"):
+        value = getattr(model, attr, None)
+        if value:
+            out["final"] = _yaml_safe(value)
+            break
+
+    static = getattr(model, "params", None)
+    if static:
+        out["static"] = _yaml_safe(static)
+
+    if not out:
+        LOG.info(
+            "No hyperparameters captured from %s (no populated source).",
+            type(model).__name__,
+        )
+    else:
+        LOG.info(
+            "Captured hyperparameters from %s: keys=%s.",
+            type(model).__name__, list(out),
+        )
+    return out
+
+
+def _yaml_safe(value: Any) -> Any:
+    if isinstance(value, np.generic):
+        return value.item()
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _yaml_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_yaml_safe(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return [_yaml_safe(v) for v in value.tolist()]
+    if is_dataclass(value) and not isinstance(value, type):
+        return _yaml_safe(asdict(value))
+    return repr(value)
 # endregion
