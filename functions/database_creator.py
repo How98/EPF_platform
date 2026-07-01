@@ -181,20 +181,17 @@ def _normalize_generation(df: pd.DataFrame) -> pd.DataFrame:
             df[col] = None
     return df[["timestamp_utc", "region"] + GENERATION_COLUMNS]
 
-
 def _normalize_prices(df: pd.DataFrame) -> pd.DataFrame:
     non_meta = [c for c in df.columns if c not in ("timestamp_utc", "region")]
     if non_meta:
         df = df.rename(columns={non_meta[0]: "price_eur_mwh"})
     return df[["timestamp_utc", "region", "price_eur_mwh"]]
 
-
 def _normalize_single_value(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
     non_meta = [c for c in df.columns if c not in ("timestamp_utc", "region")]
     if non_meta:
         df = df.rename(columns={non_meta[0]: target_col})
     return df[["timestamp_utc", "region", target_col]]
-
 
 def _normalize_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
     col_map = {}
@@ -213,7 +210,6 @@ def _normalize_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
         if c not in df.columns:
             df[c] = None
     return df[["timestamp_utc", "region", "solar", "wind_offshore", "wind_onshore"]]
-
 
 def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     has_in  = "flow_in"  in df.columns   
@@ -246,7 +242,6 @@ def _normalize_cross_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     df = df.rename(columns={"region": "from_region"})
     df["to_region"] = "DK1"
     return df[["timestamp_utc", "from_region", "to_region", value_col]]
-
 
 def _normalize_weather(df: pd.DataFrame, source: str) -> pd.DataFrame:
     """Add source column to weather data."""
