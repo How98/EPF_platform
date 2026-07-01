@@ -1,0 +1,79 @@
+# Weather sampling points for the Open-Meteo download (functions/weather_openmeteo_api.py).
+#
+# Each region holds one or more points. A point has coordinates and its own list of
+# hourly `variables` — only those are requested from Open-Meteo for that coordinate.
+# Variable names are Open-Meteo native names; the downloader maps them to the
+# weather_actuals schema columns:
+#   temperature_2m      -> temperature_2m
+#   wind_speed_10m      -> wind_speed_10m
+#   wind_speed_120m     -> wind_speed_100m      (120m approximates hub height)
+#   surface_pressure    -> surface_pressure
+#   precipitation       -> precipitation_mm
+#   shortwave_radiation -> ssrd_wm2
+#
+# Draft values below: a wind/solar-oriented point and a load/temperature-oriented
+# point per region. Tune coordinates and variable sets as the modelling requires.
+
+wind_vars: &wind_vars [wind_speed_10m, wind_speed_120m, shortwave_radiation]
+load_vars: &load_vars [temperature_2m, surface_pressure, precipitation]
+
+regions:
+  DK1:
+    - name: horns_rev          # North Sea offshore wind
+      lat: 55.75
+      lon: 7.75
+      variables: *wind_vars
+    - name: aarhus             # Jutland load centre
+      lat: 56.16
+      lon: 10.20
+      variables: *load_vars
+
+  DK2:
+    - name: rodsand            # offshore wind south of Lolland
+      lat: 54.75
+      lon: 11.75
+      variables: *wind_vars
+    - name: copenhagen         # Zealand load centre
+      lat: 55.67
+      lon: 12.57
+      variables: *load_vars
+
+  DE_LU:
+    - name: german_bight       # North Sea offshore cluster
+      lat: 54.00
+      lon: 7.00
+      variables: *wind_vars
+    - name: ruhr               # western Germany load centre
+      lat: 51.50
+      lon: 7.50
+      variables: *load_vars
+
+  NO2:
+    - name: kristiansand       # coastal wind
+      lat: 58.15
+      lon: 8.00
+      variables: *wind_vars
+    - name: stavanger          # Rogaland hydro inflow region
+      lat: 59.00
+      lon: 5.75
+      variables: *load_vars
+
+  NL:
+    - name: ijmuiden           # North Sea coast offshore
+      lat: 52.50
+      lon: 4.75
+      variables: *wind_vars
+    - name: randstad           # Amsterdam/Rotterdam load centre
+      lat: 52.10
+      lon: 4.90
+      variables: *load_vars
+
+  SE3:
+    - name: baltic_offshore    # offshore wind east of Sweden
+      lat: 58.40
+      lon: 18.90
+      variables: *wind_vars
+    - name: stockholm          # load centre
+      lat: 59.25
+      lon: 18.00
+      variables: *load_vars
