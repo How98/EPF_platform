@@ -1,0 +1,371 @@
+"""
+DuckDB schema + loader for the ENTSOE / Open-Meteo energy market database.
+
+Self-contained: it owns the schema and connects directly to the download modules
+(functions.entsoe_reports_api, functions.weather_openmeteo_api). No CSV files.
+
+Lifecycle:
+    con = create_database(db_path)          # empty schema + seeded regions
+    add_entsoe_reports(con, entsoe_config)  # download + insert every ENTSOE report
+    add_weather(con, "2019-01-01", "2025-12-31")
+    empty_database(con)                     # wipe rows, keep schema
+    delete_database(db_path)                # remove the file entirely
+
+Or in one shot:
+    build_database(db_path, entsoe_config, "2019-01-01", "2025-12-31")
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+import pathlib as path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+from functions.entsoe_reports_api import ReportConfig, download_all_reports
+from functions.weather_openmeteo_api import WEATHER_COLUMNS, download_all_weather
+
+__all__ = [
+    "create_database",
+    "delete_database",
+    "empty_database",
+    "seed_regions",
+    "add_entsoe_reports",
+    "add_weather",
+    "build_database",
+    "table_counts",
+    "DATA_TABLES",
+]
+
+
+# region: schema
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS dim_region (
+    region_code   VARCHAR PRIMARY KEY,
+    eic_code      VARCHAR,
+    country       VARCHAR NOT NULL,
+    zone_name     VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS day_ahead_prices (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    price_eur_mwh DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS day_ahead_load_forecast (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    load_mw       DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS total_load (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    load_mw       DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS generation_by_type (
+    timestamp_utc            TIMESTAMPTZ NOT NULL,
+    region                   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    biomass                  DOUBLE,
+    fossil_brown_coal        DOUBLE,
+    fossil_coal_gas          DOUBLE,
+    fossil_gas               DOUBLE,
+    fossil_hard_coal         DOUBLE,
+    fossil_oil               DOUBLE,
+    geothermal               DOUBLE,
+    hydro_pumped             DOUBLE,
+    hydro_river              DOUBLE,
+    hydro_reservoir          DOUBLE,
+    marine                   DOUBLE,
+    nuclear                  DOUBLE,
+    other_renewable          DOUBLE,
+    solar                    DOUBLE,
+    waste                    DOUBLE,
+    wind_offshore            DOUBLE,
+    wind_onshore             DOUBLE,
+    other                    DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS day_ahead_solar_wind (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    solar         DOUBLE,
+    wind_offshore DOUBLE,
+    wind_onshore  DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS physical_flows (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    from_region   VARCHAR     NOT NULL,
+    to_region     VARCHAR     NOT NULL,
+    flow_mw       DOUBLE,
+    PRIMARY KEY (timestamp_utc, from_region, to_region)
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_transmissions (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    from_region   VARCHAR     NOT NULL,
+    to_region     VARCHAR     NOT NULL,
+    flow_mw       DOUBLE,
+    PRIMARY KEY (timestamp_utc, from_region, to_region)
+);
+
+CREATE TABLE IF NOT EXISTS forecasted_transfer_capacities (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    from_region   VARCHAR     NOT NULL,
+    to_region     VARCHAR     NOT NULL,
+    capacity_mw   DOUBLE,
+    PRIMARY KEY (timestamp_utc, from_region, to_region)
+);
+
+CREATE TABLE IF NOT EXISTS water_reservoirs (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    stored_mwh    DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
+CREATE TABLE IF NOT EXISTS weather_actuals (
+    timestamp_utc    TIMESTAMPTZ NOT NULL,
+    region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    point            VARCHAR     NOT NULL,
+    source           VARCHAR     NOT NULL DEFAULT 'OpenMeteo',
+    latitude         DOUBLE,
+    longitude        DOUBLE,
+    wind_speed_100m  DOUBLE,
+    wind_speed_10m   DOUBLE,
+    ssrd_wm2         DOUBLE,
+    temperature_2m   DOUBLE,
+    surface_pressure DOUBLE,
+    precipitation_mm DOUBLE,
+    PRIMARY KEY (timestamp_utc, region, point, source)
+);
+"""
+
+REGION_SEED = [
+    ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
+    ("DK2",   "10YDK-2--------M", "DK", "Denmark East"),
+    ("DE",    "10Y1001A1001A82H", "DE", "Germany/Luxembourg"),
+    ("DE_LU", "10Y1001A1001A82H", "DE", "Germany/Luxembourg"),
+    ("NO2",   "10YNO-2--------T", "NO", "Norway South"),
+    ("NL",    "10YNL----------L", "NL", "Netherlands"),
+    ("GB",    "10YGB----------A", "GB", "Great Britain"),
+    ("SE3",   "10Y1001A1001A46L", "SE", "Sweden Central"),
+    ("SE4",   "10Y1001A1001A47J", "SE", "Sweden South"),
+]
+
+GENERATION_COLUMNS = [
+    "biomass", "fossil_brown_coal", "fossil_coal_gas", "fossil_gas",
+    "fossil_hard_coal", "fossil_oil", "geothermal", "hydro_pumped",
+    "hydro_river", "hydro_reservoir", "marine", "nuclear",
+    "other_renewable", "solar", "waste", "wind_offshore",
+    "wind_onshore", "other",
+]
+
+# Every table that holds downloaded data (i.e. everything except the dim_region seed).
+DATA_TABLES = [
+    "day_ahead_prices", "day_ahead_load_forecast", "total_load",
+    "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
+    "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
+    "weather_actuals",
+]
+# endregion
+
+
+# region: lifecycle
+def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open (creating if needed) the DB, apply the schema, and seed dim_region."""
+    con = duckdb.connect(str(db_path))
+    con.execute("BEGIN TRANSACTION;")
+    for stmt in SCHEMA_SQL.strip().split(";"):
+        stmt = stmt.strip()
+        if stmt:
+            con.execute(stmt + ";")
+    con.execute("COMMIT;")
+    seed_regions(con)
+    return con
+
+
+def seed_regions(con: duckdb.DuckDBPyConnection) -> None:
+    for code, eic, country, name in REGION_SEED:
+        con.execute(
+            """INSERT INTO dim_region (region_code, eic_code, country, zone_name)
+               VALUES (?, ?, ?, ?) ON CONFLICT (region_code) DO NOTHING""",
+            [code, eic, country, name],
+        )
+
+
+def empty_database(con: duckdb.DuckDBPyConnection) -> None:
+    """Delete all downloaded rows but keep the schema and the region seed."""
+    for table in DATA_TABLES:
+        con.execute(f"DELETE FROM {table};")
+    print(f"Emptied {len(DATA_TABLES)} data table(s).")
+
+
+def delete_database(db_path: Path | str) -> None:
+    """Remove the DuckDB file (and its WAL sidecar) from disk."""
+    p = Path(db_path)
+    for target in (p, p.with_suffix(p.suffix + ".wal")):
+        if target.exists():
+            target.unlink()
+            print(f"Deleted {target}")
+# endregion
+
+
+# region: normalizers (download DataFrame -> table columns)
+_META = ["timestamp_utc", "region"]
+
+
+def _norm_single(df: pd.DataFrame, target: str) -> pd.DataFrame:
+    """Zone report with a single value column -> [timestamp, region, target]."""
+    values = [c for c in df.columns if c not in _META]
+    if values:
+        df = df.rename(columns={values[0]: target})
+    return df[["timestamp_utc", "region", target]]
+
+
+def _norm_generation(df: pd.DataFrame) -> pd.DataFrame:
+    """A75 columns like 'gen_per_type_fossil_gas_actual' -> canonical generation columns."""
+    col_map = {}
+    for col in df.columns:
+        if col in _META:
+            continue
+        clean = col.replace("gen_per_type_", "")
+        for suffix in ("_actual", "_da_forecast", "_intraday"):
+            if clean.endswith(suffix):
+                clean = clean[: -len(suffix)]
+        if clean in GENERATION_COLUMNS:
+            col_map[col] = clean
+    df = df.rename(columns=col_map)
+    for col in GENERATION_COLUMNS:
+        if col not in df.columns:
+            df[col] = None
+    return df[["timestamp_utc", "region"] + GENERATION_COLUMNS]
+
+
+def _norm_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
+    """A69 columns -> solar / wind_offshore / wind_onshore (offshore/onshore checked first)."""
+    col_map = {}
+    for col in df.columns:
+        if col in _META:
+            continue
+        low = col.lower()
+        if "offshore" in low:
+            col_map[col] = "wind_offshore"
+        elif "onshore" in low:
+            col_map[col] = "wind_onshore"
+        elif "solar" in low:
+            col_map[col] = "solar"
+    df = df.rename(columns=col_map)
+    for col in ("solar", "wind_offshore", "wind_onshore"):
+        if col not in df.columns:
+            df[col] = None
+    return df[["timestamp_utc", "region", "solar", "wind_offshore", "wind_onshore"]]
+
+
+def _norm_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
+    """Border reports already arrive tidy; just select the expected columns."""
+    return df[["timestamp_utc", "from_region", "to_region", value_col]]
+
+
+# report name (== table name) -> (normalizer, primary-key columns for dedup)
+REPORT_SPECS = {
+    "day_ahead_prices":               (lambda d: _norm_single(d, "price_eur_mwh"), ["timestamp_utc", "region"]),
+    "day_ahead_load_forecast":        (lambda d: _norm_single(d, "load_mw"),       ["timestamp_utc", "region"]),
+    "total_load":                     (lambda d: _norm_single(d, "load_mw"),       ["timestamp_utc", "region"]),
+    "generation_by_type":             (_norm_generation,                           ["timestamp_utc", "region"]),
+    "day_ahead_solar_wind":           (_norm_solar_wind,                           ["timestamp_utc", "region"]),
+    "water_reservoirs":               (lambda d: _norm_single(d, "stored_mwh"),    ["timestamp_utc", "region"]),
+    "physical_flows":                 (lambda d: _norm_border(d, "flow_mw"),       ["timestamp_utc", "from_region", "to_region"]),
+    "scheduled_transmissions":        (lambda d: _norm_border(d, "flow_mw"),       ["timestamp_utc", "from_region", "to_region"]),
+    "forecasted_transfer_capacities": (lambda d: _norm_border(d, "capacity_mw"),   ["timestamp_utc", "from_region", "to_region"]),
+}
+# endregion
+
+
+# region: insert helpers
+def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
+               pk_cols: list[str]) -> int:
+    """Insert a DataFrame; existing PK rows are kept (ON CONFLICT DO NOTHING). Returns rows added."""
+    if df.empty:
+        return 0
+    df = df.copy()
+    df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
+    df = df.drop_duplicates(subset=pk_cols, keep="last")
+
+    before = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    con.register("_staging", df)
+    cols = ", ".join(df.columns)
+    con.execute(f"INSERT INTO {table} ({cols}) SELECT {cols} FROM _staging ON CONFLICT DO NOTHING;")
+    con.unregister("_staging")
+    after = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    return after - before
+# endregion
+
+
+# region: ingest (wired to the download modules)
+def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
+                       config: ReportConfig | None = None,
+                       reports: dict[str, pd.DataFrame] | None = None) -> None:
+    """Download every ENTSOE report (or use a pre-downloaded `reports` dict) and insert it."""
+    if reports is None:
+        if config is None:
+            raise ValueError("Provide either a ReportConfig or a pre-downloaded reports dict.")
+        reports = download_all_reports(config)
+
+    for name, df in reports.items():
+        normalizer, pk_cols = REPORT_SPECS[name]
+        ndf = normalizer(df) if not df.empty else df
+        added = _insert_df(con, name, ndf, pk_cols)
+        print(f"  {name:32s} +{added:,} rows")
+
+
+def add_weather(con: duckdb.DuckDBPyConnection,
+                start_date: str | None = None, end_date: str | None = None,
+                weather_df: pd.DataFrame | None = None, **download_kwargs) -> None:
+    """Download Open-Meteo weather (or use a pre-downloaded `weather_df`) and insert it."""
+    if weather_df is None:
+        if start_date is None or end_date is None:
+            raise ValueError("Provide start_date/end_date or a pre-downloaded weather_df.")
+        weather_df = download_all_weather(start_date, end_date, **download_kwargs)
+
+    added = _insert_df(con, "weather_actuals", weather_df[WEATHER_COLUMNS],
+                       ["timestamp_utc", "region", "point", "source"])
+    print(f"  {'weather_actuals':32s} +{added:,} rows")
+
+
+def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Row count per table (dim_region + data tables), and print a summary."""
+    counts = {}
+    print("\n── Database summary ──")
+    for table in ["dim_region"] + DATA_TABLES:
+        n = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        counts[table] = n
+        print(f"  {table:32s} {n:>12,} rows")
+    return counts
+
+
+def build_database(db_path: Path | str, entsoe_config: ReportConfig,
+                   weather_start: str, weather_end: str) -> None:
+    """Create the DB and populate it from both download sources in one call."""
+    print(f"Database: {db_path}")
+    con = create_database(db_path)
+    print("\nENTSOE reports:")
+    add_entsoe_reports(con, entsoe_config)
+    print("\nWeather:")
+    add_weather(con, weather_start, weather_end)
+    table_counts(con)
+    con.close()
+# endregion
