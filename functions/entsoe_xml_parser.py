@@ -220,8 +220,16 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
     Returns a DataFrame indexed by UTC timestamp with one column
     per TimeSeries found in the document.
     """
-    tree = etree.parse(str(filepath))
-    root = tree.getroot()
+    root = etree.parse(str(filepath)).getroot()
+    return _dataframe_from_root(root, source=filepath.name)
+
+
+def parse_xml_bytes(content: bytes) -> pd.DataFrame:
+    """Parse raw ENTSOE XML bytes (e.g. an API response) into a DataFrame."""
+    return _dataframe_from_root(etree.fromstring(content), source="<api response>")
+
+
+def _dataframe_from_root(root: "etree._Element", source: str) -> pd.DataFrame:
     ns = _detect_namespace(root)
  
     # Document-level type code
@@ -287,7 +295,7 @@ def parse_xml_file(filepath: Path) -> pd.DataFrame:
                     all_series[col_name] = series
  
     if not all_series:
-        print(f"  WARNING: No time series found in {filepath.name}")
+        print(f"  WARNING: No time series found in {source}")
         return pd.DataFrame()
  
     # Deduplicate each series before joining into a DataFrame —
