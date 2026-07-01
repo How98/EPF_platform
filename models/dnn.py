@@ -325,12 +325,14 @@ class DNNForecaster(BaseForecaster):
 
         # Per-fold trained state
         self._models: list[_DNNModule] = []     # one per ensemble seed
+        self._ensemble_seeds: list[int] = []
         # self._x_scaler: StandardScaler | None = None
         self._x_scaler: _InvariantScaler | None = None
         self._y_scaler: _InvariantScaler | None = None
         self._cont_idx: list[int] | None = None
         self._dummy_idx: list[int] | None = None
         self._feature_schema: tuple[str, ...] | None = None
+        self._last_member_preds: dict[int, np.ndarray] = {}
         self._device: torch.device | None = None
 
     # region: ModelProtocol surface
@@ -510,6 +512,7 @@ class DNNForecaster(BaseForecaster):
         # Ensemble training: one model per seed
         seeds = list(ensemble_cfg.get("seeds", [42]))
         self._models = []
+        self._ensemble_seeds = seeds
         for seed in seeds:
             model, val_mae = _train_one(
                 X_tr=X_tr, y_tr=y_tr, X_val=X_val, y_val=y_val,
@@ -596,14 +599,20 @@ class DNNForecaster(BaseForecaster):
 
         X_t = torch.tensor(X_scaled, dtype=torch.float32, device=self._device)
 
-        # Average ensemble predictions (single forward pass per model)
+        # Per-seed predictions (single forward pass per model)
         ensemble_pred = torch.zeros(
             X_scaled.shape[0], dtype=torch.float32, device=self._device
         )
-        for model in self._models:
+        self._last_member_preds = {}
+        for seed, model in zip(self._ensemble_seeds, self._models):
             model.to(self._device).eval()
             with torch.no_grad():
-                ensemble_pred += model(X_t)
+                seed_pred = model(X_t)
+            ensemble_pred += seed_pred
+            member_scaled = seed_pred.cpu().numpy().astype(np.float64)
+            self._last_member_preds[seed] = self._y_scaler.inverse_transform(
+                member_scaled.reshape(-1, 1)
+            ).ravel()
         ensemble_pred /= len(self._models)
 
         y_scaled = ensemble_pred.cpu().numpy().astype(np.float64)

@@ -143,6 +143,10 @@ def run_evaluation(
             "block_id":   block_id,
             "train_size": len(y_train),
         }, index=test_idx)
+
+        member_preds = getattr(model, "_last_member_preds", {})
+        for seed, preds in member_preds.items():
+            block_df[f"y_pred_seed_{seed}"] = preds
         block_records.append(block_df)
 
         # Per-block metrics - only computed if there is something to score
