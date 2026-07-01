@@ -26,7 +26,6 @@ import yaml
 
 __all__ = [
     "WeatherPoint",
-    "SOURCE",
     "WEATHER_COLUMNS",
     "DEFAULT_CONFIG_PATH",
     "load_weather_points",
@@ -40,24 +39,23 @@ __all__ = [
 # region: config
 OPEN_METEO_BASE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
-# Open-Meteo variable name -> weather_actuals schema column.
+# Open-Meteo variable name -> weather_actuals schema column. Names are kept as-is:
+# with a single source there is no 100m alignment, so wind_speed_120m stays 120m.
 OPEN_METEO_COL_MAP = {
     "temperature_2m":      "temperature_2m",
     "wind_speed_10m":      "wind_speed_10m",
-    "wind_speed_120m":     "wind_speed_100m",     # 120m approximates hub height
+    "wind_speed_120m":     "wind_speed_120m",
     "surface_pressure":    "surface_pressure",
     "precipitation":       "precipitation_mm",
     "shortwave_radiation": "ssrd_wm2",
 }
 
-SOURCE = "OpenMeteo"
-
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "configs" / "weather_config.yaml"
 
 # Final column order: metadata + every schema variable.
 WEATHER_COLUMNS = [
-    "timestamp_utc", "region", "point", "source", "latitude", "longitude",
-    "wind_speed_100m", "wind_speed_10m", "ssrd_wm2",
+    "timestamp_utc", "region", "point", "latitude", "longitude",
+    "wind_speed_120m", "wind_speed_10m", "ssrd_wm2",
     "temperature_2m", "surface_pressure", "precipitation_mm",
 ]
 
@@ -149,7 +147,6 @@ def format_weather_df(df: pd.DataFrame) -> pd.DataFrame:
     out["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
     out["region"] = df["region"]
     out["point"] = df["point"]
-    out["source"] = SOURCE
     out["latitude"] = df["latitude"]
     out["longitude"] = df["longitude"]
 

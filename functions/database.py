@@ -27,7 +27,14 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-from functions.entsoe_reports_api import ReportConfig, download_all_reports
+from functions.entsoe_reports_api import (
+    ReportConfig,
+    download_all_reports,
+    download_zone_report,
+    download_border_report,
+    ZONE_REPORTS,
+    BORDER_REPORTS,
+)
 from functions.weather_openmeteo_api import WEATHER_COLUMNS, download_all_weather
 
 __all__ = [
@@ -108,24 +115,24 @@ CREATE TABLE IF NOT EXISTS day_ahead_solar_wind (
 
 CREATE TABLE IF NOT EXISTS physical_flows (
     timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL,
-    to_region     VARCHAR     NOT NULL,
+    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
     flow_mw       DOUBLE,
     PRIMARY KEY (timestamp_utc, from_region, to_region)
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_transmissions (
     timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL,
-    to_region     VARCHAR     NOT NULL,
+    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
     flow_mw       DOUBLE,
     PRIMARY KEY (timestamp_utc, from_region, to_region)
 );
 
 CREATE TABLE IF NOT EXISTS forecasted_transfer_capacities (
     timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL,
-    to_region     VARCHAR     NOT NULL,
+    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
     capacity_mw   DOUBLE,
     PRIMARY KEY (timestamp_utc, from_region, to_region)
 );
@@ -141,23 +148,21 @@ CREATE TABLE IF NOT EXISTS weather_actuals (
     timestamp_utc    TIMESTAMPTZ NOT NULL,
     region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
     point            VARCHAR     NOT NULL,
-    source           VARCHAR     NOT NULL DEFAULT 'OpenMeteo',
     latitude         DOUBLE,
     longitude        DOUBLE,
-    wind_speed_100m  DOUBLE,
+    wind_speed_120m  DOUBLE,
     wind_speed_10m   DOUBLE,
     ssrd_wm2         DOUBLE,
     temperature_2m   DOUBLE,
     surface_pressure DOUBLE,
     precipitation_mm DOUBLE,
-    PRIMARY KEY (timestamp_utc, region, point, source)
+    PRIMARY KEY (timestamp_utc, region, point)
 );
 """
 
 REGION_SEED = [
     ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
     ("DK2",   "10YDK-2--------M", "DK", "Denmark East"),
-    ("DE",    "10Y1001A1001A82H", "DE", "Germany/Luxembourg"),
     ("DE_LU", "10Y1001A1001A82H", "DE", "Germany/Luxembourg"),
     ("NO2",   "10YNO-2--------T", "NO", "Norway South"),
     ("NL",    "10YNL----------L", "NL", "Netherlands"),
@@ -298,17 +303,31 @@ REPORT_SPECS = {
 # region: insert helpers
 def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
                pk_cols: list[str]) -> int:
-    """Insert a DataFrame; existing PK rows are kept (ON CONFLICT DO NOTHING). Returns rows added."""
+    """Insert a DataFrame, filling only gaps.
+
+    On PK conflict, existing non-null values are kept and only NULLs are overwritten
+    (COALESCE(existing, new)) — real values (incl. later revisions) are never clobbered,
+    but missing data from an earlier partial load gets backfilled. Returns rows inserted.
+    """
     if df.empty:
         return 0
     df = df.copy()
     df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
     df = df.drop_duplicates(subset=pk_cols, keep="last")
 
+    cols = list(df.columns)
+    value_cols = [c for c in cols if c not in pk_cols]
+    conflict = ", ".join(pk_cols)
+    if value_cols:
+        set_clause = ", ".join(f"{c} = COALESCE({table}.{c}, EXCLUDED.{c})" for c in value_cols)
+        on_conflict = f"ON CONFLICT ({conflict}) DO UPDATE SET {set_clause}"
+    else:
+        on_conflict = f"ON CONFLICT ({conflict}) DO NOTHING"
+
     before = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     con.register("_staging", df)
-    cols = ", ".join(df.columns)
-    con.execute(f"INSERT INTO {table} ({cols}) SELECT {cols} FROM _staging ON CONFLICT DO NOTHING;")
+    col_list = ", ".join(cols)
+    con.execute(f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM _staging {on_conflict};")
     con.unregister("_staging")
     after = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     return after - before
@@ -318,12 +337,30 @@ def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
 # region: ingest (wired to the download modules)
 def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        config: ReportConfig | None = None,
-                       reports: dict[str, pd.DataFrame] | None = None) -> None:
-    """Download every ENTSOE report (or use a pre-downloaded `reports` dict) and insert it."""
+                       reports: dict[str, pd.DataFrame] | None = None,
+                       only: list[str] | None = None) -> None:
+    """Download ENTSOE reports and insert them.
+
+    `only` restricts to specific report/table names (download just those); with it and a
+    windowed ReportConfig you can refresh a single table over any interval (year/month/day).
+    `reports` supplies pre-downloaded frames instead of hitting the API.
+    """
     if reports is None:
         if config is None:
             raise ValueError("Provide either a ReportConfig or a pre-downloaded reports dict.")
-        reports = download_all_reports(config)
+        if only is None:
+            reports = download_all_reports(config)
+        else:
+            reports = {}
+            for name in only:
+                if name in ZONE_REPORTS:
+                    reports[name] = download_zone_report(name, config)
+                elif name in BORDER_REPORTS:
+                    reports[name] = download_border_report(name, config)
+                else:
+                    raise ValueError(f"Unknown report name: {name!r}")
+    elif only is not None:
+        reports = {k: v for k, v in reports.items() if k in only}
 
     for name, df in reports.items():
         normalizer, pk_cols = REPORT_SPECS[name]
@@ -342,7 +379,7 @@ def add_weather(con: duckdb.DuckDBPyConnection,
         weather_df = download_all_weather(start_date, end_date, **download_kwargs)
 
     added = _insert_df(con, "weather_actuals", weather_df[WEATHER_COLUMNS],
-                       ["timestamp_utc", "region", "point", "source"])
+                       ["timestamp_utc", "region", "point"])
     print(f"  {'weather_actuals':32s} +{added:,} rows")
 
 

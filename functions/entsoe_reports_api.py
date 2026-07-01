@@ -120,9 +120,25 @@ def load_api_token(env_path: Path | None = None) -> str:
     return token
 
 
-def _format_period(year: int) -> tuple[str, str]:
-    """(period_start, period_end) for one calendar year, YYYYMMDDhhmm, end exclusive."""
-    return f"{year}01010000", f"{year + 1}01010000"
+def _resolve_window(config: "ReportConfig") -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The [start, end) window to download: explicit period_* if set, else the year range."""
+    if config.period_start is not None and config.period_end is not None:
+        return pd.Timestamp(config.period_start), pd.Timestamp(config.period_end)
+    if config.period_start is not None or config.period_end is not None:
+        raise ValueError("Set both period_start and period_end, or neither.")
+    return (pd.Timestamp(f"{config.start_year}-01-01"),
+            pd.Timestamp(f"{config.end_year + 1}-01-01"))
+
+
+def _period_chunks(start: pd.Timestamp, end: pd.Timestamp) -> list[tuple[str, str]]:
+    """Split [start, end) into <=1-year (periodStart, periodEnd) strings — ENTSO-E's per-request cap."""
+    chunks = []
+    cur = start
+    while cur < end:
+        nxt = min(cur + pd.DateOffset(years=1), end)
+        chunks.append((cur.strftime("%Y%m%d%H%M"), nxt.strftime("%Y%m%d%H%M")))
+        cur = nxt
+    return chunks
 
 
 def _request_with_retry(params: dict, api_token: str) -> bytes:
@@ -338,6 +354,11 @@ class ReportConfig:
     # (from_label, to_label) pairs for cross-border reports. None = the real
     # interconnectors (REAL_BORDERS) that fall within `zones`.
     borders: tuple[tuple[str, str], ...] | None = None
+    # Explicit UTC window; when both are set they override start_year/end_year.
+    # Accepts "YYYY-MM-DD" or "YYYYMMDDhhmm"; period_end is exclusive. This is what
+    # enables arbitrary intervals (a year, a month, a day) for production loads.
+    period_start: str | None = None
+    period_end: str | None = None
 
 
 def _resolve_borders(config: ReportConfig) -> list[tuple[str, str]]:
@@ -397,19 +418,19 @@ BORDER_REPORTS = {  # name -> (params builder, value column name)
 
 # region: fetch + tag helpers
 def _download_period(params_base: dict, config: ReportConfig, ctx: str) -> pd.DataFrame:
-    """Fetch one query across all configured years and return the parsed DataFrame.
+    """Fetch one query over the configured window (chunked to <=1yr) and return the DataFrame.
 
-    Errors are logged per year and skipped (a zone may lack data for a given year,
+    Errors are logged per chunk and skipped (a zone may lack data for a given period,
     e.g. reservoirs outside hydro zones).
     """
+    start, end = _resolve_window(config)
     frames = []
-    for year in range(config.start_year, config.end_year + 1):
-        period_start, period_end = _format_period(year)
+    for period_start, period_end in _period_chunks(start, end):
         params = {**params_base, "periodStart": period_start, "periodEnd": period_end}
         try:
             frames.append(parse_xml_bytes(_request_with_retry(params, config.api_token)))
         except Exception as e:
-            print(f"  [error] {ctx} {year}: {e}")
+            print(f"  [error] {ctx} {period_start}-{period_end}: {e}")
     frames = [f for f in frames if not f.empty]
     if not frames:
         return pd.DataFrame()

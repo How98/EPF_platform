@@ -6,7 +6,7 @@
 # weather_actuals schema columns:
 #   temperature_2m      -> temperature_2m
 #   wind_speed_10m      -> wind_speed_10m
-#   wind_speed_120m     -> wind_speed_100m      (120m approximates hub height)
+#   wind_speed_120m     -> wind_speed_120m      (stored at native 120m height)
 #   surface_pressure    -> surface_pressure
 #   precipitation       -> precipitation_mm
 #   shortwave_radiation -> ssrd_wm2
