@@ -22,8 +22,9 @@ __all__ = [
     "ZONE_REPORTS",
     "BORDER_REPORTS",
     "ZONE_LABELS",
-    "DK1_EIC",
-    "DK1_NEIGHBORS",
+    "LABEL_TO_EIC",
+    "INTERCONNECTORS",
+    "REAL_BORDERS",
 ]
 
 
@@ -71,16 +72,32 @@ ZONE_LABELS = {
     "10YNL----------L": "NL",
     "10YGB----------A": "GB",
     "10Y1001A1001A46L": "SE3",
-    "10Y1001A1001A47J": "SE4",
+    # "10Y1001A1001A47J": "SE4",
 }
 
-DK1_EIC = "10YDK-1--------W"
+LABEL_TO_EIC = {label: eic for eic, label in ZONE_LABELS.items()}
 
-DK1_NEIGHBORS = {
-    label: eic
-    for eic, label in ZONE_LABELS.items()
-    if label in {"DK2", "DE_LU", "NO2", "NL", "SE3"}
-}
+# Real interconnectors between the modelled bidding zones (undirected physical links).
+INTERCONNECTORS = (
+    ("DK1", "DK2"),     # Great Belt
+    ("DK1", "DE_LU"),   # Jutland–Germany
+    ("DK1", "NO2"),     # Skagerrak
+    ("DK1", "SE3"),     # Konti-Skan
+    ("DK1", "NL"),      # COBRAcable
+    ("DK1", "GB"),      # Viking Link
+    ("DK2", "DE_LU"),   # Kontek
+    ("DK2", "SE4"),     # Öresund
+    ("DE_LU", "NL"),    # AC border
+    ("DE_LU", "NO2"),   # NordLink
+    ("DE_LU", "SE4"),   # Baltic Cable
+    ("NO2", "NL"),      # NorNed
+    ("NO2", "GB"),      # North Sea Link
+    ("NL", "GB"),       # BritNed
+    ("SE3", "SE4"),     # internal Swedish zone boundary
+)
+
+# Both flow directions for every real link — the only meaningful cross-border pairs.
+REAL_BORDERS = tuple(pair for a, b in INTERCONNECTORS for pair in ((a, b), (b, a)))
 # endregion
 
 
@@ -316,6 +333,18 @@ class ReportConfig:
     api_token: str
     start_year: int = 2019
     end_year: int = 2025
+    # Zone labels to fetch per-zone reports for. Defaults to every known zone.
+    zones: tuple[str, ...] = tuple(ZONE_LABELS.values())
+    # (from_label, to_label) pairs for cross-border reports. None = the real
+    # interconnectors (REAL_BORDERS) that fall within `zones`.
+    borders: tuple[tuple[str, str], ...] | None = None
+
+
+def _resolve_borders(config: ReportConfig) -> list[tuple[str, str]]:
+    if config.borders is not None:
+        return list(config.borders)
+    zones = set(config.zones)
+    return [(a, b) for a, b in REAL_BORDERS if a in zones and b in zones]
 
 
 # region: per-report ENTSO-E query parameters (documentType + processType + domains)
@@ -417,28 +446,26 @@ def download_zone_report(name: str, config: ReportConfig) -> pd.DataFrame:
     """Download one per-zone report for every zone; tidy long DataFrame with a `region` column."""
     build = ZONE_REPORTS[name]
     parts = [
-        _tag_zone(_download_period(build(eic), config, f"{name} {label}"), label)
-        for eic, label in ZONE_LABELS.items()
+        _tag_zone(_download_period(build(LABEL_TO_EIC[label]), config, f"{name} {label}"), label)
+        for label in config.zones
     ]
     parts = [p for p in parts if not p.empty]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
 def download_border_report(name: str, config: ReportConfig) -> pd.DataFrame:
-    """Download one cross-border report for both directions of every DK1 border.
+    """Download one cross-border report for every configured border direction.
 
     Returns tidy long rows: [timestamp_utc, from_region, to_region, <value_col>].
     """
     build, value_col = BORDER_REPORTS[name]
     parts = []
-    for neighbor_label, neighbor_eic in DK1_NEIGHBORS.items():
-        directions = [
-            (DK1_EIC, "DK1", neighbor_eic, neighbor_label),   # DK1 -> neighbor
-            (neighbor_eic, neighbor_label, DK1_EIC, "DK1"),   # neighbor -> DK1
-        ]
-        for out_eic, out_lbl, in_eic, in_lbl in directions:
-            df = _download_period(build(out_eic, in_eic), config, f"{name} {out_lbl}->{in_lbl}")
-            parts.append(_tag_cross_border(df, out_lbl, in_lbl, value_col))
+    for from_lbl, to_lbl in _resolve_borders(config):
+        df = _download_period(
+            build(LABEL_TO_EIC[from_lbl], LABEL_TO_EIC[to_lbl]),
+            config, f"{name} {from_lbl}->{to_lbl}",
+        )
+        parts.append(_tag_cross_border(df, from_lbl, to_lbl, value_col))
     parts = [p for p in parts if not p.empty]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
