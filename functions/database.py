@@ -353,6 +353,7 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
         else:
             reports = {}
             for name in only:
+                print(f"\n=== {name} ===")
                 if name in ZONE_REPORTS:
                     reports[name] = download_zone_report(name, config)
                 elif name in BORDER_REPORTS:

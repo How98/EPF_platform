@@ -424,11 +424,16 @@ def _download_period(params_base: dict, config: ReportConfig, ctx: str) -> pd.Da
     e.g. reservoirs outside hydro zones).
     """
     start, end = _resolve_window(config)
+    chunks = _period_chunks(start, end)
     frames = []
-    for period_start, period_end in _period_chunks(start, end):
+    for i, (period_start, period_end) in enumerate(chunks, 1):
+        print(f"    {ctx}  {period_start[:8]}-{period_end[:8]}  (chunk {i}/{len(chunks)})")
         params = {**params_base, "periodStart": period_start, "periodEnd": period_end}
         try:
-            frames.append(parse_xml_bytes(_request_with_retry(params, config.api_token)))
+            df = parse_xml_bytes(_request_with_retry(params, config.api_token))
+            frames.append(df)
+            if not df.empty:
+                print(f"      -> {len(df):,} rows")
         except Exception as e:
             print(f"  [error] {ctx} {period_start}-{period_end}: {e}")
     frames = [f for f in frames if not f.empty]
