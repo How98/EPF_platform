@@ -11,69 +11,272 @@
 #   precipitation       -> precipitation_mm
 #   shortwave_radiation -> ssrd_wm2
 #
-# Draft values below: a wind/solar-oriented point and a load/temperature-oriented
-# point per region. Tune coordinates and variable sets as the modelling requires.
+# Pick ONE variable group per point, matched to what that coordinate samples. Keep each
+# group minimal — only the variables that drive its target — so adding many coordinates
+# stays cheap. The optional extras in the comments are the usual first things to add back.
 
-wind_vars: &wind_vars [wind_speed_10m, wind_speed_120m, shortwave_radiation]
-load_vars: &load_vars [temperature_2m, surface_pressure, precipitation]
+wind_power_vars:    &wind_power_vars    [wind_speed_10m, wind_speed_120m]  # hub-height + near-surface shear
+solar_power_vars:   &solar_power_vars   [shortwave_radiation]              # irradiance (add temperature_2m for PV-temp effect)
+precipitation_vars: &precipitation_vars [precipitation]                    # hydro inflow
+load_vars:          &load_vars          [temperature_2m]                   # dominant load driver (add surface_pressure if useful)
 
 regions:
+  # DK1 = West Denmark (Jutland + Funen): wind-dominated, price swings with North Sea/Kattegat wind.
   DK1:
-    - name: horns_rev          # North Sea offshore wind
-      lat: 55.75
+    - name: horns_rev              # Horns Rev cluster, DK's biggest North Sea offshore wind
+      lat: 55.60
       lon: 7.75
-      variables: *wind_vars
-    - name: aarhus             # Jutland load centre
+      variables: *wind_power_vars
+    - name: anholt                 # Anholt, largest Kattegat offshore wind farm
+      lat: 56.60
+      lon: 11.21
+      variables: *wind_power_vars
+    - name: mid_west_jutland_wind  # dense onshore wind belt (Ringkøbing/Holstebro)
+      lat: 56.30
+      lon: 8.60
+      variables: *wind_power_vars
+    - name: esbjerg                # west-coast city + wind/energy hub
+      lat: 55.47
+      lon: 8.45
+      variables: *load_vars
+    - name: aarhus                 # largest Jutland load centre
       lat: 56.16
       lon: 10.20
       variables: *load_vars
+    - name: aalborg                # north Jutland load centre
+      lat: 57.05
+      lon: 9.92
+      variables: *load_vars
+    - name: odense                 # Funen load centre
+      lat: 55.40
+      lon: 10.39
+      variables: *load_vars
+    - name: jutland_solar          # growing utility PV across south Jutland
+      lat: 55.50
+      lon: 9.20
+      variables: *solar_power_vars
 
+  # DK2 = East Denmark (Zealand + islands): Baltic offshore wind + Copenhagen demand.
   DK2:
-    - name: rodsand            # offshore wind south of Lolland
-      lat: 54.75
-      lon: 11.75
-      variables: *wind_vars
-    - name: copenhagen         # Zealand load centre
+    - name: kriegers_flak          # Kriegers Flak, DK's largest offshore wind farm (Baltic)
+      lat: 54.98
+      lon: 13.00
+      variables: *wind_power_vars
+    - name: rodsand                # Rødsand/Nysted offshore wind south of Lolland
+      lat: 54.55
+      lon: 11.72
+      variables: *wind_power_vars
+    - name: zealand_wind           # onshore wind, west Zealand
+      lat: 55.40
+      lon: 11.50
+      variables: *wind_power_vars
+    - name: copenhagen             # dominant Zealand load centre
       lat: 55.67
       lon: 12.57
       variables: *load_vars
+    - name: zealand_solar          # PV build-out on Zealand/Lolland-Falster
+      lat: 55.30
+      lon: 11.80
+      variables: *solar_power_vars
 
+  # DE_LU = Germany + Luxembourg: huge, wind (N) + solar (S) + spread load centres.
   DE_LU:
-    - name: german_bight       # North Sea offshore cluster
-      lat: 54.00
-      lon: 7.00
-      variables: *wind_vars
-    - name: ruhr               # western Germany load centre
+    - name: german_bight           # North Sea offshore cluster (Borkum/He Dreiht)
+      lat: 54.10
+      lon: 6.55
+      variables: *wind_power_vars
+    - name: baltic_offshore        # Baltic offshore wind off Rügen (Wikinger/Arkona)
+      lat: 54.85
+      lon: 13.60
+      variables: *wind_power_vars
+    - name: schleswig_holstein_wind # highest onshore wind density (west coast)
+      lat: 54.35
+      lon: 8.90
+      variables: *wind_power_vars
+    - name: lower_saxony_wind      # largest onshore wind capacity (Ostfriesland)
+      lat: 53.30
+      lon: 7.70
+      variables: *wind_power_vars
+    - name: brandenburg_wind       # major eastern onshore wind
+      lat: 52.50
+      lon: 13.90
+      variables: *wind_power_vars
+    - name: bavaria_solar          # top PV region in the sunny south
+      lat: 48.60
+      lon: 11.50
+      variables: *solar_power_vars
+    - name: ruhr                   # largest German load centre
       lat: 51.50
-      lon: 7.50
+      lon: 7.30
+      variables: *load_vars
+    - name: rhine_main             # Frankfurt/Rhine-Main load centre
+      lat: 50.11
+      lon: 8.68
+      variables: *load_vars
+    - name: berlin                 # eastern metropolitan load
+      lat: 52.52
+      lon: 13.40
+      variables: *load_vars
+    - name: munich                 # southern load centre
+      lat: 48.14
+      lon: 11.58
       variables: *load_vars
 
+  # NO2 = South Norway: hydro-dominated, price set by reservoir inflow + coastal wind.
   NO2:
-    - name: kristiansand       # coastal wind
+    - name: blasjo                 # Blåsjø, Norway's largest reservoir (Ryfylke/Setesdal)
+      lat: 59.36
+      lon: 6.58
+      variables: *precipitation_vars
+    - name: setesdal               # Otra/Setesdal hydro catchment
+      lat: 59.20
+      lon: 7.45
+      variables: *precipitation_vars
+    - name: tokke_telemark         # Tokke/Telemark hydro catchment
+      lat: 59.60
+      lon: 8.20
+      variables: *precipitation_vars
+    - name: sira_kvina             # Sira-Kvina hydro catchment (Sirdal)
+      lat: 58.70
+      lon: 6.75
+      variables: *precipitation_vars
+    - name: bjerkreim_wind         # Bjerkreim/Tellenes onshore wind cluster (Rogaland)
+      lat: 58.45
+      lon: 6.30
+      variables: *wind_power_vars
+    - name: lista_wind             # Lista coastal wind (Agder)
+      lat: 58.10
+      lon: 6.65
+      variables: *wind_power_vars
+    - name: stavanger              # Rogaland load centre
+      lat: 58.97
+      lon: 5.73
+      variables: *load_vars
+    - name: kristiansand           # Agder load centre
       lat: 58.15
       lon: 8.00
-      variables: *wind_vars
-    - name: stavanger          # Rogaland hydro inflow region
-      lat: 59.00
-      lon: 5.75
       variables: *load_vars
 
+  # NL = Netherlands: fast-growing North Sea offshore wind + dense Randstad demand.
   NL:
-    - name: ijmuiden           # North Sea coast offshore
-      lat: 52.50
-      lon: 4.75
-      variables: *wind_vars
-    - name: randstad           # Amsterdam/Rotterdam load centre
+    - name: hollandse_kust         # Hollandse Kust offshore wind (Noord/Zuid)
+      lat: 52.55
+      lon: 4.15
+      variables: *wind_power_vars
+    - name: borssele               # Borssele offshore wind (Zeeland, SW)
+      lat: 51.70
+      lon: 3.05
+      variables: *wind_power_vars
+    - name: gemini                 # Gemini offshore wind, far north off Groningen
+      lat: 54.04
+      lon: 5.96
+      variables: *wind_power_vars
+    - name: flevoland_wind         # largest onshore wind (polders, Zeewolde)
+      lat: 52.55
+      lon: 5.60
+      variables: *wind_power_vars
+    - name: randstad               # Amsterdam/Rotterdam load centre
       lat: 52.10
       lon: 4.90
       variables: *load_vars
+    - name: eindhoven              # southern Brabant load centre
+      lat: 51.44
+      lon: 5.48
+      variables: *load_vars
+    - name: gelderland_solar       # inland PV belt (Gelderland/Brabant)
+      lat: 51.85
+      lon: 5.85
+      variables: *solar_power_vars
 
+  # GB = Great Britain: massive North Sea offshore + Scottish onshore wind, London-led demand.
+  GB:
+    - name: dogger_bank            # Dogger Bank, world's largest offshore wind (North Sea)
+      lat: 54.85
+      lon: 2.20
+      variables: *wind_power_vars
+    - name: hornsea                # Hornsea offshore wind off Yorkshire
+      lat: 53.88
+      lon: 1.80
+      variables: *wind_power_vars
+    - name: east_anglia            # East Anglia offshore wind off Norfolk
+      lat: 52.23
+      lon: 2.50
+      variables: *wind_power_vars
+    - name: moray_firth            # Moray/Beatrice offshore wind (NE Scotland)
+      lat: 58.13
+      lon: -2.83
+      variables: *wind_power_vars
+    - name: whitelee_wind          # Whitelee, UK's largest onshore wind (near Glasgow)
+      lat: 55.68
+      lon: -4.30
+      variables: *wind_power_vars
+    - name: london                 # dominant national load centre
+      lat: 51.51
+      lon: -0.13
+      variables: *load_vars
+    - name: birmingham             # Midlands load centre
+      lat: 52.48
+      lon: -1.90
+      variables: *load_vars
+    - name: manchester             # NW England load centre
+      lat: 53.48
+      lon: -2.24
+      variables: *load_vars
+    - name: south_england_solar    # highest-insolation PV belt (Wessex)
+      lat: 51.05
+      lon: -1.35
+      variables: *solar_power_vars
+
+  # SE3 = Central Sweden: nuclear + growing wind, load in Stockholm & Gothenburg.
   SE3:
-    - name: baltic_offshore    # offshore wind east of Sweden
+    - name: stockholm              # dominant SE3 load centre
+      lat: 59.33
+      lon: 18.06
+      variables: *load_vars
+    - name: gothenburg             # west-coast load centre
+      lat: 57.70
+      lon: 11.97
+      variables: *load_vars
+    - name: baltic_offshore        # offshore wind in the Baltic
       lat: 58.40
       lon: 18.90
-      variables: *wind_vars
-    - name: stockholm          # load centre
-      lat: 59.25
-      lon: 18.00
+      variables: *wind_power_vars
+    - name: gavleborg_wind         # northern SE3 onshore wind build-out
+      lat: 60.70
+      lon: 16.20
+      variables: *wind_power_vars
+    - name: smaland_wind           # Småland highland onshore wind
+      lat: 57.60
+      lon: 14.20
+      variables: *wind_power_vars
+    - name: dalalven_hydro         # Dalälven catchment (SE3 hydro inflow)
+      lat: 60.50
+      lon: 15.00
+      variables: *precipitation_vars
+
+  # SE4 = South Sweden: wind-heavy (Öresund/Baltic + Skåne), Malmö demand, best SE insolation.
+  SE4:
+    - name: lillgrund              # Lillgrund, Sweden's largest operating offshore wind (Öresund)
+      lat: 55.51
+      lon: 12.77
+      variables: *wind_power_vars
+    - name: kriegers_flak_se       # Swedish Kriegers Flak offshore wind zone (Baltic)
+      lat: 55.05
+      lon: 13.10
+      variables: *wind_power_vars
+    - name: skane_wind             # Skåne onshore wind (top onshore county)
+      lat: 55.55
+      lon: 13.55
+      variables: *wind_power_vars
+    - name: blekinge_wind          # Blekinge/SE-coast wind
+      lat: 56.15
+      lon: 15.30
+      variables: *wind_power_vars
+    - name: malmo                  # southern Sweden load centre
+      lat: 55.60
+      lon: 13.00
       variables: *load_vars
+    - name: skane_solar            # NE Skåne PV, best insolation in Sweden
+      lat: 56.00
+      lon: 14.15
+      variables: *solar_power_vars
