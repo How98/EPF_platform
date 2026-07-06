@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `common` importable
 
 import duckdb
+import pandas as pd
 import streamlit as st
 
 from common import DB_PATH, db_exists, run_query, capture_output, live_log
@@ -21,6 +22,7 @@ from functions.database import (
 from functions.entsoe_reports_api import (
     ReportConfig, load_api_token, ZONE_REPORTS, BORDER_REPORTS, ZONE_LABELS,
 )
+from functions.weather_openmeteo_api import load_weather_points
 
 st.set_page_config(page_title="Data Manager", page_icon="⬇️", layout="wide")
 st.title("⬇️ Data Manager")
@@ -49,6 +51,30 @@ def date_window(prefix: str) -> tuple[dt.date, dt.date]:
     start = c1.date_input("Start", value=dt.date(2025, 1, 1), key=f"{prefix}_cs")
     end = c2.date_input("End (exclusive)", value=dt.date(2025, 1, 8), key=f"{prefix}_ce")
     return start, end
+
+
+# Marker colour per variable group (checked in priority order so the documented
+# "extras" like temperature_2m on a solar point don't reclassify it).
+def _point_kind(variables) -> tuple[str, str]:
+    v = set(variables)
+    if v & {"wind_speed_10m", "wind_speed_120m"}:
+        return "wind", "#1f77b4"
+    if "shortwave_radiation" in v:
+        return "solar", "#ff7f0e"
+    if "precipitation" in v:
+        return "hydro", "#2ca02c"
+    if "temperature_2m" in v:
+        return "load", "#d62728"
+    return "other", "#7f7f7f"
+
+
+def weather_points_df() -> pd.DataFrame:
+    rows = []
+    for p in load_weather_points():
+        kind, color = _point_kind(p.variables)
+        rows.append({"region": p.region, "point": p.name, "kind": kind,
+                     "lat": p.lat, "lon": p.lon, "color": color})
+    return pd.DataFrame(rows)
 
 
 def show_counts():
@@ -118,14 +144,34 @@ if st.button("Download ENTSO-E", type="primary",
 
 # ── Weather download ───────────────────────────────────────────────────────
 st.header("Download weather (Open-Meteo)")
-st.caption("No API key needed. Points come from `configs/weather_config.yaml`.")
+st.caption("No API key needed. Points come from `configs/weather_config.yaml`. "
+           "**Forecast** = archived model runs → `weather_forecast`; "
+           "**Actual** = ERA5 reanalysis → `weather_actuals`.")
+
+wp = weather_points_df()
+with st.expander(f"🗺️ Sampling points ({len(wp)} across {wp['region'].nunique()} zones)", expanded=True):
+    regions = sorted(wp["region"].unique())
+    sel = st.multiselect("Zones", regions, default=regions, key="wx_map_zones")
+    shown = wp[wp["region"].isin(sel)] if sel else wp
+    st.caption(":blue[● wind]  :orange[● solar]  :green[● hydro]  :red[● load]")
+    st.map(shown, latitude="lat", longitude="lon", color="color", size=12000)
+    st.dataframe(shown.drop(columns="color"), hide_index=True, width="stretch")
+
 w_start, w_end = date_window("weather")
 
-if st.button("Download weather", type="primary", disabled=w_end <= w_start):
+WX_SOURCES = {"Forecast (archived model runs)": "forecast",
+              "Actual (ERA5 reanalysis)": "actuals"}
+wx_pick = st.multiselect("Weather source", list(WX_SOURCES), default=list(WX_SOURCES),
+                         help="Forecast history starts ~late 2022; ERA5 actuals go back decades.")
+
+if st.button("Download weather", type="primary", disabled=w_end <= w_start or not wx_pick):
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading weather… (per-point progress streams below)"):
         with live_log(log), duckdb.connect(str(DB_PATH)) as con:
             # Open-Meteo end_date is inclusive; subtract a day to match the exclusive picker.
-            add_weather(con, w_start.isoformat(), (w_end - dt.timedelta(days=1)).isoformat())
+            w_end_incl = (w_end - dt.timedelta(days=1)).isoformat()
+            for label in wx_pick:
+                print(f"\n=== weather: {WX_SOURCES[label]} ===")
+                add_weather(con, w_start.isoformat(), w_end_incl, source=WX_SOURCES[label])
     st.success("Done.")

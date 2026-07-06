@@ -144,7 +144,17 @@ CREATE TABLE IF NOT EXISTS water_reservoirs (
     PRIMARY KEY (timestamp_utc, region)
 );
 
-CREATE TABLE IF NOT EXISTS weather_actuals (
+"""
+
+# Two weather tables share one schema: `weather_forecast` (archived Open-Meteo model
+# runs — what a live day-ahead model would have seen) and `weather_actuals` (ERA5
+# reanalysis — the weather that actually occurred). Same columns, same primary key.
+WEATHER_TABLES = {"forecast": "weather_forecast", "actuals": "weather_actuals"}
+
+
+def _weather_table_sql(name: str) -> str:
+    return f"""
+CREATE TABLE IF NOT EXISTS {name} (
     timestamp_utc    TIMESTAMPTZ NOT NULL,
     region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
     point            VARCHAR     NOT NULL,
@@ -157,8 +167,10 @@ CREATE TABLE IF NOT EXISTS weather_actuals (
     surface_pressure DOUBLE,
     precipitation_mm DOUBLE,
     PRIMARY KEY (timestamp_utc, region, point)
-);
-"""
+);"""
+
+
+SCHEMA_SQL += "".join(_weather_table_sql(t) for t in WEATHER_TABLES.values())
 
 REGION_SEED = [
     ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
@@ -184,8 +196,7 @@ DATA_TABLES = [
     "day_ahead_prices", "day_ahead_load_forecast", "total_load",
     "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
     "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
-    "weather_actuals",
-]
+] + list(WEATHER_TABLES.values())
 # endregion
 
 
@@ -372,16 +383,22 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
 
 def add_weather(con: duckdb.DuckDBPyConnection,
                 start_date: str | None = None, end_date: str | None = None,
-                weather_df: pd.DataFrame | None = None, **download_kwargs) -> None:
-    """Download Open-Meteo weather (or use a pre-downloaded `weather_df`) and insert it."""
+                weather_df: pd.DataFrame | None = None,
+                source: str = "forecast", **download_kwargs) -> None:
+    """Download Open-Meteo weather (or use a pre-downloaded `weather_df`) and insert it.
+
+    source="forecast" → historical-forecast API into weather_forecast;
+    source="actuals"  → ERA5 archive API into weather_actuals.
+    """
+    table = WEATHER_TABLES[source]
     if weather_df is None:
         if start_date is None or end_date is None:
             raise ValueError("Provide start_date/end_date or a pre-downloaded weather_df.")
-        weather_df = download_all_weather(start_date, end_date, **download_kwargs)
+        weather_df = download_all_weather(start_date, end_date, source=source, **download_kwargs)
 
-    added = _insert_df(con, "weather_actuals", weather_df[WEATHER_COLUMNS],
+    added = _insert_df(con, table, weather_df[WEATHER_COLUMNS],
                        ["timestamp_utc", "region", "point"])
-    print(f"  {'weather_actuals':32s} +{added:,} rows")
+    print(f"  {table:32s} +{added:,} rows")
 
 
 def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
@@ -402,8 +419,10 @@ def build_database(db_path: Path | str, entsoe_config: ReportConfig,
     con = create_database(db_path)
     print("\nENTSOE reports:")
     add_entsoe_reports(con, entsoe_config)
-    print("\nWeather:")
-    add_weather(con, weather_start, weather_end)
+    print("\nWeather (forecast):")
+    add_weather(con, weather_start, weather_end, source="forecast")
+    print("\nWeather (actuals):")
+    add_weather(con, weather_start, weather_end, source="actuals")
     table_counts(con)
     con.close()
 # endregion

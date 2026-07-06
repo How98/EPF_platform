@@ -3,8 +3,9 @@ Download historical weather (Open-Meteo) for every bidding zone as one DataFrame
 
 Self-contained, Open-Meteo only — replaces the OpenMeteo half of
 weather_api_functions.py (the ERA5/CDS/xarray path is dropped). No CSV files and no
-merging: download_all_weather() returns a single tidy DataFrame in the
-weather_actuals schema (plus a `point` column), ready for the DB loader.
+merging: download_all_weather() returns a single tidy DataFrame in the shared weather
+schema (plus a `point` column), ready for the DB loader. `source` selects the endpoint:
+"forecast" (archived model runs → weather_forecast) or "actuals" (ERA5 → weather_actuals).
 
 Sampling points come from configs/weather_config.yaml: each region has one or more
 points, and each point requests only its own set of hourly variables.
@@ -27,6 +28,7 @@ import yaml
 __all__ = [
     "WeatherPoint",
     "WEATHER_COLUMNS",
+    "SOURCE_URLS",
     "DEFAULT_CONFIG_PATH",
     "load_weather_points",
     "download_point",
@@ -37,9 +39,22 @@ __all__ = [
 
 
 # region: config
-OPEN_METEO_BASE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+# Two Open-Meteo endpoints with identical params/variables — only the source differs:
+#   forecast → historical-forecast-api: archived runs of the weather forecast models
+#              (what a live day-ahead model would have seen). History starts ~late 2022.
+#   actuals  → archive-api (ERA5 reanalysis): best estimate of the weather that occurred.
+HISTORICAL_FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+ARCHIVE_URL             = "https://archive-api.open-meteo.com/v1/archive"
+SOURCE_URLS = {"forecast": HISTORICAL_FORECAST_URL, "actuals": ARCHIVE_URL}
 
-# Open-Meteo variable name -> weather_actuals schema column. Names are kept as-is:
+# Per-source variable substitutions: ERA5 (actuals) has no 120m wind, so request its
+# native 100m hub-height instead and store it in the same wind_speed_120m column (the
+# actuals live in their own table, so no 100m/120m mixing within a table).
+SOURCE_VAR_ALIASES = {
+    "actuals": {"wind_speed_120m": "wind_speed_100m"},
+}
+
+# Open-Meteo variable name -> weather schema column (shared by both tables). Names are kept as-is:
 # with a single source there is no 100m alignment, so wind_speed_120m stays 120m.
 OPEN_METEO_COL_MAP = {
     "temperature_2m":      "temperature_2m",
@@ -90,18 +105,27 @@ def load_weather_points(config_path: Path | str = DEFAULT_CONFIG_PATH) -> list[W
 
 
 # region: download + format
-def download_point(point: WeatherPoint, start_date: str, end_date: str, max_retries: int = 3) -> pd.DataFrame:
-    """Download raw hourly Open-Meteo data for one point (only its variables). No API key needed."""
+def download_point(point: WeatherPoint, start_date: str, end_date: str,
+                   max_retries: int = 3, source: str = "forecast") -> pd.DataFrame:
+    """Download raw hourly Open-Meteo data for one point (only its variables). No API key needed.
+
+    source="forecast" (historical-forecast API) or "actuals" (ERA5 archive API). Per-source
+    variable aliases (SOURCE_VAR_ALIASES) are applied transparently: an aliased variable is
+    requested under the source's name but stored under the point's configured name.
+    """
     if not point.variables:
         print(f"  [skip] {point.region}/{point.name}: no variables configured")
         return pd.DataFrame()
+
+    aliases = SOURCE_VAR_ALIASES.get(source, {})
+    req = {var: aliases.get(var, var) for var in point.variables}  # config name -> API name
 
     params = {
         "latitude": point.lat,
         "longitude": point.lon,
         "start_date": start_date,
         "end_date": end_date,
-        "hourly": ",".join(point.variables),
+        "hourly": ",".join(req.values()),
         "wind_speed_unit": "ms",
         "timezone": "UTC",
     }
@@ -109,7 +133,7 @@ def download_point(point: WeatherPoint, start_date: str, end_date: str, max_retr
     data = None
     for attempt in range(1, max_retries + 1):
         try:
-            response = requests.get(OPEN_METEO_BASE_URL, params=params, timeout=180)
+            response = requests.get(SOURCE_URLS[source], params=params, timeout=180)
             response.raise_for_status()
             data = response.json()
             break
@@ -129,7 +153,8 @@ def download_point(point: WeatherPoint, start_date: str, end_date: str, max_retr
     hourly = data["hourly"]
     df = pd.DataFrame({
         "timestamp_utc": pd.to_datetime(hourly["time"], utc=True),
-        **{var: hourly[var] for var in point.variables if var in hourly},
+        # store under the configured var name even when an aliased var was fetched
+        **{var: hourly[api_var] for var, api_var in req.items() if api_var in hourly},
     })
     df.insert(0, "region", point.region)
     df.insert(1, "point", point.name)
@@ -159,11 +184,11 @@ def format_weather_df(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _download_points(points: list[WeatherPoint], start_date: str, end_date: str,
-                     delay: float) -> pd.DataFrame:
+                     delay: float, source: str = "forecast") -> pd.DataFrame:
     frames = []
     for point in points:
         print(f"  Downloading {point.region}/{point.name} ...")
-        df = download_point(point, start_date, end_date)
+        df = download_point(point, start_date, end_date, source=source)
         if not df.empty:
             frames.append(df)
         if delay > 0:
@@ -176,22 +201,28 @@ def _download_points(points: list[WeatherPoint], start_date: str, end_date: str,
 
 def download_region(region: str, start_date: str, end_date: str,
                     config_path: Path | str = DEFAULT_CONFIG_PATH,
-                    delay: float = 1.0) -> pd.DataFrame:
-    """Download every configured point for one region into a formatted DataFrame."""
+                    delay: float = 1.0, source: str = "forecast") -> pd.DataFrame:
+    """Download every configured point for one region into a formatted DataFrame.
+
+    source="forecast" (historical-forecast API) or "actuals" (ERA5 archive API).
+    """
     points = [p for p in load_weather_points(config_path) if p.region == region]
     if not points:
         raise ValueError(f"No points configured for region {region!r} in {config_path}")
-    return _download_points(points, start_date, end_date, delay)
+    return _download_points(points, start_date, end_date, delay, source=source)
 
 
 def download_all_weather(start_date: str, end_date: str,
                          config_path: Path | str = DEFAULT_CONFIG_PATH,
                          regions: list[str] | None = None,
-                         delay: float = 1.0) -> pd.DataFrame:
-    """Download every configured point (optionally limited to `regions`) as one DataFrame."""
+                         delay: float = 1.0, source: str = "forecast") -> pd.DataFrame:
+    """Download every configured point (optionally limited to `regions`) as one DataFrame.
+
+    source="forecast" (historical-forecast API) or "actuals" (ERA5 archive API).
+    """
     points = load_weather_points(config_path)
     if regions is not None:
         wanted = set(regions)
         points = [p for p in points if p.region in wanted]
-    return _download_points(points, start_date, end_date, delay)
+    return _download_points(points, start_date, end_date, delay, source=source)
 # endregion
