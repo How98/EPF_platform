@@ -86,15 +86,15 @@ ensemble:
 # along the feature axis, in deterministic (col, hour) order.
 feature_handling:
   per_day_columns:
-    - dow
+    - day_of_week
     - month
     - iso_week
     - is_dst
     - is_holiday
   drop_columns:
-    - hour
+    - hour_of_day
   one_hot_columns:
-    - dow                    # 7 cols after one-hot
+    - day_of_week            # 7 cols after one-hot
     - month                  # 12 cols after one-hot
 # endregion
 

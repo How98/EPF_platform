@@ -49,8 +49,8 @@ def _cast_categorical(
     domain categories so train/test slices share an identical schema.
     """
     domains: dict[str, list[int]] = {
-        "hour": list(range(24)),
-        "dow": list(range(7)),
+        "hour_of_day": list(range(24)),
+        "day_of_week": list(range(7)),
         "month": list(range(1, 13)),
         "iso_week": list(range(1, 54)),
         "is_dst": [0, 1],

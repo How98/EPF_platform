@@ -29,6 +29,7 @@ FORECASTS_FILE   = "forecasts.parquet"
 PER_BLOCK_FILE   = "per_block_metrics.csv"
 METRICS_FILE     = "metrics.yaml"
 METADATA_FILE    = "metadata.yaml"
+LJUNG_BOX_FILE   = "ljung_box.csv"
 
 # region: write
 def write_evaluation_result(
@@ -55,6 +56,13 @@ def write_evaluation_result(
     # 2. Per-block metrics — CSV is fine here; the dtypes are simple
     per_block_path = out_dir / PER_BLOCK_FILE
     result.per_block_metrics.to_csv(per_block_path, index=False)
+
+    # 2b. Ljung-Box diagnostics on test residuals. 'before' = uncorrected
+    # base prediction (only present for residual-corrected runs), 'after'
+    # = the served prediction.
+    lb = _ljung_box_table(result.forecasts)
+    if lb is not None:
+        lb.to_csv(out_dir / LJUNG_BOX_FILE, index=False)
 
     # 3. Global metrics — YAML, with float() casts to avoid numpy-float
     metrics_path = out_dir / METRICS_FILE
@@ -127,6 +135,27 @@ def load_evaluation_result(run_dir: Path | str) -> EvaluationResult:
 
 
 # region: internals
+def _ljung_box_table(forecasts: pd.DataFrame) -> pd.DataFrame | None:
+    """Long-format Ljung-Box table over the run's test residuals, one block
+    per prediction column ('before' correction = y_pred_base, 'after' = y_pred).
+    Small p-values mean autocorrelation remains in the residuals."""
+    from epf.models.residual import ljung_box
+
+    rows = []
+    for col in ("y_pred_base", "y_pred"):
+        if col not in forecasts.columns:
+            continue
+        resid = (forecasts["y_true"] - forecasts[col]).dropna()
+        if len(resid) < 169:  # need more rows than the largest test lag
+            continue
+        table = ljung_box(resid).reset_index(names="lag")
+        table.insert(0, "residuals_of", col)
+        rows.append(table)
+    if not rows:
+        return None
+    return pd.concat(rows, ignore_index=True)
+
+
 def _build_metadata(
     result: EvaluationResult,
     cfg: WalkForwardConfig,

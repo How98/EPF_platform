@@ -84,8 +84,8 @@ fixed_params:
 # Single source of truth: same artifact as LEAR. LightGBM-specific reshape
 feature_handling:
   categorical_columns:
-    - hour
-    - dow
+    - hour_of_day
+    - day_of_week
     - month
     - iso_week
     - is_dst

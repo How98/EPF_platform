@@ -23,12 +23,12 @@ feature_handling:
   # dummies; we extend to month for seasonality and keep is_dst /
   # is_holiday as binaries, iso_week as integer to bound dimensionality)
   one_hot_columns:
-    - dow                 # 7 columns
+    - day_of_week         # 7 columns
     - month               # 12 columns
 
   # Columns kept as-is (already binary or low-cardinality integer)
   passthrough_calendar:
-    - hour
+    - hour_of_day
     - iso_week
     - is_dst
     - is_holiday

@@ -25,7 +25,7 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 # region: fixed-domain calendar categories (matches LEAR / DNN per-row)
 _CALENDAR_CATEGORIES: dict[str, list[int]] = {
-    "dow":   list(range(7)),
+    "day_of_week": list(range(7)),
     "month": list(range(1, 13)),
 }
 # endregion
@@ -469,10 +469,10 @@ class DNNMultiForecaster(BaseForecaster):
         params = config.params or {}
         feat_cfg = params.get("feature_handling", {})
         per_day_cols = tuple(feat_cfg.get("per_day_columns",
-                                          ("dow", "month", "iso_week",
+                                          ("day_of_week", "month", "iso_week",
                                            "is_dst", "is_holiday")))
-        drop_cols = tuple(feat_cfg.get("drop_columns", ("hour",)))
-        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("dow", "month")))
+        drop_cols = tuple(feat_cfg.get("drop_columns", ("hour_of_day",)))
+        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month")))
 
         # Partition columns
         per_hour_cols, per_day_present = _split_feature_columns(

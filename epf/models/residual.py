@@ -66,6 +66,12 @@ class ResidualCorrector:
     def __init__(self, base, lags: tuple[int, ...] = DEFAULT_LAGS) -> None:
         self.base = base
         self.ar = ResidualAR(lags)
+        self.name = f"{getattr(base, 'name', 'model')}_ar"
+
+    def __getattr__(self, item):
+        # Delegate everything else (e.g. _best_params_history, _last_member_preds)
+        # to the base model so the runner/reports introspection keeps working.
+        return getattr(self.base, item)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "ResidualCorrector":
         self.base.fit(X, y)
@@ -79,6 +85,8 @@ class ResidualCorrector:
         base_pred = np.asarray(self.base.predict(X)).ravel()
         correction = (self.ar.forecast(X.index.max())
                       .reindex(X.index).fillna(0.0).to_numpy())
+        # Kept so the runner can record y_pred_base for before/after Ljung-Box.
+        self._last_base_pred = base_pred
         return base_pred + correction
 
 

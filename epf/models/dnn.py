@@ -31,8 +31,8 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 # region: fixed-domain calendar categories (matches LEAR + LightGBM)
 _CALENDAR_CATEGORIES: dict[str, list[int]] = {
-    "dow":   list(range(7)),
-    "month": list(range(1, 13)),
+    "day_of_week": list(range(7)),
+    "month":       list(range(1, 13)),
 }
 # endregion
 
@@ -358,7 +358,7 @@ class DNNForecaster(BaseForecaster):
 
         params = config.params or {}
         feat_cfg = params.get("feature_handling", {})
-        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("dow", "month")))
+        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month")))
 
         df_encoded = _one_hot_calendar(feature_df, one_hot_cols)
 
@@ -405,10 +405,10 @@ class DNNForecaster(BaseForecaster):
         feat_cfg = params.get("feature_handling", {})
         self._cont_idx, self._dummy_idx = _split_continuous_vs_dummy(
             feature_names=prep.feature_names,
-            one_hot_cols=tuple(feat_cfg.get("one_hot_columns", ("dow", "month"))),
+            one_hot_cols=tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month"))),
             passthrough_calendar=tuple(
                 feat_cfg.get("passthrough_calendar",
-                             ("hour", "iso_week", "is_dst", "is_holiday"))
+                             ("hour_of_day", "iso_week", "is_dst", "is_holiday"))
             ),
         )
 

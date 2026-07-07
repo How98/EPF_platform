@@ -53,7 +53,7 @@ def run_evaluation(
     df: pd.DataFrame,
     model: ModelProtocol,
     cfg: WalkForwardConfig,
-    target_col: str = "dk1_price_eur_mwh",
+    target_col: str = "price_eur_mwh",
     metadata_cols: tuple[str, ...] = ("weather_source",),
     random_seed: int | None = 42,
 ) -> EvaluationResult:
@@ -131,6 +131,12 @@ def run_evaluation(
         member_preds = getattr(model, "_last_member_preds", {})
         for seed, preds in member_preds.items():
             block_df[f"y_pred_seed_{seed}"] = preds
+
+        # Residual-corrected models expose the uncorrected base prediction;
+        # kept so the before/after Ljung-Box table can be computed per run.
+        base_preds = getattr(model, "_last_base_pred", None)
+        if base_preds is not None:
+            block_df["y_pred_base"] = base_preds
         block_records.append(block_df)
 
         # Per-block metrics - only computed if there is something to score

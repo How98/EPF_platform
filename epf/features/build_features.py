@@ -129,7 +129,7 @@ class FeatureConfig:
 
 
 # region: public API
-def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame:
+def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: # type: ignore
     """Build the engineered feature frame end-to-end: tz-aware hourly index,
     no duplicates, no leakage, no feature NaNs after warm-up. `spec` is the
     ViewSpec parsed from the same per-region config file."""

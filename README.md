@@ -48,8 +48,8 @@ ENTSOE_API_TOKEN=your-token
 - **Data Manager** — create/empty/delete the database; download ENTSO-E reports and
   weather (Forecast = archived model runs, Actual = ERA5) with Year/Month/Custom periods.
 - **Data Explorer** — browse any table with filters and charts (capped 1-year window).
-- **Forecasts** — visualise existing runs under `results/*/`; running models from the UI
-  is a placeholder until the models are adapted to the reworked DB.
+- **Forecasts** — run a walk-forward evaluation from the UI (region config + model +
+  optional residual-AR correction, live logs) and visualise runs under `results/*/`.
 
 ## CLI commands
 
@@ -62,7 +62,7 @@ ENTSOE_API_TOKEN=your-token
 # configs/dk1_features.yaml to model another bidding zone.
 ./venv/bin/python -m scripts.build_features --config configs/dk1_features.yaml
 
-# Walk-forward model evaluation (old artifact pipeline; needs [ml] extras)
+# Walk-forward model evaluation on a feature artifact (needs [ml] extras)
 ./venv/bin/python -m scripts.run_evaluation --config configs/evaluation.yaml
 
 # Cross-run comparison artifacts under results/analysis/

@@ -81,10 +81,10 @@ ensemble:
 feature_handling:
   # Continuous columns get StandardScaler (per-fold).
   one_hot_columns:
-    - dow                           # 7 columns
+    - day_of_week                   # 7 columns
     - month                         # 12 columns
   passthrough_calendar:
-    - hour                          # int 0..23
+    - hour_of_day                   # int 0..23
     - iso_week                      # int 1..53
     - is_dst                        # binary 0/1
     - is_holiday                    # binary 0/1

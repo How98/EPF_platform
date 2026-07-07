@@ -60,8 +60,8 @@ class _InvariantScaler:
 
 # region: feature reshape helpers
 _CALENDAR_CATEGORIES: dict[str, list[int]] = {
-    "dow":   list(range(7)),    # 0=Mon..6=Sun
-    "month": list(range(1, 13)),
+    "day_of_week": list(range(7)),    # 0=Mon..6=Sun
+    "month":       list(range(1, 13)),
 }
 
 def _one_hot_calendar(
@@ -217,14 +217,14 @@ class LEARForecaster(BaseForecaster):
             )
 
         # Per-hour split needs the integer hour column; keep a copy
-        if "hour" not in feature_df.columns:
-            raise KeyError("LEAR requires the integer 'hour' column.")
-        hour_series = feature_df["hour"].astype(np.int8)
+        if "hour_of_day" not in feature_df.columns:
+            raise KeyError("LEAR requires the integer 'hour_of_day' column.")
+        hour_series = feature_df["hour_of_day"].astype(np.int8)
 
         # Apply the LEAR-specific encoding
         params = config.params or {}
         feat_cfg = params.get("feature_handling", {})
-        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("dow", "month")))
+        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month")))
 
         df_encoded = _one_hot_calendar(feature_df, one_hot_cols)
 
@@ -274,10 +274,10 @@ class LEARForecaster(BaseForecaster):
         # Resolve continuous vs dummy column indices once per fit
         cont_idx, dummy_idx = _split_continuous_vs_dummy(
             feature_names=prep.feature_names,
-            one_hot_cols=tuple(feat_cfg.get("one_hot_columns", ("dow", "month"))),
+            one_hot_cols=tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month"))),
             passthrough_calendar=tuple(
                 feat_cfg.get("passthrough_calendar",
-                             ("hour", "iso_week", "is_dst", "is_holiday"))
+                             ("hour_of_day", "iso_week", "is_dst", "is_holiday"))
             ),
         )
 

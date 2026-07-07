@@ -17,6 +17,10 @@ If code needs to be tested against a database, create a **throwaway DB under a t
 scratchpad path** — never the real `data/database/` path. A previous session accidentally
 destroyed the user's data by pointing tests at the real DB path; that must not happen again.
 
+For DB-reading tests the user maintains a copy at `data/database_for_tests/energy.duckdb`
+— that one may be used. (`data/database/energy copy.duckdb` is the user's own backup
+inside the protected directory: hands off.)
+
 ## What this project is
 
 An energy-market **day-ahead electricity price** modelling project that is being
@@ -49,8 +53,9 @@ epf/
 └── evaluation/      walk-forward harness, metrics, DM tests, comparison, viz
 ```
 
-`epf.models` and `epf.evaluation` still target the old feature-artifact pipeline
-and await adaptation (they reference `configs/features.yaml` / `dk1_price_eur_mwh`).
+`epf.models` and `epf.evaluation` are adapted to the reworked artifact (2026-07-07):
+region-neutral target `price_eur_mwh`, calendar columns `hour_of_day`/`day_of_week`,
+orchestration shared between CLI and UI via `epf/evaluation/orchestrate.py`.
 
 ## Feature pipeline (epf/features/) — region-generic since 2026-07-07
 
@@ -151,8 +156,10 @@ Run with: `streamlit run app/Home.py` (from the project root, using the venv).
   filterable by zone) and a **weather-source multiselect** (Forecast / Actual); each selected
   source is downloaded into its own table.
 - **`app/pages/3_Forecasts.py`** — visual analysis of existing forecast runs under
-  `results/*/` (metrics + `y_true`/`y_pred`/`y_naive` chart). Running a new forecast is a
-  **placeholder** — the models are not yet adapted to the reworked database.
+  `results/*/` (metrics + `y_true`/`y_pred`/`y_naive` chart), plus a **Run a forecast**
+  tab: pick region config + model family (+ residual-AR toggle) + test window, run the
+  walk-forward evaluation in-process with live logs, results land under `results/` and
+  show up in the analysis tab. Reads only the parquet artifact — never opens the DB.
 
 ## Weather sampling config (configs/weather_config.yaml)
 
@@ -195,7 +202,38 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (feature pipeline rework + residual layer, 2026-07-07):_
+_Latest session (models/evaluation adaptation + Forecasts page, 2026-07-07):_
+
+Roadmap steps 3–5 completed against the artifact the user built in step 2
+(`features_dk1_hourly.parquet`: 21,202 rows × 163 cols, 2022-01-08 → 2025-01-08).
+
+- **Models adapted to the new artifact** — calendar renames `hour`→`hour_of_day`,
+  `dow`→`day_of_week` in `lear.py`, `lightgbm_model.py`, `dnn.py`, `dnn_multi.py`
+  (domain dicts + config-key defaults) and in the four model YAMLs.
+  `ModelConfig.target_col` default → `price_eur_mwh`; dropped the unused
+  `feature_config_path`/`artifact_dir` fields.
+- **Residual correction wired** — `evaluation.yaml` `model.residual_correction: true`
+  (+ optional `residual_lags`) wraps any family in `ResidualCorrector`; the wrapper
+  delegates attribute access to the base model, names runs `<base>_ar`, and exposes
+  `_last_base_pred` so the runner records a `y_pred_base` column.
+- **`epf/evaluation/orchestrate.py`** (new) — config loading, model instantiation and
+  `run_from_config` moved out of `scripts/run_evaluation.py` (now a thin CLI) so the
+  Forecasts page shares the exact same path. Paths anchored on `PROJECT_ROOT`.
+- **Ljung-Box in run outputs** — `reports.py` writes `ljung_box.csv` (lags 24/168) on
+  test residuals of `y_pred` and, when present, `y_pred_base` — the before/after view
+  of the residual layer. Needs >168 scored test hours, silently skipped otherwise.
+- **`evaluation.yaml`** — target `price_eur_mwh`; walk-forward dates moved inside the
+  artifact range (the old 2025-12-24 test_end now fails validation, correctly).
+- **Forecasts page wired** (see Frontend section). Verified in a live browser session:
+  naive run from the UI end-to-end, results appear in the analysis tab.
+- **Tests** — `tests/test_evaluation_pipeline.py` (3 tests: new-schema prepare_inputs,
+  residual wrap via `instantiate_model`, runner+reports round-trip incl. ljung_box.csv).
+  Suite: 21 passing. Smoke runs on the real artifact: `lear_ar` Oct–Nov 2024 test →
+  MAE 18.35, rMAE 0.418; naive → rMAE exactly 1.000 (sanity).
+- **Finding — artifact gaps**: the DK1 artifact covers only 80.6% of its hourly range;
+  Nov–Dec 2023 fully empty, Dec 2024 sparse (264/744), Jan 2025 sparse. rMAE goes NaN
+  when every naive t−168h lookup lands in a gap (correct masking, not a bug). Worth a
+  step-2-style iteration on fill strategy / source data before headline runs.
 
 - **`epf/models/residual.py`** — two-step hybrid layer for the high residual
   autocorrelation found in the initial research: `ResidualAR` (seasonal-lag AR on
@@ -306,38 +344,27 @@ DuckDB is single-writer (close the app before CLI runs that touch the DB).
    counts, column count. Expect iteration here — publication gaps may force fill-strategy
    or column-list tweaks in `dk1_features.yaml` before the artifact is usable.
 
-**3. Adapt `epf/models` to the new artifact (assistant).**
-   - `base.py` `ModelConfig`: stale defaults `target_col="dk1_price"` and
-     `feature_config_path=configs/features.yaml` → region-neutral `price_eur_mwh` and
-     the per-region config.
-   - Each family's `prepare_inputs` (`lear.py`, `lightgbm_model.py`, `dnn.py`,
-     `dnn_multi.py`): align to the new artifact column names (region-neutral target,
-     `load_forecast_mw_<z>`, `wx_<var>_<z>`, calendar names `hour_of_day`/`day_of_week`/…).
-   - Residual correction: expose as a `ModelConfig` option so any family can be wrapped
-     with `epf/models/residual.py::ResidualCorrector` (fits per walk-forward block;
-     lags configurable, default 1/2/3/24/48/168).
+**3. ✅ Adapt `epf/models` to the new artifact** (2026-07-07, see session notes).
 
-**4. Adapt `epf/evaluation` + configs (assistant).**
-   - `runner.py`: stale `target_col="dk1_price_eur_mwh"` default; verify the harness is
-     region-agnostic end to end (splits, metrics, DM tests, compare, viz).
-   - `configs/evaluation.yaml`: artifact path/target still point at the old names
-     (`features_dk1_hourly.parquet` path is fine, `dk1_price_eur_mwh` is not); consider
-     folding per-region artifact settings into `<region>_features.yaml` instead of
-     duplicating them.
-   - Add the `ljung_box` before/after-correction table to the run outputs so the
-     residual layer's effect is measurable per run.
-   - Model configs `lear.yaml` / `lightgbm.yaml` / `dnn.yaml` / `dnn_multi.yaml`:
-     check hyperparameters still reference existing feature names.
+**4. ✅ Adapt `epf/evaluation` + configs** (2026-07-07). Not done from the original
+   list: folding per-region artifact settings into `<region>_features.yaml` —
+   `evaluation.yaml` duplication is minimal and the UI overrides it per region anyway.
 
-**5. Wire the Forecasts page (assistant, after 3–4 work).**
-   Replace the placeholder in `app/pages/3_Forecasts.py`: select region config + model
-   family (+ residual correction toggle), run the evaluation/forecast with live logs
-   (`epf.ui.live_log`), write runs under `results/<run>/` so the existing visual
-   analysis picks them up unchanged. Mind single-writer: the page must not hold a DB
-   connection while the harness rebuilds the view.
+**5. ✅ Wire the Forecasts page** (2026-07-07). The page reads the parquet artifact
+   only — no DB connection, so single-writer is a non-issue there.
 
-**6. Later candidates (not committed to).**
+**6. Investigate artifact gaps (user + assistant).**
+   DK1 artifact coverage is 80.6%: Nov–Dec 2023 fully missing, Dec 2024 / Jan 2025
+   sparse. Diagnose whether it's source-data gaps (check tables in the Data Explorer /
+   re-download the window) or the no-NaN gate dropping rows over a sparse column
+   (check the build log; tweak `fill_strategies` / column lists in `dk1_features.yaml`),
+   then rebuild the artifact. Headline evaluation runs only make sense after this.
+
+**7. Later candidates (not committed to).**
    - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline —
      copy `dk1_features.yaml`, adjust zones/neighbors/generation.
-   - Hyperparameter re-tuning on the new feature space (optuna is in `[ml]` extras).
+   - Hyperparameter re-tuning on the new feature space (optuna is in `[ml]` extras);
+     the committed `dnn`/`lightgbm` retune schedules assume ~26 weekly blocks.
    - Cross-model comparison report via `epf/evaluation/compare.py` on the new runs.
+   - Residual layer only pays off with short recalibration steps (AR correction decays
+     within days); try `recalibration_step_hours: 24` and compare ljung_box.csv.

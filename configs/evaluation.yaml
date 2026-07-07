@@ -1,17 +1,15 @@
 
 walk_forward:
   # --- Test window boundaries (ISO 8601, parsed as UTC) ---
-  train_start: '2019-02-08'
-  test_start:  '2025-01-01'
-  # test_end:   "2025-01-14T23:00:00Z" #!debugg
-  # test_end:    '2025-06-30 23:00:00' #change to incorporate a bigger test window for better evaluation of the models
-  # test_end: 2025-01-07 23:00:00 #small test window for debugging
-  test_end:    '2025-12-24 22:00:00' #changed to this data for data gaps in the last week of December 2025
+  # Must lie inside the artifact's index range (splits.py validates this).
+  # Current DK1 artifact: 2022-01-08 -> 2025-01-08 16:00 UTC.
+  train_start: '2022-01-08'
+  test_start:  '2024-07-01'
+  test_end:    '2025-01-08 16:00:00'
 
   # --- Recalibration cadence ---
   # 168 = weekly (LEAR, LightGBM, naive)
   recalibration_step_hours: 168
-  # recalibration_step_hours: 24 #daily to test
 
   # --- Soft floor on training-window size ---
   min_train_hours: 8760
@@ -19,16 +17,15 @@ walk_forward:
   # --- Window type ---
   # null  = expanding window from train_start (default; canonical)
   # <int> = rolling window of N hours (sensitivity analysis only)
-  # train_window_hours: null
-  train_window_hours: 35040 #4 years rolling window
+  train_window_hours: 35040 # 4-year cap; expanding in practice while the artifact holds ~3y
 
 
 artifact:
-  # Path to the Phase 2 feature parquet, relative to project root.
+  # Feature parquet built by scripts/build_features.py, relative to project root.
   path: 'data/features/features_dk1_hourly.parquet'
 
-  # The target column to forecast.
-  target_col: 'dk1_price_eur_mwh'
+  # The target column to forecast (region-neutral since the feature rework).
+  target_col: 'price_eur_mwh'
 
   # Columns to exclude from the feature matrix (alongside the target).
   # metadata should not be fed to the model
@@ -40,7 +37,7 @@ output:
   # Root directory under which per-run subdirectories are created.
   # Each run produces  results/{model_name}_{run_id}/
   # containing forecasts.parquet, per_block_metrics.csv,
-  # metrics.yaml, and metadata.yaml.
+  # metrics.yaml, ljung_box.csv, and metadata.yaml.
   root: 'results'
 
   # Optional fixed run identifier. Set null to auto-generate a UTC
@@ -51,13 +48,14 @@ output:
 
 model:
   # Which model to instantiate. Must be a key in MODEL_REGISTRY in
-  # scripts/run_evaluation.py. Phase 3 only ships 'naive_last_week';
-  # Phase 4 adds 'lear', 'lightgbm', 'lstm'.
-  # name: 'naive_last_week'
-  # name: 'lear'
-  # name: 'lightgbm' 
-  name: 'dnn' #added for DNN model
-  # name: 'dnn_multi'
+  # epf/evaluation/orchestrate.py:
+  # 'naive_last_week', 'lear', 'lightgbm', 'dnn', 'dnn_multi'.
+  name: 'lear'
+
+  # Wrap the model in the residual-AR correction layer
+  # (epf/models/residual.py). Lags default to [1, 2, 3, 24, 48, 168].
+  residual_correction: false
+  # residual_lags: [1, 2, 3, 24, 48, 168]
 
   # Reproducibility seed passed to the runner. Set null to disable
   # seeding (allows non-determinism for ablation studies).
