@@ -1,0 +1,67 @@
+"""DB schema round-trip on a pytest tmp_path — NEVER the real data/database/ path."""
+
+import pandas as pd
+
+from epf.data.database import (
+    DATA_TABLES,
+    create_database,
+    delete_database,
+    empty_database,
+    add_entsoe_reports,
+    add_weather,
+)
+from epf.data.weather import WEATHER_COLUMNS, format_weather_df
+
+
+def _count(con, table):
+    return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def _price_df(price):
+    return pd.DataFrame({
+        "timestamp_utc": ["2024-01-01 00:00:00+00:00"],
+        "region": ["DK1"],
+        "price": [price],
+    })
+
+
+def test_schema_roundtrip_and_upsert(tmp_path):
+    con = create_database(tmp_path / "test.duckdb")
+
+    tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+    assert set(DATA_TABLES) <= tables
+    assert _count(con, "dim_region") == 8
+
+    # fill-missing upsert: NULL inserted, then backfilled, then NOT overwritten
+    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(float("nan"))})
+    assert _count(con, "day_ahead_prices") == 1
+    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] is None
+
+    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(50.0)})
+    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(99.0)})
+    assert _count(con, "day_ahead_prices") == 1
+    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 50.0
+
+    # weather source routing: actuals df lands only in weather_actuals
+    wdf = format_weather_df(pd.DataFrame({
+        "timestamp_utc": ["2024-01-01T00:00", "2024-01-01T01:00"],
+        "region": ["DK1", "DK1"], "point": ["p1", "p1"],
+        "latitude": [56.0, 56.0], "longitude": [8.0, 8.0],
+        "temperature_2m": [1.5, 2.5],
+    }))
+    add_weather(con, weather_df=wdf, source="actuals")
+    assert _count(con, "weather_actuals") == 2
+    assert _count(con, "weather_forecast") == 0
+
+    empty_database(con)
+    assert all(_count(con, t) == 0 for t in DATA_TABLES)
+    assert _count(con, "dim_region") == 8  # seed survives emptying
+    con.close()
+
+
+def test_delete_database_removes_file(tmp_path):
+    db = tmp_path / "test.duckdb"
+    create_database(db).close()
+    assert db.exists()
+    delete_database(db)
+    assert not db.exists()

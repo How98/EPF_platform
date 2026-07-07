@@ -151,15 +151,20 @@ Agreed 2026-07-06 to take the repo from research layout to production layout in 
 4. ✅ **Git hygiene** — `.gitignore` fixed: `docs/` and `test*.py` no longer ignored,
    `*.csv`/`*.json` scoped to `data/`, `epf.egg-info/` added. Renamed
    `docs/project_contex.md` → `docs/project_context.md`.
-5. ◻ **Tests** — small offline pytest suite in `tests/`: ENTSO-E XML parsing fixture,
-   weather column mapping, DB schema round-trip on a **temp path only**.
+5. ✅ **Tests** — offline pytest suite in `tests/` (10 tests, ~0.3s, no network):
+   ENTSO-E XML parsing + chunking (`test_entsoe.py`), weather column mapping + config
+   validation (`test_weather.py`), DB schema round-trip / fill-missing upsert / source
+   routing on a **pytest tmp_path only** (`test_database.py`). Run: `./venv/bin/pytest`.
 
 After that, the next project stage: rewrite `epf/features/feature_view.py` against the
 new two-table DB, adapt `epf/models` + `epf/evaluation`, wire the Forecasts page.
 
 ## Changes made in the recent session(s)
 
-_Latest session (phases 3–4, 2026-07-07):_
+_Latest session (phases 3–5, 2026-07-07):_
+
+- **Phase 5**: `tests/` suite added (see plan item 5) + a `## Tests` section in README.
+  All 10 pass offline; real DB never touched (pytest `tmp_path` fixtures only).
 
 - **Phase 3**: deleted `requirements.txt`; uninstalled `scypy`, `dotenv` (shim;
   `python-dotenv` kept and verified), `cdsapi`, `xarray`, `netCDF4` from the venv.

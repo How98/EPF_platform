@@ -66,6 +66,14 @@ ENTSOE_API_TOKEN=your-token
 ./venv/bin/python -m scripts.run_results_analysis
 ```
 
+## Tests
+
+Offline pytest suite (no network, throwaway DBs on a temp path only):
+
+```bash
+./venv/bin/pytest
+```
+
 Python usage from anywhere (editable install, no path hacks):
 
 ```python
