@@ -1,25 +1,14 @@
-"""Shared helpers for the Streamlit app: project path, DB access, table metadata.
-
-Everything here is deliberately thin — the real logic lives in functions/database.py
-and the download modules. This module only makes those reachable from Streamlit pages
-and wraps DuckDB access in short-lived, read-only-by-default connections so the app
-never holds a write lock while browsing.
-"""
+"""Streamlit app helpers: DB access, table introspection, live log streaming."""
 
 from __future__ import annotations
 
 import contextlib
 import io
-import sys
-from pathlib import Path
 
 import duckdb
 import pandas as pd
 
-# Make `functions.*` importable regardless of Streamlit's CWD.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+from epf import PROJECT_ROOT
 
 DB_PATH = PROJECT_ROOT / "data" / "database" / "energy.duckdb"
 RESULTS_DIR = PROJECT_ROOT / "results"
@@ -34,13 +23,8 @@ def db_exists() -> bool:
 
 @contextlib.contextmanager
 def connect():
-    """Short-lived DuckDB connection (read-write).
-
-    Every connection in the app must share one configuration: DuckDB refuses to open the
-    same file read-only and read-write within a single process, and Streamlit *is* one
-    process (browsing + the Data Manager's writes). A plain read-write connection is the
-    safe common denominator — there is no other process to lock out.
-    """
+    """Short-lived DuckDB connection. Read-write for every caller: DuckDB refuses
+    mixed read-only/read-write configs on one file within a single process."""
     con = duckdb.connect(str(DB_PATH))
     try:
         yield con
@@ -101,12 +85,8 @@ def capture_output():
 
 
 class _LiveWriter(io.TextIOBase):
-    """A stdout replacement that streams print() output into a Streamlit placeholder live.
-
-    The download functions run synchronously in Streamlit's script thread, so re-rendering
-    the placeholder on each new line pushes updates to the browser as they happen. Only the
-    last `max_lines` are shown so a long multi-year pull doesn't grow the widget unbounded.
-    """
+    """Stdout replacement that streams print() output into a Streamlit placeholder,
+    keeping only the last `max_lines` so long pulls don't grow the widget unbounded."""
 
     def __init__(self, placeholder, max_lines: int = 500):
         self._placeholder = placeholder

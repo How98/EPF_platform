@@ -1,9 +1,4 @@
-"""
-models/lightgbm_model.py
-
-LightGBM forecaster for DK1 day-ahead electricity prices.
-
-"""
+"""LightGBM forecaster for day-ahead electricity prices."""
 
 #region imports
 from __future__ import annotations
@@ -13,11 +8,9 @@ import lightgbm as lgb
 import numpy as np
 import optuna
 import pandas as pd
-import sys
-from pathlib import Path
-sys.path.append(str(Path(__file__).parent.parent))  # for models.base import
 from optuna.samplers import RandomSampler, TPESampler
-from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+
+from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
 
 LOG = logging.getLogger(__name__)
 

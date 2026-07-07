@@ -57,15 +57,8 @@ def rmse(y_true: ArrayLike, y_pred: ArrayLike) -> float:
 
 
 def smape(y_true: ArrayLike, y_pred: ArrayLike) -> float:
-    """
-    Symmetric Mean Absolute Percentage Error, expressed as a fraction
-    in [0, 2] (multiply by 100 for the percentage form).
-
-        sMAPE = (1/N) * sum  2 * |y_i - y_hat_i| / (|y_i| + |y_hat_i|)
-
-    Handles negative prices and zeros gracefully — the reason sMAPE
-    rather than MAPE is the EPF standard (Lago et al. 2021 §6.1).
-    """
+    """sMAPE as a fraction in [0, 2]: mean of 2|y - y_hat| / (|y| + |y_hat|).
+    Handles negative prices and zeros — why sMAPE, not MAPE, is the EPF standard."""
     y_true = _as_1d_float_array(y_true, "y_true")
     y_pred = _as_1d_float_array(y_pred, "y_pred")
     _check_same_length(y_true, y_pred)

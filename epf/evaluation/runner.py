@@ -1,23 +1,7 @@
-"""
-evaluation.runner
-=================
-
-End-to-end walk-forward evaluation orchestrator. Takes a model, the
-Phase 2 feature artifact, and a `WalkForwardConfig`; returns an
-`EvaluationResult` with per-timestamp forecasts, global metrics, and a
-per-block breakdown.
-
-The runner is the convergence point of the harness:
-    splits.py     -> when to fit and what to predict
-    benchmarks.py -> rMAE denominator
-    metrics.py    -> the four EPF metrics
-    model.fit/predict -> the thing under test
-
-"""
+"""Walk-forward orchestrator: model + feature artifact + WalkForwardConfig ->
+EvaluationResult (per-timestamp forecasts, global metrics, per-block breakdown).
+Splits decide when to fit; benchmarks give the rMAE denominator; metrics score."""
 from __future__ import annotations
-# import sys
-# from pathlib import Path
-# sys.path.insert(0, str(Path(__file__).parent.parent))
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol

@@ -1,3 +1,6 @@
+"""STALE — pre-rework feature view. Still targets the old ENTSOE.db and the
+single weather_actuals-with-source-column design; must be rewritten against
+the new energy.duckdb two-table weather split before models can run."""
 
 from __future__ import annotations
 from dataclasses import dataclass

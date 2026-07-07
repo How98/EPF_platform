@@ -1,14 +1,10 @@
 """Visual analysis of model forecast runs (results/*/), plus a placeholder to run new ones."""
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `common` importable
-
 import yaml
 import pandas as pd
 import streamlit as st
 
-from common import RESULTS_DIR
+from epf.ui import RESULTS_DIR
 
 st.set_page_config(page_title="Forecasts", page_icon="📈", layout="wide")
 st.title("📈 Forecasts")

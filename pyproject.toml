@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "epf"
+version = "0.1.0"
+description = "Day-ahead electricity price forecasting — ENTSO-E/Open-Meteo pipeline, DuckDB, Streamlit app, models"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb",
+    "pandas",
+    "pyarrow",
+    "requests",
+    "lxml",
+    "PyYAML",
+    "python-dotenv",
+    "streamlit",
+]
+
+[project.optional-dependencies]
+ml = [
+    "numpy",
+    "scikit-learn",
+    "lightgbm",
+    "torch",
+    "optuna",
+    "statsmodels",
+    "scipy",
+    "matplotlib",
+    "holidays",
+]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["epf*"]

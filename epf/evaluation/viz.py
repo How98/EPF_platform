@@ -1,9 +1,4 @@
-"""
-evaluation.viz
-==============
-Cross-run visualization for result analysis. Produces six figures that
-anchor the discussion-chapter findings
-"""
+"""Cross-run visualization: the figures that anchor the results analysis."""
 
 from __future__ import annotations
 import logging
@@ -13,8 +8,6 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import numpy as np
 import pandas as pd
-import sys
-sys.path.insert(0, str(Path(__file__).parent.parent))
 from .reports import EvaluationResult
 
 LOG = logging.getLogger(__name__)

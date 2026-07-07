@@ -1,28 +1,22 @@
 """Create the database and download ENTSO-E reports / weather into it.
-
-Downloads run synchronously (Streamlit blocks until done) — fine for a local tool.
-Large multi-year, all-report pulls can take a while; pick a narrow window to test.
-"""
+Downloads run synchronously — fine for a local tool."""
 
 import calendar
 import datetime as dt
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `common` importable
 
 import duckdb
 import pandas as pd
 import streamlit as st
 
-from common import DB_PATH, db_exists, run_query, capture_output, live_log
-from functions.database import (
+from epf.ui import DB_PATH, db_exists, run_query, capture_output, live_log
+from epf.data.database import (
     create_database, delete_database, empty_database,
     add_entsoe_reports, add_weather, DATA_TABLES,
 )
-from functions.entsoe_reports_api import (
+from epf.data.entsoe import (
     ReportConfig, load_api_token, ZONE_REPORTS, BORDER_REPORTS, ZONE_LABELS,
 )
-from functions.weather_openmeteo_api import load_weather_points
+from epf.data.weather import load_weather_points
 
 st.set_page_config(page_title="Data Manager", page_icon="⬇️", layout="wide")
 st.title("⬇️ Data Manager")

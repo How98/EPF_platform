@@ -1,13 +1,9 @@
 """Entry point for the energy-market dashboard (run: `streamlit run app/Home.py`)."""
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # make `common` importable
-
 import streamlit as st
 
-from common import DB_PATH, db_exists, run_query
-from functions.database import DATA_TABLES
+from epf.ui import DB_PATH, db_exists, run_query
+from epf.data.database import DATA_TABLES
 
 st.set_page_config(page_title="Energy Market Dashboard", page_icon="⚡", layout="wide")
 

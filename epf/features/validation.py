@@ -1,14 +1,5 @@
-"""
-features/validation.py
-
-Cheap assertion gates run before the feature artifact is written to disk.
-
-A failed gate aborts the build. Silently shipping a broken feature
-artifact is worse than a delayed run — every downstream model would be
-trained and evaluated on bad data, invalidating the comparison.
-
-Reference: Lago et al. (2021) §3.5 (leakage), §3.7 (calibration windows).
-"""
+"""Assertion gates run before the feature artifact is written; a failed gate
+aborts the build so no model ever trains on a broken artifact (Lago et al. 2021)."""
 
 from __future__ import annotations
 
@@ -39,19 +30,9 @@ def assert_index_is_continuous(df: pd.DataFrame, freq: str = "h") -> None:
 
 
 def assert_no_leakage(df: pd.DataFrame, actuals_lagged_only: Iterable[str], target_col: str) -> None:
-    """
-    None of the columns listed in `actuals_lagged_only` may appear
-    un-lagged in the output AS A FEATURE. Their lagged variants
-    (`<col>_lag_<h>`) are fine.
-
-    Exception: the target column itself must appear un-lagged because
-    it is the dependent variable y, not a feature. Models distinguish
-    target from features by name, so this is not a leakage path.
-
-    This is the single most important gate in Phase 2. Lago et al.
-    (2021) §3.5 documents leakage from confusing actuals with future-known
-    forecasts as the dominant EPF reproducibility bug.
-    """
+    """The most important gate: `actuals_lagged_only` columns may only appear
+    lagged as features (un-lagged actuals = leakage, the dominant EPF bug per
+    Lago et al. 2021 §3.5). The un-lagged target is exempt — it is y, not a feature."""
     forbidden = set(actuals_lagged_only) - {target_col}
     leaked = sorted(forbidden & set(df.columns))
     if leaked:
@@ -90,19 +71,9 @@ def assert_row_count_matches_range(df: pd.DataFrame) -> None:
 
 
 def run_all_gates(df: pd.DataFrame, target_col: str, actuals_lagged_only: Iterable[str]) -> None:
-    """
-    Run every gate in order; first failure raises.
-
-    `assert_index_is_continuous` and `assert_row_count_matches_range`
-    are intentionally NOT called here. Genuine ENTSOE publication gaps
-    in the target (e.g. occasional missing day-ahead price hours) make
-    these gates fail on otherwise-valid data. Lago et al. (2021) §3.1
-    recommends dropping target-missing hours rather than imputing,
-    which the walk-forward harness in Phase 3 handles naturally.
-
-    The two helpers remain available for ad-hoc debugging via the
-    notebook diagnostics.
-    """
+    """Run every gate in order; first failure raises. Continuity/row-count gates
+    are deliberately excluded — genuine ENTSO-E publication gaps would fail them
+    on valid data (drop, don't impute: Lago et al. 2021 §3.1)."""
     assert_index_is_unique(df)
     assert_no_leakage(df, actuals_lagged_only, target_col)
     assert_no_feature_nans(df, target_col)

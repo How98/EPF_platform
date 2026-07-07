@@ -85,18 +85,9 @@ class WalkForwardConfig:
 
 # region: iterator
 def iterate_walk_forward(df: pd.DataFrame, cfg: WalkForwardConfig) -> Iterator[tuple[pd.DatetimeIndex, pd.DatetimeIndex]]:
-    """
-    Yield (train_idx, test_idx) tuples for each recalibration window.
-
-    For weekly recalibration over H1 2025, this yields ~26 tuples where
-    each test_idx is one contiguous 168-hour block and each train_idx
-    contains every artifact row strictly preceding that block.
-
-    Both indices are intersected with `df.index`, so genuine ENTSOE
-    publication gaps in the artifact propagate naturally
-    — train_idx and test_idx contain only timestamps actually present
-    in the data.
-    """
+    """Yield (train_idx, test_idx) per recalibration block: test is one contiguous
+    step-sized block, train is everything strictly before it. Both are intersected
+    with df.index, so publication gaps propagate naturally."""
     _validate_inputs(df, cfg)
 
     # Build the boundary timestamps for each recalibration block.

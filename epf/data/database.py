@@ -1,18 +1,7 @@
-"""
-DuckDB schema + loader for the ENTSOE / Open-Meteo energy market database.
+"""DuckDB schema and loader for the ENTSO-E / Open-Meteo energy market database.
 
-Self-contained: it owns the schema and connects directly to the download modules
-(functions.entsoe_reports_api, functions.weather_openmeteo_api). No CSV files.
-
-Lifecycle:
-    con = create_database(db_path)          # empty schema + seeded regions
-    add_entsoe_reports(con, entsoe_config)  # download + insert every ENTSOE report
-    add_weather(con, "2019-01-01", "2025-12-31")
-    empty_database(con)                     # wipe rows, keep schema
-    delete_database(db_path)                # remove the file entirely
-
-Or in one shot:
-    build_database(db_path, entsoe_config, "2019-01-01", "2025-12-31")
+Lifecycle: create_database / empty_database / delete_database.
+Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV files).
 """
 
 from __future__ import annotations
@@ -22,12 +11,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-import pathlib as path
-import sys
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-
-from functions.entsoe_reports_api import (
+from epf.data.entsoe import (
     ReportConfig,
     download_all_reports,
     download_zone_report,
@@ -35,7 +19,7 @@ from functions.entsoe_reports_api import (
     ZONE_REPORTS,
     BORDER_REPORTS,
 )
-from functions.weather_openmeteo_api import WEATHER_COLUMNS, download_all_weather
+from epf.data.weather import WEATHER_COLUMNS, download_all_weather
 
 __all__ = [
     "create_database",
@@ -146,9 +130,7 @@ CREATE TABLE IF NOT EXISTS water_reservoirs (
 
 """
 
-# Two weather tables share one schema: `weather_forecast` (archived Open-Meteo model
-# runs — what a live day-ahead model would have seen) and `weather_actuals` (ERA5
-# reanalysis — the weather that actually occurred). Same columns, same primary key.
+# Same schema twice: weather_forecast = archived model runs, weather_actuals = ERA5.
 WEATHER_TABLES = {"forecast": "weather_forecast", "actuals": "weather_actuals"}
 
 
@@ -204,23 +186,17 @@ DATA_TABLES = [
 def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open (creating if needed) the DB, apply the schema, and seed dim_region."""
     con = duckdb.connect(str(db_path))
-    con.execute("BEGIN TRANSACTION;")
-    for stmt in SCHEMA_SQL.strip().split(";"):
-        stmt = stmt.strip()
-        if stmt:
-            con.execute(stmt + ";")
-    con.execute("COMMIT;")
+    con.execute(SCHEMA_SQL)
     seed_regions(con)
     return con
 
 
 def seed_regions(con: duckdb.DuckDBPyConnection) -> None:
-    for code, eic, country, name in REGION_SEED:
-        con.execute(
-            """INSERT INTO dim_region (region_code, eic_code, country, zone_name)
-               VALUES (?, ?, ?, ?) ON CONFLICT (region_code) DO NOTHING""",
-            [code, eic, country, name],
-        )
+    con.executemany(
+        """INSERT INTO dim_region (region_code, eic_code, country, zone_name)
+           VALUES (?, ?, ?, ?) ON CONFLICT (region_code) DO NOTHING""",
+        [list(row) for row in REGION_SEED],
+    )
 
 
 def empty_database(con: duckdb.DuckDBPyConnection) -> None:
@@ -314,12 +290,8 @@ REPORT_SPECS = {
 # region: insert helpers
 def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
                pk_cols: list[str]) -> int:
-    """Insert a DataFrame, filling only gaps.
-
-    On PK conflict, existing non-null values are kept and only NULLs are overwritten
-    (COALESCE(existing, new)) — real values (incl. later revisions) are never clobbered,
-    but missing data from an earlier partial load gets backfilled. Returns rows inserted.
-    """
+    """Insert a DataFrame; on PK conflict keep existing non-null values and only
+    backfill NULLs (COALESCE). Returns net rows added."""
     if df.empty:
         return 0
     df = df.copy()
@@ -350,12 +322,8 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        config: ReportConfig | None = None,
                        reports: dict[str, pd.DataFrame] | None = None,
                        only: list[str] | None = None) -> None:
-    """Download ENTSOE reports and insert them.
-
-    `only` restricts to specific report/table names (download just those); with it and a
-    windowed ReportConfig you can refresh a single table over any interval (year/month/day).
-    `reports` supplies pre-downloaded frames instead of hitting the API.
-    """
+    """Download ENTSO-E reports and insert them. `only` restricts to specific
+    report names; `reports` supplies pre-downloaded frames instead of the API."""
     if reports is None:
         if config is None:
             raise ValueError("Provide either a ReportConfig or a pre-downloaded reports dict.")

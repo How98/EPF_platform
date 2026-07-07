@@ -1,38 +1,8 @@
-"""
-models/dnn.py
+"""Per-row single-output DNN forecaster (Catalão et al. 2007; Optuna-tuned).
 
-Per-row single-output Deep Feedforward Neural Network forecaster for
-DK1 day-ahead electricity prices.
-
-Architecture (Catalão et al. 2007 §3; adapted to consume the lag-rich
-feature artifact of Phase 2):
-    - 2-3 hidden layers of [50..1000] neurons (Optuna-tuned)
-    - Optional batch normalization between layers
-    - Configurable activation: relu / elu / selu / tanh
-    - Configurable dropout in [0.0..0.5]
-    - Per-row single-output: predicts y[t] from X[t] for any hour t
-    - StandardScaler on continuous features (per fold)
-    - L1 (MAE) loss + Adam optimizer + early stopping
-    - Optuna 50-trial Bayesian search at blocks 0 and 26
-    - Optional ensemble: train N models with different seeds and average
-
-Departure from Lago et al. (2021) §4.5 multi-output reference
--------------------------------------------------------------
-Lago's reference DNN predicts a 24-vector for day d+1 from features
-aggregated through day d. Our artifact stores per-hour features (Phase 2
-design: each row at time t carries lags + day-ahead-published exogenous
-forecasts for hour t). LEAR and LightGBM use this per-row mapping. The
-DNN here matches that contract for harness compatibility and apples-to-
-apples DM-test comparison. Per Lago et al. (2021) §4.5, the empirical
-penalty of single-output vs multi-output is ~1-2% MAE; we accept this
-for methodological consistency. Documented in phase4_decisions.md §D.2.
-
-Block counter
--------------
-Mirrors LightGBM's mechanism (see models/lightgbm_model.py): the
-evaluation runner calls fit() per block, so block_idx is tracked via
-self._fit_call_count, incremented on each fit() invocation. Retune
-happens when (block_idx in retune_blocks) or (best_params is None).
+Deliberately single-output (vs Lago et al. 2021 §4.5 multi-output, ~1-2% MAE
+penalty) so all models share the per-row artifact contract for DM comparison.
+Block counter: the runner calls fit() per block; retunes at `retune_blocks`.
 """
 
 from __future__ import annotations
@@ -48,13 +18,10 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from optuna.samplers import RandomSampler, TPESampler
-# from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
-from pathlib import Path
-import sys
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
-from models.lear import _InvariantScaler #not a great idea to import a _class from other module but it works well in this case
+
+from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+from epf.models.lear import _InvariantScaler  # shared variance-stabilising scaler
 
 LOG = logging.getLogger(__name__)
 

@@ -1,20 +1,6 @@
-"""
-features/calendar.py
-
-Calendar features derived from the DatetimeIndex.
-
-Stored as raw integers (and one bool for is_holiday / is_dst). Encoding
-choices — one-hot for LEAR, native categorical for LightGBM, embedding
-or one-hot for LSTM — belong to each model's `prepare_inputs`, not here.
-
-Sources
--------
-- Danish public holiday calendar via `python-holidays` (covers Store
-  Bededag abolition from 2024 correctly):
-  https://python-holidays.readthedocs.io/en/latest/
-- DST in Denmark follows EU Directive 2000/84/EC; CET/CEST transitions
-  are read from the index timezone, not heuristically.
-"""
+"""Calendar features from the DatetimeIndex, stored as raw ints/bools —
+per-model encoding belongs in each model's `prepare_inputs`. Holidays via
+`python-holidays`; DST read from the index timezone, not heuristically."""
 
 from __future__ import annotations
 from typing import Mapping
@@ -30,29 +16,9 @@ except ImportError as exc:  # pragma: no cover - environment guard
 
 # region: public API
 def build_calendar_features(index: pd.DatetimeIndex, cfg: Mapping[str, bool], country: str = "DK") -> pd.DataFrame:
-    """
-    Build a calendar-feature DataFrame aligned to `index`.
-
-    Parameters
-    ----------
-    index : pd.DatetimeIndex
-        UTC-localized hourly index from the consolidated feature view.
-        Must be tz-aware so DST detection is unambiguous.
-    cfg : Mapping[str, bool]
-        Switches under the `calendar:` block of `features.yaml`. Any key
-        set to False is omitted from the output.
-        Recognized keys: hour_of_day, day_of_week, month, iso_week,
-        is_holiday, is_dst.
-    country : str
-        Country code for the holidays calendar (default "DK"). Passed to
-        `holidays.country_holidays`.
-
-    Returns
-    -------
-    pd.DataFrame
-        Index identical to `index`. Integer columns where applicable;
-        is_holiday / is_dst are bool.
-    """
+    """Calendar-feature DataFrame aligned to a tz-aware `index`. `cfg` toggles
+    hour_of_day / day_of_week / month / iso_week / is_holiday / is_dst;
+    `country` feeds `holidays.country_holidays`."""
     if index.tz is None:
         raise ValueError(
             "Calendar features require a tz-aware index (UTC). "

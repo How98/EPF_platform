@@ -1,25 +1,18 @@
-"""
-scripts/build_features.py
-
-CLI entry point for Phase 2. Mirrors the pattern of
-`scripts/database_creation.py`:
+"""Build the engineered feature parquet:
 
     python -m scripts.build_features --config configs/features.yaml
 
-On success: writes `data/features/features_dk1_hourly.parquet` and prints
-a summary (row count, date range, feature count, weather-source split).
-
-On failure (any validation gate raises): exits non-zero with the
-assertion message; the artifact is NOT written.
+If any validation gate raises, exits non-zero and the artifact is not written.
 """
 
 from __future__ import annotations
+
 import argparse
 import logging
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from features.build_features import FeatureConfig, build_feature_frame
+
+from epf.features.build_features import FeatureConfig, build_feature_frame
 
 # region: logging
 LOG = logging.getLogger("build_features")

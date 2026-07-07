@@ -16,16 +16,9 @@ import pandas as pd
 # region: config container
 @dataclass(frozen=True)
 class ModelConfig:
-    """
-    Immutable per-experiment configuration loaded from a YAML/TOML file in
-    configs/. Frozen to enforce reproducibility — once a run starts, the
-    config cannot mutate.
-
-    The params mapping holds model-family-specific hyperparameters
-    (e.g. LASSO alpha grid, LightGBM num_leaves, LSTM hidden size). Keep
-    cross-cutting fields (seed, recalibration cadence, feature lag spec)
-    as first-class attributes; everything else goes in `params`.
-    """
+    """Immutable per-experiment config (frozen for reproducibility).
+    Cross-cutting fields are first-class attributes; model-family
+    hyperparameters go in `params`."""
     name: str
     seed: int = 42
     target_col: str = "dk1_price"
@@ -61,40 +54,13 @@ class PreparedInputs:
 
 # region: abstract base class
 class BaseForecaster(ABC):
-    """
-    Abstract contract every model family must implement.
-
-    Lifecycle inside the walk-forward harness:
-
-        for train_window, calib_day, test_day in harness:
-            train_inputs = model.prepare_inputs(feature_df_train, config)
-            model.fit(train_inputs.X, train_inputs.y, config)
-            # ... walk forward ...
-            if recalibration_due(calib_day):
-                model.recalibrate(new_data, config)
-            test_inputs = model.prepare_inputs(feature_df_test, config)
-            y_pred = model.predict(test_inputs.X)
-
-    Subclasses set `self._fitted = True` inside `fit` / `recalibrate` and
-    check `self._require_fitted()` at the top of `predict`.
-
-    Notes on the contract
-    ---------------------
-    1. `prepare_inputs` is the ONLY place a model is allowed to reshape the
-       shared feature artifact (`features_dk1_hourly.parquet`). This
-       guarantees LEAR, LightGBM, and LSTM consume identical underlying
-       features (Lago et al. 2021, §3 — single source of truth).
-
-    2. `fit` trains from cold; `recalibrate` updates an already-fitted model
-       with new data. For LEAR / LightGBM, `recalibrate` will typically
-       call `fit` on the new rolling window. For LSTM, `recalibrate`
-       warm-starts from the previous month's weights and fine-tunes for a
-       few epochs (Lago et al. 2021, §4.3).
-
-    3. No method may read from disk except via paths supplied through the
-       config. No method may write outside `config.artifact_dir`. The
-       evaluation harness owns all I/O of forecasts.
-    """
+    """Abstract contract every model family implements: prepare_inputs -> fit ->
+    predict, with recalibrate between blocks. Rules: prepare_inputs is the ONLY
+    place a model may reshape the shared artifact (identical features across
+    models); fit trains from cold, recalibrate updates a fitted model; no disk
+    I/O outside config-supplied paths — the harness owns forecast I/O.
+    Subclasses set `self._fitted = True` in fit/recalibrate and call
+    `self._require_fitted()` in predict."""
 
     name: str = "base"
 
@@ -110,24 +76,8 @@ class BaseForecaster(ABC):
         feature_df: pd.DataFrame,
         config: ModelConfig,
     ) -> PreparedInputs:
-        """
-        Reshape the shared feature DataFrame into the structure this model
-        family expects.
-
-        Parameters
-        ----------
-        feature_df : pd.DataFrame
-            Output of `load_feature_frame(start, end)` — hourly DK1 panel
-            indexed on `timestamp_utc`, including the target column and
-            all engineered features.
-        config : ModelConfig
-            Active run config; same instance passed to `fit`.
-
-        Returns
-        -------
-        PreparedInputs
-            See class docstring for shape conventions per family.
-        """
+        """Reshape the shared hourly feature DataFrame into this family's
+        PreparedInputs (see class docstring for shape conventions)."""
         raise NotImplementedError
 
     @abstractmethod
@@ -147,15 +97,8 @@ class BaseForecaster(ABC):
 
     @abstractmethod
     def predict(self, X: Any) -> np.ndarray:
-        """
-        Produce point forecasts. Returns a 1D array aligned with the input's
-        forecast-origin / target-timestamp index. The harness reattaches
-        the index from the matching `PreparedInputs.index`.
-
-        For 24-hour day-ahead forecasts, return one value per target hour
-        (i.e. flatten any (n_days, 24) decoder output to length n_days*24
-        in the same order as `PreparedInputs.index`).
-        """
+        """Point forecasts as a 1D array aligned with `PreparedInputs.index`
+        (flatten any (n_days, 24) output to n_days*24 in index order)."""
         raise NotImplementedError
 
     @abstractmethod
@@ -164,17 +107,8 @@ class BaseForecaster(ABC):
         new_data: pd.DataFrame,
         config: ModelConfig,
     ) -> "BaseForecaster":
-        """
-        Update the fitted model with newly available data at the current
-        recalibration step.
-
-        Default semantics by family:
-        - LEAR / LightGBM: refit from cold on the rolling window.
-        - LSTM: warm-start from current weights; fine-tune a few epochs
-          on the latest month per Lago et al. (2021), §4.3.
-
-        Must return `self` for chaining and keep `self._fitted = True`.
-        """
+        """Update the fitted model at a recalibration step (LEAR/LightGBM: cold
+        refit on the window; DNN: warm-start fine-tune). Returns `self`."""
         raise NotImplementedError
     # endregion
 
@@ -215,17 +149,8 @@ _REGISTRY: dict[str, type[BaseForecaster]] = {}
 
 
 def register(name: str):
-    """
-    Decorator for registering concrete subclasses so the experiment
-    orchestrator (`experiments/run_all.py`) can resolve a model family
-    from a config string without hardcoded imports.
-
-    Example
-    -------
-        @register("lear")
-        class LEARForecaster(BaseForecaster):
-            ...
-    """
+    """Decorator (`@register("lear")`) so the orchestrator can resolve a model
+    family from a config string without hardcoded imports."""
     def _decorator(cls: type[BaseForecaster]) -> type[BaseForecaster]:
         if not issubclass(cls, BaseForecaster):
             raise TypeError(

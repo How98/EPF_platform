@@ -1,36 +1,11 @@
-"""
-scripts/run_evaluation.py
-=========================
+"""Walk-forward evaluation orchestrator: loads the feature artifact and a YAML
+config, instantiates the named model, runs the harness, writes the run artifacts.
 
-Phase 3 walk-forward evaluation orchestrator.
-
-Loads the Phase 2 feature artifact and a YAML config, instantiates the
-named model from a registry, runs the walk-forward harness, and writes
-the four output artifacts to disk under
-`{output.root}/{model_name}_{run_id}/`.
-
-Usage
------
-    python scripts/run_evaluation.py
-    python scripts/run_evaluation.py --config configs/evaluation.yaml
-    python scripts/run_evaluation.py --run-id smoke_test --log-level DEBUG
-
-Exit codes
-----------
-    0 — success
-    1 — failure (see stderr)
-
-Acceptance criteria (handoff §10.3)
------------------------------------
-Running this script with the default config against the Phase 2
-artifact should:
-    - Process 26 weekly recalibration blocks over H1 2025.
-    - Produce results/naive_last_week_<run_id>/ with all four files.
-    - Print a one-line MAE summary to stdout.
-    - Exit 0.
+    python -m scripts.run_evaluation [--config configs/evaluation.yaml] [--run-id X]
 """
 
 from __future__ import annotations
+
 import argparse
 import logging
 import sys
@@ -41,21 +16,15 @@ import pandas as pd
 import yaml
 from dotenv import load_dotenv
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-import models.lear           
-import models.lightgbm_model 
-import models.dnn
-import evaluation.benchmarks
-import models.dnn_multi   
-from evaluation.benchmarks import NaiveLastWeekModel
-from evaluation.reports import write_evaluation_result
-from evaluation.runner import ModelProtocol, run_evaluation
-from evaluation.splits import WalkForwardConfig
-from models.base import ModelConfig, get_forecaster
-from models.lear import LEARForecaster
-from models.lightgbm_model import LightGBMForecaster
-from models.dnn import DNNForecaster
-from models.dnn_multi import DNNMultiForecaster
+from epf.evaluation.benchmarks import NaiveLastWeekModel
+from epf.evaluation.reports import write_evaluation_result
+from epf.evaluation.runner import ModelProtocol, run_evaluation
+from epf.evaluation.splits import WalkForwardConfig
+from epf.models.base import ModelConfig, get_forecaster
+from epf.models.lear import LEARForecaster
+from epf.models.lightgbm_model import LightGBMForecaster
+from epf.models.dnn import DNNForecaster
+from epf.models.dnn_multi import DNNMultiForecaster
 
 
 # region: constants
@@ -72,23 +41,18 @@ MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
 
 # region: config loading
 def load_full_config(path: Path) -> dict:
-    """
-    Load the evaluation YAML. Returns the full dict; the script slices
-    it into sections as needed.
-    """
+    """Load the evaluation YAML, merging in the per-model config if present."""
     with open(path, "r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     if not isinstance(cfg, dict):
         raise ValueError(
             f"Top-level YAML in {path} must be a mapping; got {type(cfg).__name__}."
         )
-    #validation
     for required in ("walk_forward", "artifact", "output", "model"):
         if required not in cfg:
             raise ValueError(
                 f"Missing required section '{required}' in {path}."
             )
-    #merge per model config if present
     model_name = cfg["model"]["name"]
     model_cfg_path = Path(f"configs/{model_name}.yaml")
     if model_cfg_path.exists():
@@ -98,10 +62,7 @@ def load_full_config(path: Path) -> dict:
 
 
 def load_artifact(artifact_cfg: dict) -> pd.DataFrame:
-    """
-    Load the parquet artifact. Validates that it has a
-    tz-aware UTC DatetimeIndex and the configured target column.
-    """
+    """Load the parquet artifact; validates tz-aware index and target column."""
     path = Path(artifact_cfg["path"])
     if not path.exists():
         raise FileNotFoundError(
@@ -111,7 +72,6 @@ def load_artifact(artifact_cfg: dict) -> pd.DataFrame:
 
     df = pd.read_parquet(path, engine="pyarrow")
 
-    #double check the index is a tz datetime index
     if not isinstance(df.index, pd.DatetimeIndex):
         raise ValueError(f"Artifact at {path} has no DatetimeIndex.")
     if df.index.tz is None:
@@ -127,11 +87,7 @@ def load_artifact(artifact_cfg: dict) -> pd.DataFrame:
 
 
 def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
-    """
-    Bridge from the YAML dict to a frozen WalkForwardConfig. Same
-    parsing as `WalkForwardConfig.from_yaml` but takes the already-
-    loaded dict (we've already opened the file once).
-    """
+    """YAML dict -> frozen WalkForwardConfig (file already loaded once)."""
     return WalkForwardConfig(
         train_start=pd.Timestamp(wf_cfg["train_start"], tz="UTC"),
         test_start=pd.Timestamp(wf_cfg["test_start"], tz="UTC"),
@@ -165,17 +121,15 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> "ModelProtocol":
 
 
 def _registered_names() -> set[str]:
-    """Names known to models.base._REGISTRY (LEAR/LightGBM/DNN)."""
-    from models.base import _REGISTRY
+    """Names known to epf.models.base._REGISTRY (LEAR/LightGBM/DNN)."""
+    from epf.models.base import _REGISTRY
     return set(_REGISTRY.keys())
 # endregion
 
 
 # region: main
 def main(args: argparse.Namespace) -> int:
-    """
-    The orchestrator. Returns the process exit code.
-    """
+    """Returns the process exit code."""
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

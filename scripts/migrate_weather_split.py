@@ -1,29 +1,19 @@
-"""
-scripts/migrate_weather_split.py
-
-One-off migration for the weather-table split (no re-download needed).
-
-The data that used to sit in `weather_actuals` was always downloaded from the
-historical-forecast API, i.e. it is forecast data. The reworked schema renames it to
-`weather_forecast` and adds a fresh, empty `weather_actuals` for ERA5 reanalysis.
+"""One-off, idempotent migration for the weather-table split (no re-download):
+renames the misnamed weather_actuals -> weather_forecast, creates the empty ERA5 target.
 
     python -m scripts.migrate_weather_split --db "data/database/energy copy.duckdb"
 
-Idempotent: safe to run twice. Requires an explicit --db path (no default) so it can
-never accidentally touch the wrong file. Run it on a copy first if unsure.
+Requires an explicit --db path so it can never touch the wrong file by default.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import duckdb
 
-from functions.database import _weather_table_sql, WEATHER_TABLES
+from epf.data.database import _weather_table_sql, WEATHER_TABLES
 
 
 def _tables(con) -> set[str]:

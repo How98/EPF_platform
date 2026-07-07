@@ -1,35 +1,7 @@
-"""
-models/lear.py
-
-LEAR (LASSO-Estimated Auto-Regressive) forecaster for DK1 day-ahead
-electricity prices.
-
-Architecture (Lago et al. 2021 §4.2; canonical reference: epftoolbox):
-    - 24 independent per-hour LASSO regressions.
-    - Variance stabilization via arcsinh-median ("Invariant") transform
-      on both X (continuous features only) and y (target), per
-      Uniejewski, Weron & Ziel (2018) §III.
-    - Two-stage alpha selection: LassoLarsIC(criterion='aic') picks
-      alpha along the LARS path; Lasso(alpha=alpha*, max_iter=2500)
-      refits with coordinate descent. This matches the reference
-      implementation in
-      github.com/jeslago/epftoolbox/blob/master/epftoolbox/models/_lear.py
-      lines 67-73.
-    - Cold-restart recalibration: recalibrate() calls fit() on the new
-      training window. Weekly cadence (controlled by evaluation.yaml's
-      recalibration_step_hours=168).
-
-Optimization notes
-------------------
-- Per-hour scalers and models are stored in dicts keyed on hour-of-day.
-- predict() routes rows to their hour's model in a single vectorized
-  pass (no Python-level loop over rows; see _predict_per_hour).
-- The Invariant scaler uses numpy.arcsinh / numpy.sinh (vectorized);
-  median and MAD are computed per-hour at fit time.
-- ConvergenceWarning from sklearn is silenced inside fit() — LEAR
-  runs against ill-conditioned design matrices when the LARS path
-  selects very small alphas; the resulting coefficients are still
-  valid (Lago reference does the same via @ignore_warnings).
+"""LEAR forecaster: 24 per-hour LASSO regressions with arcsinh-median
+("Invariant") variance stabilisation (Uniejewski et al. 2018) and two-stage
+alpha selection (LassoLarsIC -> Lasso refit), matching epftoolbox's _lear.py.
+ConvergenceWarning is silenced in fit(), as in the reference implementation.
 """
 
 from __future__ import annotations
@@ -45,7 +17,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import Lasso, LassoLarsIC
 from sklearn.utils._testing import ignore_warnings
 
-from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
 
 LOG = logging.getLogger(__name__)
 # endregion
@@ -53,20 +25,9 @@ LOG = logging.getLogger(__name__)
 # region: invariant scaler (arcsinh-median)
 @dataclass
 class _InvariantScaler:
-    """
-    arcsinh-median variance stabilizer (Uniejewski, Weron & Ziel 2018).
-
-        z = arcsinh((x - median) / MAD)
-        x = sinh(z) * MAD + median
-
-    Robust to spikes (median/MAD vs mean/std) and reduces heavy-tail
-    influence (arcsinh ~ identity near zero, ~ log far from zero).
-    Fit once per (hour, channel-group); inverse_transform via sinh.
-
-    `mad_floor` guards against zero-MAD pathologies on near-constant
-    columns (e.g. a binary feature that happens to be all-zero in some
-    training fold).
-    """
+    """arcsinh-median variance stabilizer (Uniejewski et al. 2018):
+    z = arcsinh((x - median)/MAD). Spike-robust, heavy-tail damping.
+    `mad_floor` guards zero-MAD pathologies on near-constant columns."""
 
     median_: np.ndarray | None = None
     mad_: np.ndarray | None = None
@@ -107,16 +68,9 @@ def _one_hot_calendar(
     df: pd.DataFrame,
     one_hot_cols: tuple[str, ...],
 ) -> pd.DataFrame:
-    """
-    Replace integer calendar columns with one-hot columns. Returns a
-    new DataFrame with one_hot_cols removed and `<col>_<value>` columns
-    added (drop_first=False to retain Lago's full-dummy convention).
-
-    Categories are *fixed* by domain (dow: 0..6, month: 1..12) so the
-    dummy schema is identical across train/test slices. Without this,
-    pd.get_dummies emits different columns for slices that don't
-    contain every category, breaking predict() schema drift checks.
-    """
+    """One-hot the integer calendar columns with domain-fixed categories
+    (dow 0..6, month 1..12) so the dummy schema is identical across
+    train/test slices — plain get_dummies would drift on short slices."""
     present = [c for c in one_hot_cols if c in df.columns]
     if not present:
         return df
@@ -177,17 +131,8 @@ def _drop_constant_columns(X: np.ndarray, atol: float = 1e-12) -> tuple[np.ndarr
 # region: LEARForecaster
 @register("lear")
 class LEARForecaster(BaseForecaster):
-    """
-    LASSO-Estimated AR forecaster — 24 per-hour models with arcsinh-median
-    variance stabilization and AIC-selected alpha (LARS path) refit via
-    coordinate-descent Lasso.
-
-    Lifecycle (called by evaluation/runner.py):
-        prepare_inputs(feature_df, config) -> PreparedInputs
-        fit(X, y, config)                  -> self          (24 models trained)
-        predict(X)                         -> np.ndarray    (1D, len == n_rows)
-        recalibrate(new_data, config)      -> self          (cold restart)
-    """
+    """LEAR: 24 per-hour LASSO models with Invariant scaling and AIC-selected
+    alpha refit via coordinate descent. recalibrate() is a cold restart."""
     name = "lear"
 
     def __init__(self, config: ModelConfig | None = None) -> None:
@@ -315,14 +260,8 @@ class LEARForecaster(BaseForecaster):
     # region: internals — fit / predict on PreparedInputs
     @ignore_warnings(category=ConvergenceWarning)
     def _fit_prepared(self, prep: PreparedInputs) -> "LEARForecaster":
-        """
-        Fit 24 per-hour LASSO models. Workflow per hour h:
-            1. Slice rows where hour == h
-            2. Fit Invariant scaler on continuous-X columns and on y
-            3. LassoLarsIC(criterion='aic') -> alpha*
-            4. Lasso(alpha=alpha*) refit
-            5. Cache (model, x_scaler, y_scaler) under key h
-        """
+        """Per hour h: slice rows, fit Invariant scalers on X/y,
+        LassoLarsIC(aic) -> alpha*, Lasso(alpha*) refit, cache under h."""
         if prep.feature_names is None:
             raise RuntimeError("PreparedInputs.feature_names required for LEAR")
 

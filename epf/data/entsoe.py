@@ -1,8 +1,12 @@
+"""ENTSO-E Transparency downloader: tidy DataFrames for every DB report.
+
+Requests are chunked to <=1 year (ENTSO-E per-request cap); period_end is exclusive.
+"""
+
 from __future__ import annotations
 
 import os
 import re
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -10,7 +14,8 @@ from typing import Optional
 import pandas as pd
 import requests
 from dotenv import load_dotenv
-from lxml import etree  # type: ignore
+from lxml import etree
+from requests.adapters import HTTPAdapter, Retry
 
 __all__ = [
     "ReportConfig",
@@ -104,16 +109,15 @@ REAL_BORDERS = tuple(pair for a, b in INTERCONNECTORS for pair in ((a, b), (b, a
 # region: ENTSO-E HTTP client
 ENTSOE_API_URL = "https://web-api.tp.entsoe.eu/api"
 REQUEST_TIMEOUT_SEC = 60
-MAX_RETRIES = 3
-RETRY_BACKOFF_SEC = 5
+
+# Exponential backoff on 429/5xx and connection errors; 4xx raises immediately.
+_session = requests.Session()
+_session.mount("https://", HTTPAdapter(max_retries=Retry(
+    total=3, backoff_factor=5, status_forcelist=(429, 500, 502, 503, 504))))
 
 
 def load_api_token(env_path: Path | None = None) -> str:
-    if env_path is not None:
-        load_dotenv(env_path)
-    else:
-        load_dotenv()  # walks up from CWD looking for .env
-
+    load_dotenv(env_path)  # None: walks up from CWD looking for .env
     token = os.environ.get("ENTSOE_API_TOKEN", "").strip()
     if not token or token == "your-token-here":
         raise RuntimeError("ENTSOE_API_TOKEN is not set.")
@@ -142,49 +146,13 @@ def _period_chunks(start: pd.Timestamp, end: pd.Timestamp) -> list[tuple[str, st
 
 
 def _request_with_retry(params: dict, api_token: str) -> bytes:
-    """GET the ENTSO-E API with exponential backoff on 5xx/429/timeouts. 4xx raises."""
-    params_with_token = {**params, "securityToken": api_token}
-    backoff = RETRY_BACKOFF_SEC
-    last_error: Exception | None = None
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = requests.get(
-                ENTSOE_API_URL,
-                params=params_with_token,
-                timeout=REQUEST_TIMEOUT_SEC,
-            )
-
-            if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                raise requests.HTTPError(
-                    f"ENTSO-E API returned {resp.status_code}: {resp.text[:500]}"
-                )
-
-            if resp.status_code >= 500 or resp.status_code == 429:
-                last_error = requests.HTTPError(f"ENTSO-E API returned {resp.status_code}")
-                if attempt < MAX_RETRIES:
-                    print(f"    Attempt {attempt}/{MAX_RETRIES}: "
-                          f"HTTP {resp.status_code}, retrying in {backoff}s...")
-                    time.sleep(backoff)
-                    backoff *= 2
-                    continue
-                raise last_error
-
-            return resp.content
-
-        except (requests.Timeout, requests.ConnectionError) as e:
-            last_error = e
-            if attempt < MAX_RETRIES:
-                print(f"    Attempt {attempt}/{MAX_RETRIES}: {type(e).__name__}, "
-                      f"retrying in {backoff}s...")
-                time.sleep(backoff)
-                backoff *= 2
-                continue
-            raise
-
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("Download failed without a recorded error.")
+    """GET the ENTSO-E API (retries handled by the session). Error responses raise
+    with the ENTSO-E reason text included."""
+    resp = _session.get(ENTSOE_API_URL, params={**params, "securityToken": api_token},
+                        timeout=REQUEST_TIMEOUT_SEC)
+    if not resp.ok:
+        raise requests.HTTPError(f"ENTSO-E API returned {resp.status_code}: {resp.text[:500]}")
+    return resp.content
 # endregion
 
 
@@ -300,7 +268,6 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
 
             timestamps = _resolve_timestamps(start_str, resolution, len(points))
 
-            # Different doc types name the value field differently:
             # GL/Transmission docs use "quantity"; A44 prices use "price.amount".
             for value_field in ("quantity", "price.amount"):
                 values = []
@@ -330,8 +297,7 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
         print("  WARNING: No time series found in API response")
         return pd.DataFrame()
 
-    # Deduplicate each series before joining — A75 can have overlapping timestamps
-    # from multiple TimeSeries with the same PSR type.
+    # Dedup before joining — A75 can repeat timestamps across TimeSeries of one PSR type.
     for col_name in all_series:
         s = all_series[col_name]
         if s.index.has_duplicates:
@@ -349,14 +315,11 @@ class ReportConfig:
     api_token: str
     start_year: int = 2019
     end_year: int = 2025
-    # Zone labels to fetch per-zone reports for. Defaults to every known zone.
+    # Zone labels for per-zone reports; defaults to every known zone.
     zones: tuple[str, ...] = tuple(ZONE_LABELS.values())
-    # (from_label, to_label) pairs for cross-border reports. None = the real
-    # interconnectors (REAL_BORDERS) that fall within `zones`.
+    # (from, to) label pairs; None = real interconnectors (REAL_BORDERS) within `zones`.
     borders: tuple[tuple[str, str], ...] | None = None
-    # Explicit UTC window; when both are set they override start_year/end_year.
-    # Accepts "YYYY-MM-DD" or "YYYYMMDDhhmm"; period_end is exclusive. This is what
-    # enables arbitrary intervals (a year, a month, a day) for production loads.
+    # Explicit UTC [start, end) window; overrides start/end_year. period_end is exclusive.
     period_start: str | None = None
     period_end: str | None = None
 
@@ -418,11 +381,8 @@ BORDER_REPORTS = {  # name -> (params builder, value column name)
 
 # region: fetch + tag helpers
 def _download_period(params_base: dict, config: ReportConfig, ctx: str) -> pd.DataFrame:
-    """Fetch one query over the configured window (chunked to <=1yr) and return the DataFrame.
-
-    Errors are logged per chunk and skipped (a zone may lack data for a given period,
-    e.g. reservoirs outside hydro zones).
-    """
+    """Fetch one query over the configured window (chunked to <=1yr). Errors are
+    logged per chunk and skipped (a zone may lack data for a period)."""
     start, end = _resolve_window(config)
     chunks = _period_chunks(start, end)
     frames = []

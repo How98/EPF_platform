@@ -1,38 +1,6 @@
-"""
-evaluation.statistical
-======================
-
-Diebold-Mariano test for pairwise comparison of forecast accuracy.
-
-The DM test (Diebold & Mariano 1995) is the EPF-standard significance
-test for "is model A's predictive accuracy different from model B's?"
-(Weron 2014 §6.4; Lago et al. 2021 §6.3).
-
-Under H0: equal predictive accuracy, the loss differential
-    d_t = L(e_{a,t}) - L(e_{b,t})
-has mean zero. The DM statistic is the sample mean of d_t scaled by its
-HAC standard error and is asymptotically N(0,1) under H0.
-
-This implementation uses:
-  - the truncated rectangular HAC variance from Diebold & Mariano (1995),
-  - the Harvey-Leybourne-Newbold (1997) small-sample correction,
-  - a Student-t reference distribution with (N-1) degrees of freedom.
-
-This is the same configuration used by R's `forecast::dm.test` and by
-the `epftoolbox` reference implementation.
-
-References
-----------
-Diebold, F. X. & Mariano, R. S. (1995). "Comparing Predictive Accuracy."
-    Journal of Business & Economic Statistics, 13(3), 253-263.
-Harvey, D., Leybourne, S., & Newbold, P. (1997). "Testing the equality
-    of prediction mean squared errors." International Journal of
-    Forecasting, 13(2), 281-291.
-Lago, J., Marcjasz, G., De Schutter, B., & Weron, R. (2021).
-    "Forecasting day-ahead electricity prices..." Applied Energy, 293.
-Weron, R. (2014). "Electricity price forecasting: A review of the
-    state-of-the-art..." International Journal of Forecasting, 30(4).
-"""
+"""Diebold-Mariano test (1995) with truncated rectangular HAC variance,
+Harvey-Leybourne-Newbold (1997) small-sample correction, and Student-t
+reference — the same configuration as R's `forecast::dm.test` and epftoolbox."""
 
 from __future__ import annotations
 import logging
@@ -51,53 +19,11 @@ def diebold_mariano(
     alternative: Literal["two-sided", "less", "greater"] = "two-sided",
     h: int = 1,
 ) -> tuple[float, float]:
-    """
-    Diebold-Mariano test of equal predictive accuracy between two models.
+    """Diebold-Mariano test of equal predictive accuracy. Returns (statistic, p_value).
 
-    Parameters
-    ----------
-    errors_a : np.ndarray
-        Model A's forecast errors, shape (N,). Errors are
-        `y_true - y_pred_a` (sign convention is irrelevant — both
-        squared and absolute losses are symmetric).
-    errors_b : np.ndarray
-        Model B's forecast errors, same shape and alignment as
-        `errors_a`. Each index `t` must correspond to the same
-        forecast origin in both arrays.
-    loss : {"squared", "absolute"}
-        Loss function used to construct the differential. Squared is
-        the EPF default (Lago et al. 2021 §6.3).
-    alternative : {"two-sided", "less", "greater"}
-        - "two-sided": H1: predictive accuracies differ (default).
-        - "less"     : H1: model A has *smaller* loss than model B
-                       (i.e. A is better).
-        - "greater"  : H1: model A has *larger* loss than model B
-                       (i.e. B is better).
-        For pairwise comparison tables, use "two-sided"; for the
-        canonical "is my model better than the naive?" test, use "less"
-        with model A = challenger, model B = naive.
-    h : int
-        Forecast horizon in steps. For hourly day-ahead with one-step
-        DM (the EPF convention), h=1 — variance reduces to var(d)/N.
-        For h>1, the truncated HAC sum runs to lag h-1.
-
-    Returns
-    -------
-    (statistic, p_value) : tuple[float, float]
-        DM statistic (small-sample-corrected) and two-tailed or one-tailed
-        p-value depending on `alternative`. Both are Python floats.
-
-    Raises
-    ------
-    ValueError
-        On shape mismatch, h < 1, fewer than 2 finite paired errors,
-        or invalid loss / alternative.
-
-    Notes
-    -----
-    NaN entries in either error array are dropped pairwise — index `t`
-    is excluded if either `errors_a[t]` or `errors_b[t]` is non-finite.
-    This is the standard treatment for target-gap rows (handoff §7.3).
+    Errors must be index-aligned; NaNs are dropped pairwise. alternative="less"
+    tests H1 "A has smaller loss than B" (challenger-vs-naive convention);
+    h=1 is the EPF standard, h>1 extends the HAC sum to lag h-1.
     """
     e_a, e_b = _validate_and_align(errors_a, errors_b, h)
 
@@ -184,17 +110,8 @@ def _loss_differential(
 
 
 def _hac_variance(d: np.ndarray, h: int) -> float:
-    """
-    Diebold-Mariano (1995) truncated rectangular HAC estimator of
-    Var(d_bar):
-
-        var_hat = (1/N) * (gamma_0 + 2 * sum_{k=1}^{h-1} gamma_k)
-
-    where gamma_k is the sample autocovariance of d at lag k. For h=1
-    this reduces to var(d)/N (the iid case). For h>1, autocorrelation
-    in the loss differential — induced by overlapping forecast origins
-    — is accounted for via the lag-truncated sum.
-    """
+    """DM (1995) truncated rectangular HAC estimator:
+    var_hat = (1/N) * (gamma_0 + 2*sum_{k=1}^{h-1} gamma_k); h=1 -> var(d)/N."""
     n = len(d)
     d_centered = d - d.mean()
 

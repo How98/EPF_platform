@@ -1,18 +1,15 @@
 """Browse any table in the database with dimension/date filters and a chart."""
 
 import datetime as dt
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `common` importable
 
 import pandas as pd
 import streamlit as st
 
-from common import (
+from epf.ui import (
     db_exists, run_query, dimension_columns, value_columns,
     distinct_values, time_bounds, series_label,
 )
-from functions.database import DATA_TABLES
+from epf.data.database import DATA_TABLES
 
 st.set_page_config(page_title="Data Explorer", page_icon="📊", layout="wide")
 st.title("📊 Data Explorer")

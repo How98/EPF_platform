@@ -1,15 +1,5 @@
-"""
-evaluation
-==========
-
-Phase 3 walk-forward evaluation harness for day-ahead electricity price
-forecasting (DK1 bidding zone).
-
-This package provides a methodologically rigorous test bed for
-comparing forecasting models. The design follows Lago et al. (2021)
-§3.7 (walk-forward + recalibration), §6.1 (the four EPF metrics), and
-§6.3 (Diebold-Mariano significance testing).
-"""
+"""Walk-forward evaluation harness for day-ahead price forecasting.
+Design follows Lago et al. (2021): recalibration, the four EPF metrics, DM tests."""
 
 from __future__ import annotations
 

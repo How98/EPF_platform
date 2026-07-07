@@ -1,10 +1,4 @@
-"""
-models/dnn_multi.py
-
-Per-day multi-output Deep Feedforward Neural Network forecaster for DK1
-day-ahead electricity prices.
-
-"""
+"""Per-day multi-output DNN forecaster (24-vector per day, Lago et al. 2021 §4.5)."""
 
 from __future__ import annotations
 
@@ -22,10 +16,8 @@ import torch.nn as nn
 from optuna.samplers import RandomSampler, TPESampler
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+
+from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
 LOG = logging.getLogger(__name__)
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 # endregion
@@ -197,21 +189,9 @@ def _widen_per_day(
     one_hot_cols: tuple[str, ...],
 ) -> tuple[np.ndarray, np.ndarray, pd.DatetimeIndex, pd.DatetimeIndex,
            list[str], np.ndarray]:
-    """
-    Reshape a per-hour DataFrame into per-day (samples, features) layout.
-
-    Returns
-    -------
-    X_wide      : (n_days, wide_n_features) float64
-    y_wide      : (n_days, 24)              float64  (NaN-safe; full-day filter applied)
-    full_index  : pd.DatetimeIndex  -- the per-hour index of *kept* rows
-                  (i.e. all hours of all full days, in chronological order)
-    day_index   : pd.DatetimeIndex  -- one entry per kept day (UTC date floor)
-    wide_cols   : list[str]         -- name of each column in X_wide (for schema check)
-    keep_mask   : (n_hours,) bool   -- mask over the input feature_df.index
-                  showing which rows survived the full-day filter (used so
-                  predict() can scatter NaNs back to dropped hours)
-    """
+    """Per-hour DataFrame -> per-day layout. Returns (X_wide (n_days, F),
+    y_wide (n_days, 24), full_index of kept hours, day_index, wide_cols,
+    keep_mask over input rows so predict() can scatter NaNs back to dropped hours)."""
     if not isinstance(feature_df.index, pd.DatetimeIndex):
         raise TypeError("feature_df must be DatetimeIndex-indexed (UTC).")
     if feature_df.index.tz is None:

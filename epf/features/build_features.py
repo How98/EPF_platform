@@ -1,29 +1,7 @@
-"""
-features/build_features.py
-
-Top-level orchestrator for Phase 2. Reads the consolidated DuckDB view
-from Phase 1 (`vw_dk1_hourly_features` via `load_feature_frame`),
-assembles the engineered feature frame per `configs/features.yaml`,
-runs the validation gates, and writes `features_dk1_hourly.parquet`.
-
-Pipeline order (matters for correctness):
-    1. Load the view.
-    2. Apply per-group fill strategies (BEFORE lagging — ensures lags
-       inherit filled values, not propagated NaNs).
-    3. Build lag features for the target + selected actuals.
-    4. Carry through future-known exogenous (load forecasts, RES
-       forecasts, scheduled flows, weather) unchanged.
-    5. Carry through calendar passthrough columns.
-    6. Trim warm-up rows (first `max_lag` hours have NaN lags).
-    7. Run validation gates.
-
-References
-----------
-- Lag set, future-known discipline, single source of truth: Lago et al.
-  (2021) §3.4, §4.2, §3.5.
-- Per-group ENTSOE null-fill with weekly cap: Lago et al. (2021) §3.4.
-- Filename and column-naming convention follows Phase 1's
-  vw_dk1_hourly_features schema after the Step 3-6d cleanup.
+"""Feature-frame orchestrator: reads the DuckDB feature view, applies fills
+(before lagging, so lags inherit filled values), builds lags, carries through
+future-known exogenous + calendar columns, trims warm-up rows, runs validation
+gates, and writes the parquet artifact. Lag/exogenous discipline: Lago et al. (2021).
 """
 
 from __future__ import annotations
@@ -38,8 +16,8 @@ from typing import Any, Mapping
 import pandas as pd
 import yaml
 
-from features.lags import build_lag_features
-from features.validation import run_all_gates
+from epf.features.lags import build_lag_features
+from epf.features.validation import run_all_gates
 
 LOG = logging.getLogger(__name__)
 # endregion
@@ -158,18 +136,11 @@ class FeatureConfig:
 
 # region: public API
 def build_feature_frame(cfg: FeatureConfig) -> pd.DataFrame:
-    """
-    Build the engineered feature frame end-to-end.
-
-    Returns
-    -------
-    pd.DataFrame
-        Indexed on `timestamp_utc` (tz-aware UTC), one row per hour, no
-        duplicates, no leakage, no feature NaNs after warm-up.
-    """
+    """Build the engineered feature frame end-to-end: tz-aware hourly index,
+    no duplicates, no leakage, no feature NaNs after warm-up."""
     # Lazy import keeps the features package decoupled from the DuckDB
     # layer for unit testing.
-    from functions.feature_view import load_feature_frame
+    from epf.features.feature_view import load_feature_frame
 
     LOG.info("Loading view rows %s..%s", cfg.start, cfg.end)
     base = load_feature_frame(start=cfg.start, end=cfg.end).sort_index()
@@ -324,15 +295,9 @@ def _apply_fill_strategies(
     df: pd.DataFrame,
     strategies: Mapping[str, FillRule],
 ) -> pd.DataFrame:
-    """
-    Apply per-group fill rules. Patterns are matched against column
-    names with `fnmatch`; first matching rule wins (stable order from
-    YAML). Columns matched by no pattern are left untouched.
-
-    Forward-fill is bounded: a run of NaNs longer than the cap stays
-    NaN. This prevents fabricating data across multi-week publication
-    absences (Lago et al. 2021 §3.4).
-    """
+    """Apply per-group fill rules (fnmatch patterns, first match wins).
+    Forward-fill is capped: NaN runs longer than the cap stay NaN, so
+    multi-week publication gaps are never fabricated."""
     out = df.copy()
     matched_cols: dict[str, FillRule] = {}
 

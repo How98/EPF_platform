@@ -1,18 +1,14 @@
-"""
-
-orchestration: loads all four model runs plus the
-naive baseline (synthesised from any model's `y_naive` column) and
-produces the cross-run analysis artifacts under `results/analysis/`.
-"""
+"""Cross-run analysis: loads all model runs plus the naive baseline and
+produces the comparison artifacts under `results/analysis/`."""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
+
 import pandas as pd
-import sys
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from evaluation.compare import (
+
+from epf.evaluation.compare import (
     DEFAULT_MODEL_ORDER,
     compute_global_spike_blocks,
     load_all_runs,
@@ -21,7 +17,7 @@ from evaluation.compare import (
     residual_autocorrelation,
     residual_diagnostics,
 )
-from evaluation.viz import (
+from epf.evaluation.viz import (
     figure_dm_heatmap,
     figure_mae_per_block,
     figure_mae_per_day_of_week,

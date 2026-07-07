@@ -1,20 +1,6 @@
-"""
-evaluation.compare
-==================
-
-Cross-run analysis utilities for Phase 5 of the DK1 day-ahead price
-forecasting project. The module loads multiple `EvaluationResult`
-objects produced by Phase 4 walk-forward runs and produces:
-
-    - pairwise Diebold-Mariano p-value matrices (one per loss type),
-    - per-segment metric tables (hour-of-day, day-of-week, season,
-      peak/off-peak, calm/spike), in long format ready for plotting.
-
-The module is pure: it accepts in-memory `EvaluationResult`s and
-returns DataFrames. Path-to-result resolution lives in the calling
-script (`scripts/run_phase5_analysis.py`).
-
-"""
+"""Cross-run analysis: pairwise DM p-value matrices and per-segment metric
+tables from in-memory `EvaluationResult`s. Pure — path resolution lives in
+the calling script."""
 
 from __future__ import annotations
 
@@ -52,16 +38,8 @@ def build_naive_result_from_peer(
     peer: EvaluationResult,
     naive_name: str = "Naive",
 ) -> EvaluationResult:
-    """
-    Synthesise an `EvaluationResult` for the naive benchmark from the
-    `y_naive` column embedded in any other model's forecasts.
-
-    Phase 4 stores the same-hour-last-week naive forecasts as a
-    sidecar column on every model's `forecasts.parquet`.
-    Re-deriving the naive run from there guarantees timestamp
-    alignment with the other four runs without re-loading the
-    standalone `results/naive_last_week_phase3_smoke/` directory.
-    """
+    """Synthesise the naive-benchmark result from the `y_naive` sidecar column
+    of any model's forecasts — guarantees timestamp alignment across runs."""
     src = peer.forecasts
     forecasts = pd.DataFrame(
         {
@@ -262,14 +240,8 @@ def per_segment_metrics(
     spike_blocks: set[int] | None = None,
     spike_block_quantile: float = 0.75,
 ) -> pd.DataFrame:
-    """
-    Aggregate per-row errors into segment x model metric tables.
-
-    For each (segment_type, segment_value, model) triple, computes
-    MAE, RMSE, sMAPE, and rMAE using the same definitions as
-    `evaluation.metrics.all_metrics`. Output is long-format and
-    pivot-friendly for plotting.
-    """
+    """Aggregate per-row errors into long-format (segment_type, segment_value,
+    model) metric tables using the `all_metrics` definitions."""
     assert_aligned(results)
     rows: list[dict] = []
     for model_name, res in results.items():
@@ -334,15 +306,8 @@ def residual_diagnostics(
     spike_block_quantile: float = 0.75,
     price_bin_quantiles: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0),
 ) -> pd.DataFrame:
-    """
-    Per-segment residual statistics for bias and heteroscedasticity
-    inspection.
-
-    Residual is defined as `y_true - y_pred` (the same sign
-    convention as `evaluation.statistics.diebold_mariano`). A
-    positive mean residual means the model systematically
-    *under-forecasts*; negative means systematic *over-forecast*.
-    """
+    """Per-segment residual stats for bias/heteroscedasticity. Residual is
+    `y_true - y_pred`: positive mean = systematic under-forecast."""
     assert_aligned(results)
 
     # Global price-quantile edges — y_true is shared
@@ -429,18 +394,8 @@ def residual_autocorrelation(
     results: Mapping[str, EvaluationResult],
     lags: Iterable[int] = (1, 24, 168),
 ) -> pd.DataFrame:
-    """
-    Ljung-Box test on residuals at the given lags, per model.
-
-    The Ljung-Box test (Ljung & Box 1978) is the standard portmanteau
-    test for residual autocorrelation. Under H0, residuals up to lag
-    `k` are jointly uncorrelated; rejection means the model left
-    structured temporal information on the table at that horizon.
-
-    Implementation uses `statsmodels.stats.diagnostic.acorr_ljungbox`
-    rather than a hand-rolled version - same algorithm, same result,
-    one less function to maintain.
-    """
+    """Ljung-Box portmanteau test on residuals per model (statsmodels
+    `acorr_ljungbox`); rejection = temporal structure left unmodelled."""
     # Local import keeps statsmodels optional for the rest of the module
     from statsmodels.stats.diagnostic import acorr_ljungbox
 
