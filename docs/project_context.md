@@ -1,0 +1,233 @@
+# Project Context — master_thesis
+
+_Last updated: 2026-07-07_
+
+A handoff document so a fresh chat can understand what this project is, how it is
+structured, and what has been built so far.
+
+## ⚠️ Critical instruction — never touch the database
+
+**Do not create, delete, empty, overwrite, move, or run tests against the database file
+(`data/database/energy.duckdb`) or any DuckDB file under `data/database/` under any
+circumstance.** The database is operated **only by the user**, through the Data Manager
+page. Downloading, populating, and rebuilding it is a manual, user-driven action.
+
+If code needs to be tested against a database, create a **throwaway DB under a temporary /
+scratchpad path** — never the real `data/database/` path. A previous session accidentally
+destroyed the user's data by pointing tests at the real DB path; that must not happen again.
+
+## What this project is
+
+An energy-market **day-ahead electricity price** modelling project that is being
+reworked from a research codebase into a **functional application**. It covers a set of
+European bidding zones and combines:
+
+- **ENTSO-E Transparency** market data (prices, load, generation, cross-border flows, …)
+- **Open-Meteo** weather (wind, solar irradiance, temperature, precipitation, …) — two
+  sources: **forecast** (archived model runs) and **actuals** (ERA5 reanalysis)
+
+Data is downloaded straight into a **DuckDB** database and browsed / managed through a
+**Streamlit** dashboard. Forecasting models exist in the repo but are not yet wired to the
+reworked database.
+
+Bidding zones (seeded in `dim_region`): **DK1, DK2, DE_LU, NO2, NL, GB, SE3, SE4**.
+
+## Package layout (epf/)
+
+All importable code lives in the installable **`epf`** package (editable install via
+`pyproject.toml`; `pip install -e .`). No `sys.path` hacks anywhere — app pages and
+scripts import `epf.*` directly.
+
+```
+epf/
+├── __init__.py      PROJECT_ROOT constant
+├── ui.py            Streamlit helpers (DB_PATH, connect, run_query, live_log, …)
+├── data/            entsoe.py · weather.py · database.py
+├── features/        build_features, lags, calendar, validation + feature_view (STALE)
+├── models/          base, lear, lightgbm_model, dnn, dnn_multi
+└── evaluation/      walk-forward harness, metrics, DM tests, comparison, viz
+```
+
+`epf.features`, `epf.models`, `epf.evaluation` still target the old feature-artifact
+pipeline and await adaptation to the reworked DB.
+
+## Data pipeline (epf/data/)
+
+The pipeline is DataFrame-first: downloaders return pandas DataFrames that a database
+module ingests. No intermediate CSV/XML files.
+
+- **`epf/data/entsoe.py`** — self-contained ENTSO-E downloader. Returns tidy
+  DataFrames for every DB report. Zone reports (`day_ahead_prices`,
+  `day_ahead_load_forecast`, `total_load`, `generation_by_type`, `day_ahead_solar_wind`,
+  `water_reservoirs`) and border reports (`physical_flows`, `scheduled_transmissions`,
+  `forecasted_transfer_capacities`). Key objects: `ReportConfig`, `download_all_reports`,
+  `download_zone_report`, `download_border_report`, `ZONE_REPORTS`, `BORDER_REPORTS`,
+  `ZONE_LABELS`, `REAL_BORDERS`. Requests are chunked to ≤1 year (ENTSO-E per-request cap);
+  `period_start`/`period_end` define an arbitrary window and `period_end` is **exclusive**.
+  Borders use real interconnectors only (no full Cartesian product).
+
+- **`epf/data/weather.py`** — Open-Meteo-only downloader, config-driven by
+  `configs/weather_config.yaml`. Each region has one or more sampling *points*; each point
+  requests only its own list of variables. `download_all_weather(start, end, source=...)` →
+  one DataFrame; `download_region(...)` for a single region. Output columns in
+  `WEATHER_COLUMNS`. **`source`** selects the endpoint (`SOURCE_URLS`): `"forecast"`
+  (historical-forecast API, history from ~late 2022) or `"actuals"` (ERA5 archive API).
+  ERA5 has no 120m wind, so `SOURCE_VAR_ALIASES` swaps in its native 100m for the actuals
+  source, stored in the same `wind_speed_120m` column.
+
+- **`epf/data/database.py`** — owns the DuckDB schema and all DB operations. Lifecycle:
+  `create_database`, `empty_database`, `delete_database`, `seed_regions`. Ingest:
+  `add_entsoe_reports`, `add_weather`, `build_database`, `table_counts`. Ingest uses a
+  fill-missing upsert (existing non-null values kept, only NULL gaps backfilled).
+  `DATA_TABLES` lists every data table.
+
+The superseded CSV/XML-era modules (`entsoe_physical_flows_api.py`, `entsoe_xml_parser.py`,
+`csv_pipeline.py`, `weather_api_functions.py`, `database_creator.py`) and their scripts
+(`database_creation.py`, `xml-database_pipeline.py`, `download_physical_flows_outbound.py`,
+`compress_db.py`, ad-hoc `test*.py`, scratch notebooks) were **deleted** in the
+production-restructure session (2026-07-06). They live in git history if ever needed.
+
+## Database
+
+- DuckDB file lives at **`data/database/energy.duckdb`** (created/populated/deleted through
+  the Data Manager page). Removed and rebuilt whenever the schema/coordinates change.
+- Tables: `dim_region` (seed) + the data tables in `DATA_TABLES`. Zone tables keyed
+  `(timestamp_utc, region)`, border tables `(timestamp_utc, from_region, to_region)`.
+  Weather has **two tables sharing one schema**: `weather_forecast` (archived model runs)
+  and `weather_actuals` (ERA5 reanalysis), both keyed `(timestamp_utc, region, point)`.
+  `add_weather(con, start, end, source=...)` routes to the matching table.
+- Schema changes that only **rename/add tables** can be applied to an existing DB **without
+  re-downloading**, via `python -m scripts.migrate_weather_split --db <path>` (idempotent;
+  run with the app closed as DuckDB is single-writer). This was used for the weather split.
+
+## Frontend (app/) — Streamlit multipage dashboard
+
+Run with: `streamlit run app/Home.py` (from the project root, using the venv).
+
+- **`epf/ui.py`** — shared helpers: `DB_PATH`, a short-lived DuckDB `connect()` (single
+  read-write configuration for the whole app), `run_query`, table introspection
+  (`dimension_columns`, `value_columns`, `distinct_values`, `time_bounds`), `series_label`,
+  and log helpers (`capture_output`, `live_log` for streaming download output into the UI).
+- **`app/Home.py`** — landing page + live row-count summary of the database.
+- **`app/pages/1_Data_Explorer.py`** — browse any data table. Generic (introspects columns),
+  with dimension filters and a chart. Uses a **moving time window capped at one year**
+  (length selector + start-date slider) so it never loads the whole table at once.
+- **`app/pages/2_Data_Manager.py`** — create / empty / delete the database; download ENTSO-E
+  reports and Open-Meteo weather into it. Each download has a **period selector: Year /
+  Month / Custom** (Custom = start + exclusive end). Progress streams live into the page.
+  The weather section shows a **map of all sampling points** (colour-coded by variable group,
+  filterable by zone) and a **weather-source multiselect** (Forecast / Actual); each selected
+  source is downloaded into its own table.
+- **`app/pages/3_Forecasts.py`** — visual analysis of existing forecast runs under
+  `results/*/` (metrics + `y_true`/`y_pred`/`y_naive` chart). Running a new forecast is a
+  **placeholder** — the models are not yet adapted to the reworked database.
+
+## Weather sampling config (configs/weather_config.yaml)
+
+Points are grouped by four single-purpose variable sets (pick one per coordinate, kept
+minimal so many coordinates stay cheap to download):
+
+- `wind_power_vars`   → `[wind_speed_10m, wind_speed_120m]`
+- `solar_power_vars`  → `[shortwave_radiation]`
+- `precipitation_vars`→ `[precipitation]`
+- `load_vars`         → `[temperature_2m]`
+
+All eight zones are configured with 5–10 points each (~59 total), each point tagged with the
+generation/load rationale it samples. Wind/solar/precip points sit on the actual generation
+clusters (offshore wind farms, hydro catchments, PV belts); load points on the main demand cities.
+
+## Restructure plan (production readiness) — status
+
+Agreed 2026-07-06 to take the repo from research layout to production layout in phases.
+**Git is handled manually by the user — the assistant never commits/stages/pushes.**
+
+1. ✅ **Delete dead code** — superseded CSV/XML pipeline modules + scripts, scratch
+   notebooks, ad-hoc `test*.py`, tracked `.pyc` files (~2,500 lines). Recoverable from git history.
+2. ✅ **Single installable package `epf`** — `pyproject.toml`, `pip install -e .`,
+   all `sys.path` hacks removed (see layout above).
+3. ✅ **Dependency pruning** — `pyproject.toml` declares direct deps (core +
+   `[ml]`/`[dev]` extras); `requirements.txt` deleted; junk packages uninstalled from the
+   venv (`scypy` typosquat, `dotenv` shim — `python-dotenv` stays; cdsapi/xarray/netCDF4).
+4. ✅ **Git hygiene** — `.gitignore` fixed: `docs/` and `test*.py` no longer ignored,
+   `*.csv`/`*.json` scoped to `data/`, `epf.egg-info/` added. Renamed
+   `docs/project_contex.md` → `docs/project_context.md`.
+5. ◻ **Tests** — small offline pytest suite in `tests/`: ENTSO-E XML parsing fixture,
+   weather column mapping, DB schema round-trip on a **temp path only**.
+
+After that, the next project stage: rewrite `epf/features/feature_view.py` against the
+new two-table DB, adapt `epf/models` + `epf/evaluation`, wire the Forecasts page.
+
+## Changes made in the recent session(s)
+
+_Latest session (phases 3–4, 2026-07-07):_
+
+- **Phase 3**: deleted `requirements.txt`; uninstalled `scypy`, `dotenv` (shim;
+  `python-dotenv` kept and verified), `cdsapi`, `xarray`, `netCDF4` from the venv.
+  Verified `epf` imports and `load_dotenv` still work.
+- **Phase 4**: `.gitignore` — un-ignored `docs/` and `test*.py`, scoped `*.csv`/`*.json`
+  to `data/**`, added `epf.egg-info/`. Renamed this file `project_contex.md` →
+  `project_context.md`.
+
+_Earlier session (production restructure, 2026-07-06):_
+
+- Phases 1–2 of the plan above (dead-code deletion; `epf` package + editable install).
+  Mapping: `functions/` → `epf/data/` (`entsoe.py`, `weather.py`, `database.py`),
+  `app/common.py` → `epf/ui.py`, `features|models|evaluation/` → `epf/<same>/`;
+  `epf.PROJECT_ROOT` anchors config/DB paths.
+- **Hand-rolled logic replaced by library equivalents**: HTTP retry/backoff now uses
+  `urllib3.Retry` via a mounted `requests.Session` (both APIs); DuckDB schema applied in
+  one multi-statement `execute`; region seed via `executemany`.
+  Retries are now silent (no per-attempt prints in the live log).
+- **Comment reduction pass**: paragraph docstrings/comments cut to a few lines across
+  the package (constraints kept, essays removed).
+- **Added `README.md`** (layout, setup, run/CLI commands, house rules) and this plan.
+- Verified: full byte-compile, package imports from outside the repo, DB lifecycle +
+  fill-missing upsert on a scratch DB, `--help` of all CLI scripts. Real DB untouched.
+
+_Earlier session (weather rework):_
+
+- **Split weather into two sources/tables** — the misnamed `weather_actuals` (which held
+  forecast data) is now `weather_forecast`; a new `weather_actuals` holds ERA5 reanalysis.
+  `download_all_weather(..., source=)` / `add_weather(..., source=)` pick the endpoint
+  (`SOURCE_URLS`); ERA5's native 100m wind is aliased into the `wind_speed_120m` column
+  (`SOURCE_VAR_ALIASES`) since ERA5 has no 120m.
+- **Expanded `configs/weather_config.yaml`** — all 8 zones now hold 5–10 sampling points
+  (~59 total) on the real generation/load centres, each with a one-line rationale comment.
+- **Data Manager map** — sampling-point map (colour-coded by variable group, zone-filterable)
+  plus the weather-source multiselect in the weather section.
+- **`scripts/migrate_weather_split.py`** — in-place, idempotent migration for the weather
+  split so an existing DB needs no re-download.
+
+_Earlier sessions:_
+
+- Built the whole Streamlit dashboard (`app/`) — the three pages above.
+- Data Explorer: capped, sliding one-year time window.
+- Data Manager: lifecycle controls + downloads with Year/Month/Custom period selectors and
+  live-streamed logs.
+- Added per-report / per-chunk progress prints to the ENTSO-E download path (benefits CLI
+  and UI). Weather already prints per point.
+- Standardised on **exclusive end dates** across the download UI (avoids a stray 1-day
+  extra request at year boundaries).
+- Fixed a DuckDB "different configuration" error by using one read-write connection config
+  app-wide.
+- Restructured `configs/weather_config.yaml` from two mixed variable groups into the four
+  single-purpose groups above and remapped every point.
+- Added `streamlit` to `requirements.txt`.
+
+## Environment
+
+- Python **3.14** virtualenv at `venv/` (e.g. `./venv/bin/streamlit`, `./venv/bin/python`).
+- `epf` is installed editable: `./venv/bin/pip install -e .` (extras: `[ml]`, `[dev]`).
+- ENTSO-E needs `ENTSOE_API_TOKEN` in `.env`; Open-Meteo needs no key.
+- See `README.md` for setup and all run/CLI commands.
+
+## Not done yet / next candidates
+
+- Populate the new pieces via the Data Manager. The table split itself needs **no re-download**
+  (use `scripts/migrate_weather_split.py`). Still to fetch: a **Forecast** weather download to
+  add the expanded coordinates' rows (existing points are left intact by the fill-missing
+  upsert), and — if wanted — an **Actual** (ERA5) download to fill the empty `weather_actuals`.
+- Adapt `epf/models` / `epf/evaluation` to the reworked DB so forecasts can be run from
+  the UI. Note: `epf/features/feature_view.py` (marked STALE) still queries the old
+  `ENTSOE.db` with a single `weather_actuals`+`source` design; it must be rewritten for
+  the new two-table split (`weather_forecast` + `weather_actuals`, no `source` column).
