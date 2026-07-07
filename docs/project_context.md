@@ -3,7 +3,8 @@
 _Last updated: 2026-07-07_
 
 A handoff document so a fresh chat can understand what this project is, how it is
-structured, and what has been built so far.
+structured, and what has been built so far. **Start at "Roadmap — next steps"** at the
+bottom for what to do next; everything above it is context.
 
 ## ⚠️ Critical instruction — never touch the database
 
@@ -44,7 +45,7 @@ epf/
 ├── ui.py            Streamlit helpers (DB_PATH, connect, run_query, live_log, …)
 ├── data/            entsoe.py · weather.py · database.py
 ├── features/        region-generic feature view + artifact builder (reworked 2026-07-07)
-├── models/          base, lear, lightgbm_model, dnn, dnn_multi
+├── models/          base, lear, lightgbm_model, dnn, dnn_multi, residual (new 2026-07-07)
 └── evaluation/      walk-forward harness, metrics, DM tests, comparison, viz
 ```
 
@@ -167,9 +168,10 @@ All eight zones are configured with 5–10 points each (~59 total), each point t
 generation/load rationale it samples. Wind/solar/precip points sit on the actual generation
 clusters (offshore wind farms, hydro catchments, PV belts); load points on the main demand cities.
 
-## Restructure plan (production readiness) — status
+## Restructure plan (production readiness) — ✅ all phases complete
 
-Agreed 2026-07-06 to take the repo from research layout to production layout in phases.
+Agreed 2026-07-06 to take the repo from research layout to production layout in phases;
+finished 2026-07-07. Kept as history — see the Roadmap section for what's next.
 **Git is handled manually by the user — the assistant never commits/stages/pushes.**
 
 1. ✅ **Delete dead code** — superseded CSV/XML pipeline modules + scripts, scratch
@@ -187,13 +189,24 @@ Agreed 2026-07-06 to take the repo from research layout to production layout in 
    validation (`test_weather.py`), DB schema round-trip / fill-missing upsert / source
    routing on a **pytest tmp_path only** (`test_database.py`). Run: `./venv/bin/pytest`.
 
-After that, the next project stage: ~~rewrite `epf/features/feature_view.py`~~ (done
-2026-07-07, see the feature-pipeline section), adapt `epf/models` + `epf/evaluation`,
-wire the Forecasts page.
+The follow-up stage "rewrite `epf/features/feature_view.py` region-generic" is also
+done (2026-07-07, see the feature-pipeline section), including the residual-correction
+layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (feature pipeline rework, 2026-07-07):_
+_Latest session (feature pipeline rework + residual layer, 2026-07-07):_
+
+- **`epf/models/residual.py`** — two-step hybrid layer for the high residual
+  autocorrelation found in the initial research: `ResidualAR` (seasonal-lag AR on
+  base-model training residuals, default lags 1/2/3/24/48/168 — short lags do the
+  ARMA job, daily/weekly lags the Holt–Winters job) fitted by OLS via statsmodels
+  `AutoReg` (fast enough to refit per walk-forward block; full ARMA/SARIMA MLE was
+  rejected as too slow, Holt–Winters alone misses short-lag structure).
+  `ResidualCorrector(base)` wraps any fit/predict model: adds the AR multi-step
+  residual forecast to base predictions (decays to ~0 at far horizons).
+  `ljung_box()` diagnostic table to verify before/after. Wire into the evaluation
+  harness + model configs during the models adaptation. Tests: `tests/test_residual.py`.
 
 - Rewrote `epf/features/feature_view.py` region-generic against the two-table DB
   (see the feature-pipeline section above): `ViewSpec` from per-region YAML,
@@ -272,15 +285,59 @@ _Earlier sessions:_
 - ENTSO-E needs `ENTSOE_API_TOKEN` in `.env`; Open-Meteo needs no key.
 - See `README.md` for setup and all run/CLI commands.
 
-## Not done yet / next candidates
+## Roadmap — next steps (in order)
 
-- Populate the new pieces via the Data Manager. The table split itself needs **no re-download**
-  (use `scripts/migrate_weather_split.py`). Still to fetch: a **Forecast** weather download to
-  add the expanded coordinates' rows (existing points are left intact by the fill-missing
-  upsert), and — if wanted — an **Actual** (ERA5) download to fill the empty `weather_actuals`.
-- Adapt `epf/models` / `epf/evaluation` to the reworked feature pipeline so forecasts
-  can be run from the UI: they still default to `configs/features.yaml` /
-  `dk1_price_eur_mwh` (`epf/models/base.py`, `epf/evaluation/runner.py`) and must
-  switch to the per-region configs + region-neutral names (`price_eur_mwh`).
-- First real artifact build: `python -m scripts.build_features` (app closed) once the
-  DB holds weather for the expanded coordinates.
+House rules that apply to every step: the real DB is **user-managed only** (see the
+critical instruction at the top; tests use tmp paths), **git is manual** (assistant
+never commits/stages — it stops and asks the user to commit at each boundary),
+DuckDB is single-writer (close the app before CLI runs that touch the DB).
+
+**1. Populate the DB (user, via Data Manager — no code changes).**
+   The weather-table split needs no re-download (`scripts/migrate_weather_split.py`
+   already applied). Still to fetch: a **Forecast** weather download so the expanded
+   coordinates get rows (existing points survive via the fill-missing upsert), and an
+   **Actual** (ERA5) download to fill the empty `weather_actuals` (needed for the
+   pre-late-2022 history in the feature view's COALESCE merge).
+
+**2. First real artifact build (user-run, app closed).**
+   `./venv/bin/python -m scripts.build_features` (default config
+   `configs/dk1_features.yaml`) — builds `vw_dk1_hourly_features` in the DB, then the
+   parquet. Inspect the build log: rows dropped by the no-NaN gate, `weather_source`
+   counts, column count. Expect iteration here — publication gaps may force fill-strategy
+   or column-list tweaks in `dk1_features.yaml` before the artifact is usable.
+
+**3. Adapt `epf/models` to the new artifact (assistant).**
+   - `base.py` `ModelConfig`: stale defaults `target_col="dk1_price"` and
+     `feature_config_path=configs/features.yaml` → region-neutral `price_eur_mwh` and
+     the per-region config.
+   - Each family's `prepare_inputs` (`lear.py`, `lightgbm_model.py`, `dnn.py`,
+     `dnn_multi.py`): align to the new artifact column names (region-neutral target,
+     `load_forecast_mw_<z>`, `wx_<var>_<z>`, calendar names `hour_of_day`/`day_of_week`/…).
+   - Residual correction: expose as a `ModelConfig` option so any family can be wrapped
+     with `epf/models/residual.py::ResidualCorrector` (fits per walk-forward block;
+     lags configurable, default 1/2/3/24/48/168).
+
+**4. Adapt `epf/evaluation` + configs (assistant).**
+   - `runner.py`: stale `target_col="dk1_price_eur_mwh"` default; verify the harness is
+     region-agnostic end to end (splits, metrics, DM tests, compare, viz).
+   - `configs/evaluation.yaml`: artifact path/target still point at the old names
+     (`features_dk1_hourly.parquet` path is fine, `dk1_price_eur_mwh` is not); consider
+     folding per-region artifact settings into `<region>_features.yaml` instead of
+     duplicating them.
+   - Add the `ljung_box` before/after-correction table to the run outputs so the
+     residual layer's effect is measurable per run.
+   - Model configs `lear.yaml` / `lightgbm.yaml` / `dnn.yaml` / `dnn_multi.yaml`:
+     check hyperparameters still reference existing feature names.
+
+**5. Wire the Forecasts page (assistant, after 3–4 work).**
+   Replace the placeholder in `app/pages/3_Forecasts.py`: select region config + model
+   family (+ residual correction toggle), run the evaluation/forecast with live logs
+   (`epf.ui.live_log`), write runs under `results/<run>/` so the existing visual
+   analysis picks them up unchanged. Mind single-writer: the page must not hold a DB
+   connection while the harness rebuilds the view.
+
+**6. Later candidates (not committed to).**
+   - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline —
+     copy `dk1_features.yaml`, adjust zones/neighbors/generation.
+   - Hyperparameter re-tuning on the new feature space (optuna is in `[ml]` extras).
+   - Cross-model comparison report via `epf/evaluation/compare.py` on the new runs.

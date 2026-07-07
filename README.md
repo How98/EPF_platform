@@ -13,6 +13,7 @@ epf/                  installable package (pip install -e .)
 ├── data/             entsoe.py · weather.py · database.py  (download → DuckDB)
 ├── features/         region-generic feature view + artifact builder (per-region configs)
 ├── models/           lear · lightgbm · dnn · dnn_multi (await adaptation to new DB)
+│                     + residual.py: AR residual-autocorrelation correction layer
 ├── evaluation/       walk-forward harness, metrics, DM tests, cross-run analysis
 └── ui.py             Streamlit helpers (DB path, queries, live logs)
 app/                  Streamlit entry points (Home + pages/)
