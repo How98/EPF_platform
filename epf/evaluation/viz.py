@@ -21,15 +21,12 @@ BASE_GREEN     = "#009E73"
 BASE_YELLOW    = "#F0E442"  
 BASE_BLUE      = "#0072B2"
 BASE_VERMILION = "#D55E00"
-BASE_PURPLE    = "#CC79A7"
-
 MODEL_COLORS: dict[str, str] = {
     "Naive":    "#888888",          # neutral grey, signals "baseline"
     "LEAR":     BASE_ORANGE,
     "LightGBM": BASE_GREEN,
     "DNN":      BASE_SKY_BLUE,
     "DNN-ens":  BASE_VERMILION,
-    "DNN-multi": BASE_PURPLE
 }
 
 def _apply_style() -> None:

@@ -2,7 +2,8 @@
 
 Deliberately single-output (vs Lago et al. 2021 §4.5 multi-output, ~1-2% MAE
 penalty) so all models share the per-row artifact contract for DM comparison.
-Block counter: the runner calls fit() per block; retunes at `retune_blocks`.
+Hyperparameters come from the best-params store per (region, season); Optuna
+searches only for seasons with no stored entry and saves the result.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
 from epf.models.lear import _InvariantScaler  # shared variance-stabilising scaler
+from epf.models.param_store import load_best, save_best, season_of
 
 LOG = logging.getLogger(__name__)
 
@@ -286,7 +288,8 @@ class DNNForecaster(BaseForecaster):
         # Block-counter state
         self._fit_call_count: int = -1
         self._best_params: dict[str, Any] | None = None
-        # Snapshot of (block_idx, params) every time Optuna re-tunes,
+        self._params_season: str | None = None
+        # Snapshot of (block_idx, season, params) every time Optuna re-tunes,
         # so we can persist the full retune trace in metadata.yaml.
         self._best_params_history: list[dict[str, Any]] = []
 
@@ -311,16 +314,26 @@ class DNNForecaster(BaseForecaster):
         self._fit_call_count += 1
         block_idx = self._fit_call_count
 
-        retune_blocks = set(
-            (self.config.params or {}).get("tuning", {}).get("retune_at_blocks", [0])
-        )
-        force_tune = (self._best_params is None) or (block_idx in retune_blocks)
+        # Season of the upcoming test block; stored params win, a season
+        # without a stored entry triggers one Optuna search (then saved).
+        season = season_of(X.index.max() + pd.Timedelta(hours=1))
+        if season != self._params_season:
+            self._best_params = load_best(self.name, self.config.region, season)
+            self._params_season = season
+            if self._best_params is not None:
+                LOG.info(
+                    "DNN block %d: stored params for %s/%s — skipping search",
+                    block_idx, self.config.region or "default", season,
+                )
 
         prepared = self.prepare_inputs(
             feature_df=pd.concat([y.rename(self.config.target_col), X], axis=1),
             config=self.config,
         )
-        return self._fit_prepared(prepared, force_tune=force_tune, block_idx=block_idx)
+        return self._fit_prepared(
+            prepared, force_tune=self._best_params is None,
+            block_idx=block_idx, season=season,
+        )
 
     def predict(  # type: ignore[override]
         self,
@@ -391,6 +404,7 @@ class DNNForecaster(BaseForecaster):
         prep: PreparedInputs,
         force_tune: bool,
         block_idx: int,
+        season: str = "",
     ) -> "DNNForecaster":
         params = self.config.params or {}
         training = params.get("training", {})
@@ -458,8 +472,8 @@ class DNNForecaster(BaseForecaster):
         # Tune (or reuse locked params)
         if force_tune:
             LOG.info(
-                "DNN tuning at block_idx=%d (n_trials=%d, train_rows=%d, val_rows=%d)",
-                block_idx,
+                "DNN tuning at block_idx=%d season=%s (n_trials=%d, train_rows=%d, val_rows=%d)",
+                block_idx, season,
                 int(params.get("tuning", {}).get("n_trials", 50)),
                 len(X_tr), len(X_val),
             )
@@ -467,9 +481,12 @@ class DNNForecaster(BaseForecaster):
                 X_tr, y_tr, X_val, y_val, n_features, params,
             )
             self._best_params_history.append(
-                {"block_idx": int(block_idx), "params": dict(self._best_params)},
+                {"block_idx": int(block_idx), "season": season,
+                 "params": dict(self._best_params)},
             )
-            LOG.info("DNN tuned params @ block_idx=%d: %s", block_idx, self._best_params)
+            save_best(self.name, self.config.region, season, self._best_params)
+            LOG.info("DNN tuned params @ block_idx=%d stored for %s/%s: %s",
+                     block_idx, self.config.region or "default", season, self._best_params)
         else:
             LOG.info(
                 "DNN block_idx=%d (reusing locked params, train_rows=%d, val_rows=%d)",

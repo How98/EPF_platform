@@ -8,8 +8,8 @@ walk_forward:
   test_end:    '2025-01-08 16:00:00'
 
   # --- Recalibration cadence ---
-  # 168 = weekly (LEAR, LightGBM, naive)
-  recalibration_step_hours: 168
+  # 24 = daily, the production cadence for all models.
+  recalibration_step_hours: 24
 
   # --- Soft floor on training-window size ---
   min_train_hours: 8760
@@ -26,6 +26,10 @@ artifact:
 
   # The target column to forecast (region-neutral since the feature rework).
   target_col: 'price_eur_mwh'
+
+  # Bidding zone of the artifact — keys the best-params store
+  # (configs/best_params.yaml, managed in the app's Hyperparameters tab).
+  region: 'dk1'
 
   # Columns to exclude from the feature matrix (alongside the target).
   # metadata should not be fed to the model
@@ -49,7 +53,7 @@ output:
 model:
   # Which model to instantiate. Must be a key in MODEL_REGISTRY in
   # epf/evaluation/orchestrate.py:
-  # 'naive_last_week', 'lear', 'lightgbm', 'dnn', 'dnn_multi'.
+  # 'naive_last_week', 'lear', 'lightgbm', 'dnn'.
   name: 'lear'
 
   # Wrap the model in the residual-AR correction layer

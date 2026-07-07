@@ -22,7 +22,8 @@ def list_runs() -> list:
                   if (p / "forecasts.parquet").exists())
 
 
-tab_view, tab_run = st.tabs(["Analyse a run", "Run a forecast"])
+tab_view, tab_run, tab_params = st.tabs(
+    ["Analyse a run", "Run a forecast", "Hyperparameters"])
 
 # ── Visual analysis ────────────────────────────────────────────────────────
 with tab_view:
@@ -127,6 +128,7 @@ with tab_run:
     if st.button("Run forecast", type="primary"):
         cfg = load_full_config(DEFAULT_CONFIG_PATH, model_name=model_name)
         cfg["artifact"]["path"] = str(artifact_path)
+        cfg["artifact"]["region"] = region
         cfg["output"]["root"] = str(RESULTS_DIR)
         cfg["model"]["residual_correction"] = residual
         cfg["walk_forward"]["train_start"] = str(lo.date())
@@ -148,3 +150,27 @@ with tab_run:
         cols = st.columns(len(metrics))
         for col, (k, v) in zip(cols, metrics.items()):
             col.metric(k.upper(), f"{v:.3f}")
+
+# ── Best hyperparameters per model · region · season ───────────────────────
+with tab_params:
+    from epf.models.param_store import STORE_PATH, delete_entry, load_store
+
+    st.caption(
+        f"Best hyperparameters found by Optuna, stored in `{STORE_PATH.name}` per "
+        "model · region · season. A run reuses its season's stored entry without "
+        "searching; only seasons missing here trigger a search (max 4 per year). "
+        "Delete an entry to force a fresh search on the next run."
+    )
+    store = load_store()
+    if not store:
+        st.info("Nothing stored yet — run a tunable model (lightgbm, dnn) and the "
+                "search results will land here.")
+    for m_name, regions in sorted(store.items()):
+        for m_region, seasons in sorted(regions.items()):
+            for m_season, entry in sorted(seasons.items()):
+                label = f"{m_name} · {m_region} · {m_season}"
+                with st.expander(f"{label} — tuned {entry.get('tuned_at', '?')}"):
+                    st.json(entry.get("params", {}))
+                    if st.button("Delete", key=f"del {label}"):
+                        delete_entry(m_name, m_region, m_season)
+                        st.rerun()

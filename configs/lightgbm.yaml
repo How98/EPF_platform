@@ -7,10 +7,12 @@
 # =============================================================================
 
 # region: tuning schedule
+# No fixed block schedule: the model retunes when the test block enters a
+# season (winter/spring/summer/autumn) with no entry in the best-params
+# store (configs/best_params.yaml); stored seasons are reused without any
+# search. Delete an entry in the app's Hyperparameters tab to force a retune.
 tuning:
-  retune_at_blocks: [0, 26]
   n_trials: 150
-  # retune_at_blocks: [0,182] #!daily refit
   # n_trials: 5 #!debugg
   sampler: tpe                   # 'tpe' or 'random'
   sampler_seed: 42

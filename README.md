@@ -12,8 +12,8 @@ Bidding zones: DK1, DK2, DE_LU, NO2, NL, GB, SE3, SE4.
 epf/                  installable package (pip install -e .)
 ├── data/             entsoe.py · weather.py · database.py  (download → DuckDB)
 ├── features/         region-generic feature view + artifact builder (per-region configs)
-├── models/           lear · lightgbm · dnn · dnn_multi (await adaptation to new DB)
-│                     + residual.py: AR residual-autocorrelation correction layer
+├── models/           lear · lightgbm · dnn (+ residual.py: AR correction layer;
+│                     param_store.py: per-season best-hyperparameter store)
 ├── evaluation/       walk-forward harness, metrics, DM tests, cross-run analysis
 └── ui.py             Streamlit helpers (DB path, queries, live logs)
 app/                  Streamlit entry points (Home + pages/)

@@ -22,6 +22,7 @@ class ModelConfig:
     name: str
     seed: int = 42
     target_col: str = "price_eur_mwh"
+    region: str = ""  # bidding zone of the artifact; keys the best-params store
     recalibration_freq: str = "W" # pandas offset alias (e.g. 'W' for weekly, 'MS' for monthly start)
     train_window_years: int = 3
     params: Mapping[str, Any] = field(default_factory=dict)

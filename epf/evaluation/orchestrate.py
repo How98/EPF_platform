@@ -18,7 +18,6 @@ from epf.models.residual import DEFAULT_LAGS, ResidualCorrector
 from epf.models.lear import LEARForecaster
 from epf.models.lightgbm_model import LightGBMForecaster
 from epf.models.dnn import DNNForecaster
-from epf.models.dnn_multi import DNNMultiForecaster
 from .benchmarks import NaiveLastWeekModel
 from .reports import write_evaluation_result
 from .runner import EvaluationResult, ModelProtocol, run_evaluation
@@ -32,7 +31,6 @@ MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "lear":      LEARForecaster,
     "lightgbm":  LightGBMForecaster,
     "dnn":       DNNForecaster,
-    "dnn_multi": DNNMultiForecaster,
 }
 
 
@@ -115,6 +113,7 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
             name=name,
             seed=seed,
             target_col=full_cfg["artifact"]["target_col"],
+            region=str(full_cfg["artifact"].get("region", "")),
             params=params,
         )
         model = get_forecaster(name, cfg)

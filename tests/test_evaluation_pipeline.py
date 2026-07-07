@@ -3,13 +3,16 @@ artifact schema (region-neutral target, hour_of_day/day_of_week calendar)."""
 
 import numpy as np
 import pandas as pd
+import pytest
 
+import epf.models.param_store as param_store
 from epf.evaluation.orchestrate import instantiate_model
 from epf.evaluation.reports import write_evaluation_result
 from epf.evaluation.runner import run_evaluation
 from epf.evaluation.splits import WalkForwardConfig
 from epf.models.base import ModelConfig
 from epf.models.lear import LEARForecaster
+from epf.models.param_store import delete_entry, load_best, load_store, save_best, season_of
 from epf.models.residual import ResidualCorrector
 
 
@@ -82,3 +85,47 @@ def test_runner_and_reports_with_residual_correction(tmp_path):
     lb = pd.read_csv(out_dir / "ljung_box.csv")
     assert set(lb["residuals_of"]) == {"y_pred_base", "y_pred"}
     assert {"lag", "lb_stat", "lb_pvalue"} <= set(lb.columns)
+
+
+def test_season_of_boundaries():
+    assert season_of(pd.Timestamp("2024-12-01")) == "winter"
+    assert season_of(pd.Timestamp("2024-02-29")) == "winter"
+    assert season_of(pd.Timestamp("2024-03-01")) == "spring"
+    assert season_of(pd.Timestamp("2024-06-15")) == "summer"
+    assert season_of(pd.Timestamp("2024-11-30")) == "autumn"
+
+
+def test_param_store_round_trip(tmp_path):
+    p = tmp_path / "best.yaml"
+    assert load_best("lightgbm", "dk1", "winter", path=p) is None
+    save_best("lightgbm", "dk1", "winter", {"num_leaves": np.int64(31)}, path=p)
+    assert load_best("lightgbm", "dk1", "winter", path=p) == {"num_leaves": 31}
+    save_best("lightgbm", "dk1", "winter", {"num_leaves": 63}, path=p)  # overwrite
+    assert load_best("lightgbm", "dk1", "winter", path=p) == {"num_leaves": 63}
+    delete_entry("lightgbm", "dk1", "winter", path=p)
+    assert load_best("lightgbm", "dk1", "winter", path=p) is None
+    assert load_store(path=p) == {}  # empty levels pruned
+
+
+def test_lightgbm_reuses_stored_params(tmp_path, monkeypatch):
+    monkeypatch.setattr(param_store, "STORE_PATH", tmp_path / "best.yaml")
+    df = _synthetic_artifact().drop(columns=["weather_source"])
+    X, y = df.drop(columns=["price_eur_mwh"]), df["price_eur_mwh"]
+
+    # Jan-Feb 2024 data -> the upcoming test block is 'winter'.
+    save_best("lightgbm", "dk1", "winter", {"learning_rate": 0.1, "num_leaves": 15})
+
+    from epf.models.lightgbm_model import LightGBMForecaster
+    cfg = ModelConfig(name="lightgbm", region="dk1", params={
+        "fixed_params": {"objective": "regression_l1", "metric": "mae", "verbose": -1,
+                         "n_estimators": 30, "early_stopping_rounds": 5},
+        "feature_handling": {"categorical_columns": ["hour_of_day", "day_of_week"]},
+    })
+    model = LightGBMForecaster(cfg)
+    monkeypatch.setattr(
+        model, "_run_optuna",
+        lambda *a, **k: pytest.fail("Optuna search ran despite stored params"),
+    )
+    model.fit(X, y)
+    assert model._params_season == "winter"
+    assert np.isfinite(model.predict(X)).all()

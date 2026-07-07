@@ -49,7 +49,7 @@ epf/
 ├── ui.py            Streamlit helpers (DB_PATH, connect, run_query, live_log, …)
 ├── data/            entsoe.py · weather.py · database.py
 ├── features/        region-generic feature view + artifact builder (reworked 2026-07-07)
-├── models/          base, lear, lightgbm_model, dnn, dnn_multi, residual (new 2026-07-07)
+├── models/          base, lear, lightgbm_model, dnn, residual, param_store
 └── evaluation/      walk-forward harness, metrics, DM tests, comparison, viz
 ```
 
@@ -160,6 +160,8 @@ Run with: `streamlit run app/Home.py` (from the project root, using the venv).
   tab: pick region config + model family (+ residual-AR toggle) + test window, run the
   walk-forward evaluation in-process with live logs, results land under `results/` and
   show up in the analysis tab. Reads only the parquet artifact — never opens the DB.
+  A third **Hyperparameters** tab shows/deletes the best-params store entries
+  (`configs/best_params.yaml`, one per model · region · season).
 
 ## Weather sampling config (configs/weather_config.yaml)
 
@@ -202,7 +204,30 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (models/evaluation adaptation + Forecasts page, 2026-07-07):_
+_Latest session (production cadence + seasonal hyperparameter store, 2026-07-07):_
+
+- **Daily recalibration** — `evaluation.yaml` `recalibration_step_hours: 168 → 24`
+  (production cadence; the user's decision).
+- **`dnn_multi` removed** (user disliked its performance and its per-day architecture
+  diverges from the per-row contract of the other families): `epf/models/dnn_multi.py`,
+  `configs/dnn_multi.yaml` deleted; registry, compare/viz constants, docs cleaned.
+  Recoverable from git history.
+- **Seasonal best-hyperparameter store** — `epf/models/param_store.py`:
+  `configs/best_params.yaml` holds one entry per (model, region, season)
+  (meteorological seasons → retune at most 4×/year at season changes, replacing the
+  old `retune_at_blocks: [0, 26]` block-index schedule, which is gone from code and
+  configs). LightGBM/DNN `fit()` derives the upcoming test block's season from the
+  train slice; on a season change it loads the stored entry (no Optuna search) or,
+  if the season has no entry, searches once and saves. Repeat tests therefore run
+  with zero searching and reproduce exactly (verified: identical MAE across two runs,
+  second run 0 searches). `ModelConfig.region` (new field, set from
+  `artifact.region` in `evaluation.yaml` / the Forecasts page) keys the store.
+  Managed in the app: **Hyperparameters tab** on the Forecasts page (view entries as
+  JSON, delete to force a fresh search) — verified in a live browser session.
+- Tests: +3 (season boundaries, store round-trip, LightGBM skips search with stored
+  params — search monkeypatched to fail). Suite: 24 passing.
+
+_Earlier session (models/evaluation adaptation + Forecasts page, 2026-07-07):_
 
 Roadmap steps 3–5 completed against the artifact the user built in step 2
 (`features_dk1_hourly.parquet`: 21,202 rows × 163 cols, 2022-01-08 → 2025-01-08).
@@ -363,8 +388,6 @@ DuckDB is single-writer (close the app before CLI runs that touch the DB).
 **7. Later candidates (not committed to).**
    - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline —
      copy `dk1_features.yaml`, adjust zones/neighbors/generation.
-   - Hyperparameter re-tuning on the new feature space (optuna is in `[ml]` extras);
-     the committed `dnn`/`lightgbm` retune schedules assume ~26 weekly blocks.
    - Cross-model comparison report via `epf/evaluation/compare.py` on the new runs.
-   - Residual layer only pays off with short recalibration steps (AR correction decays
-     within days); try `recalibration_step_hours: 24` and compare ljung_box.csv.
+   - Recalibration is daily now, which the residual-AR layer benefits from; compare
+     ljung_box.csv with/without the correction on a full run.
