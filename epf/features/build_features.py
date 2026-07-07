@@ -43,12 +43,13 @@ class FillRule:
 @dataclass(frozen=True)
 class FeatureConfig:
     """
-    Frozen view of `configs/features.yaml`. Loaded once at the top of
-    `build_feature_frame`; passed by value to every helper.
+    Frozen view of a per-region config (configs/<region>_features.yaml).
+    Loaded once at the top of `build_feature_frame`; passed by value to
+    every helper. The `view:` section of the same file is parsed separately
+    by `feature_view.ViewSpec`.
     """
-    target_col: str
-    index_col: str
     region: str
+    target_col: str
 
     start: str
     end: str
@@ -66,14 +67,10 @@ class FeatureConfig:
 
     actuals_lagged_only: tuple[str, ...]
     load_columns_to_lag: tuple[str, ...]
-    gen_columns_to_lag_dk1: tuple[str, ...]
-    gen_columns_to_lag_de_lu: tuple[str, ...]
-    gen_columns_to_lag_no2: tuple[str, ...]
+    gen_columns_to_lag: tuple[str, ...]
     flow_columns_to_lag: tuple[str, ...]
     exogenous_lags_h: tuple[int, ...]
-    exog_columns_to_lag_dk1: tuple[str, ...]
-    exog_columns_to_lag_de_lu: tuple[str, ...]
-    exog_columns_to_lag_no2: tuple[str, ...]
+    exog_columns_to_lag: tuple[str, ...]
 
     calendar_passthrough: tuple[str, ...]
     weather_source_col: str
@@ -102,13 +99,14 @@ class FeatureConfig:
             for pattern, spec in fills_raw.items()
         }
 
+        region = raw["region"]
         return cls(
-            target_col=raw["target_col"],
-            index_col=raw["index_col"],
-            region=raw["region"],
+            region=region,
+            target_col=raw.get("target_col", "price_eur_mwh"),
             start=raw["start"],
             end=raw["end"],
-            output_path=Path(raw["output_path"]),
+            output_path=Path(raw.get("output_path")
+                             or f"data/features/features_{region.lower()}_hourly.parquet"),
             price_lags_h=_t("price_lags_h"),
             load_lags_h=_t("load_lags_h"),
             gen_lags_h=_t("gen_lags_h"),
@@ -119,31 +117,28 @@ class FeatureConfig:
             future_known_weather=_t("future_known_weather"),
             actuals_lagged_only=_t("actuals_lagged_only"),
             load_columns_to_lag=_t("load_columns_to_lag"),
-            gen_columns_to_lag_dk1=_t("gen_columns_to_lag_dk1"),
-            gen_columns_to_lag_de_lu=_t("gen_columns_to_lag_de_lu"),
-            gen_columns_to_lag_no2=_t("gen_columns_to_lag_no2"),
+            gen_columns_to_lag=_t("gen_columns_to_lag"),
             flow_columns_to_lag=_t("flow_columns_to_lag"),
             exogenous_lags_h=_t("exogenous_lags_h"),
-            exog_columns_to_lag_dk1=_t("exog_columns_to_lag_dk1"),
-            exog_columns_to_lag_de_lu=_t("exog_columns_to_lag_de_lu"),
-            exog_columns_to_lag_no2=_t("exog_columns_to_lag_no2"),
+            exog_columns_to_lag=_t("exog_columns_to_lag"),
             calendar_passthrough=_t("calendar_passthrough"),
-            weather_source_col=raw["weather_source_col"],
+            weather_source_col=raw.get("weather_source_col", "weather_source"),
             fill_strategies=fills,
         )
 # endregion
 
 
 # region: public API
-def build_feature_frame(cfg: FeatureConfig) -> pd.DataFrame:
+def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame:
     """Build the engineered feature frame end-to-end: tz-aware hourly index,
-    no duplicates, no leakage, no feature NaNs after warm-up."""
+    no duplicates, no leakage, no feature NaNs after warm-up. `spec` is the
+    ViewSpec parsed from the same per-region config file."""
     # Lazy import keeps the features package decoupled from the DuckDB
     # layer for unit testing.
     from epf.features.feature_view import load_feature_frame
 
     LOG.info("Loading view rows %s..%s", cfg.start, cfg.end)
-    base = load_feature_frame(start=cfg.start, end=cfg.end).sort_index()
+    base = load_feature_frame(cfg.start, cfg.end, spec).sort_index()
     LOG.info("Loaded %d rows x %d cols from view", len(base), base.shape[1])
 
     # 1. Validate the view exposes everything we need
@@ -209,13 +204,8 @@ def build_feature_frame(cfg: FeatureConfig) -> pd.DataFrame:
     return out
 
 
-def load_feature_artifact(path: Path | str | None = None) -> pd.DataFrame:
-    """
-    Read the pre-built parquet artifact. Used by every model adapter
-    in Phase 4 (LEAR, LightGBM, LSTM all start here).
-    """
-    if path is None:
-        path = Path("data/features/features_dk1_hourly.parquet")
+def load_feature_artifact(path: Path | str) -> pd.DataFrame:
+    """Read a pre-built parquet artifact (every model adapter starts here)."""
     return pd.read_parquet(path, engine="pyarrow")
 # endregion
 
@@ -234,21 +224,13 @@ def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
     # Actuals (lagged-only — no leakage)
     for col in cfg.load_columns_to_lag:
         spec[col] = cfg.load_lags_h
-    for col in cfg.gen_columns_to_lag_dk1:
-        spec[col] = cfg.gen_lags_h
-    for col in cfg.gen_columns_to_lag_de_lu:
-        spec[col] = cfg.gen_lags_h
-    for col in cfg.gen_columns_to_lag_no2:
+    for col in cfg.gen_columns_to_lag:
         spec[col] = cfg.gen_lags_h
     for col in cfg.flow_columns_to_lag:
         spec[col] = cfg.flow_lags_h
 
     # Future-known exogenous (also passed through at-hour; lagged)
-    for col in cfg.exog_columns_to_lag_dk1:
-        spec[col] = cfg.exogenous_lags_h
-    for col in cfg.exog_columns_to_lag_de_lu:
-        spec[col] = cfg.exogenous_lags_h
-    for col in cfg.exog_columns_to_lag_no2:
+    for col in cfg.exog_columns_to_lag:
         spec[col] = cfg.exogenous_lags_h
 
     return spec
@@ -275,19 +257,15 @@ def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
         + list(cfg.future_known_weather)
         + list(cfg.calendar_passthrough)
         + list(cfg.load_columns_to_lag)
-        + list(cfg.gen_columns_to_lag_dk1)
-        + list(cfg.gen_columns_to_lag_de_lu)
-        + list(cfg.gen_columns_to_lag_no2)
+        + list(cfg.gen_columns_to_lag)
         + list(cfg.flow_columns_to_lag)
-        + list(cfg.exog_columns_to_lag_dk1)
-        + list(cfg.exog_columns_to_lag_de_lu)
-        + list(cfg.exog_columns_to_lag_no2)
+        + list(cfg.exog_columns_to_lag)
     )
     missing = sorted(set(needed) - set(base.columns))
     if missing:
         raise KeyError(
-            "Phase 1 view (vw_dk1_hourly_features) is missing columns "
-            f"referenced by features.yaml: {missing}"
+            f"Feature view for {cfg.region} is missing columns referenced "
+            f"by the config: {missing}"
         )
 
 

@@ -11,7 +11,7 @@ Bidding zones: DK1, DK2, DE_LU, NO2, NL, GB, SE3, SE4.
 ```
 epf/                  installable package (pip install -e .)
 ├── data/             entsoe.py · weather.py · database.py  (download → DuckDB)
-├── features/         feature engineering (feature_view.py is STALE, pending rewrite)
+├── features/         region-generic feature view + artifact builder (per-region configs)
 ├── models/           lear · lightgbm · dnn · dnn_multi (await adaptation to new DB)
 ├── evaluation/       walk-forward harness, metrics, DM tests, cross-run analysis
 └── ui.py             Streamlit helpers (DB path, queries, live logs)
@@ -56,8 +56,10 @@ ENTSOE_API_TOKEN=your-token
 # One-off weather-table split migration (idempotent; app closed — DuckDB is single-writer)
 ./venv/bin/python -m scripts.migrate_weather_split --db "data/database/energy.duckdb"
 
-# Build the engineered feature artifact (STALE until feature_view.py is rewritten)
-./venv/bin/python -m scripts.build_features --config configs/features.yaml
+# Build a region's feature view + engineered feature artifact (app closed —
+# the view is created inside the DB). One config per region; copy
+# configs/dk1_features.yaml to model another bidding zone.
+./venv/bin/python -m scripts.build_features --config configs/dk1_features.yaml
 
 # Walk-forward model evaluation (old artifact pipeline; needs [ml] extras)
 ./venv/bin/python -m scripts.run_evaluation --config configs/evaluation.yaml

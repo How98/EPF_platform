@@ -43,13 +43,44 @@ epf/
 ├── __init__.py      PROJECT_ROOT constant
 ├── ui.py            Streamlit helpers (DB_PATH, connect, run_query, live_log, …)
 ├── data/            entsoe.py · weather.py · database.py
-├── features/        build_features, lags, calendar, validation + feature_view (STALE)
+├── features/        region-generic feature view + artifact builder (reworked 2026-07-07)
 ├── models/          base, lear, lightgbm_model, dnn, dnn_multi
 └── evaluation/      walk-forward harness, metrics, DM tests, comparison, viz
 ```
 
-`epf.features`, `epf.models`, `epf.evaluation` still target the old feature-artifact
-pipeline and await adaptation to the reworked DB.
+`epf.models` and `epf.evaluation` still target the old feature-artifact pipeline
+and await adaptation (they reference `configs/features.yaml` / `dk1_price_eur_mwh`).
+
+## Feature pipeline (epf/features/) — region-generic since 2026-07-07
+
+One YAML per bidding zone (`configs/<region>_features.yaml`; first: `dk1_features.yaml`)
+holds ALL region specifics — nothing region-bound is hardcoded in code. The old
+`configs/features.yaml` is kept only as the pre-rework DK1 reference (not wired).
+
+- **`feature_view.py`** — `ViewSpec.from_yaml` parses `region:` + the `view:` section
+  (holiday country, local tz, load-forecast/RES/weather zones, per-zone generation
+  columns, flow/sched/NTC neighbors; flow neighbors default to the real interconnectors
+  in `epf.data.entsoe.REAL_BORDERS`). `build_feature_view(spec, db_path)` creates
+  `vw_<region>_hourly_features` (VIEW by default, `materialize=True` for a TABLE);
+  empty sections (e.g. no NTC neighbors) are omitted from the SQL entirely.
+  Column names are region-neutral: target `price_eur_mwh`, `load_actual_mw`, and
+  zone-suffixed features (`load_forecast_mw_<z>`, `gen_<z>_<type>`, `net_flow_<z>`,
+  `rf_<res>_mw_<z>`, `wx_<var>_<z>`).
+- **Weather**: per-zone variables are DERIVED from `configs/weather_config.yaml`
+  (a zone only exposes what its points sample; values are AVG over the zone's points).
+  Each column COALESCEs `weather_forecast` → `weather_actuals` (forecast is what's
+  admissible day-ahead; ERA5 fills the pre-late-2022 history); `weather_source`
+  flags the winning table per row. `surface_pressure` / 100m wind are gone
+  (not sampled / aliased into `wind_speed_120m`).
+- **`calendar.py`** — hour/day/month/iso-week/holiday/DST from the config's
+  country + local tz (no hardcoded Copenhagen).
+- **`build_features.py`** — `FeatureConfig` flattened (`gen_columns_to_lag`,
+  `exog_columns_to_lag` — no per-zone fields); `build_feature_frame(cfg, spec)`;
+  `target_col`/`output_path` default to `price_eur_mwh` /
+  `data/features/features_<region>_hourly.parquet`.
+- **`scripts/build_features.py`** — rebuilds the view then the artifact from one
+  `--config` (default `configs/dk1_features.yaml`). Writes the view into the DB:
+  app must be closed.
 
 ## Data pipeline (epf/data/)
 
@@ -156,12 +187,27 @@ Agreed 2026-07-06 to take the repo from research layout to production layout in 
    validation (`test_weather.py`), DB schema round-trip / fill-missing upsert / source
    routing on a **pytest tmp_path only** (`test_database.py`). Run: `./venv/bin/pytest`.
 
-After that, the next project stage: rewrite `epf/features/feature_view.py` against the
-new two-table DB, adapt `epf/models` + `epf/evaluation`, wire the Forecasts page.
+After that, the next project stage: ~~rewrite `epf/features/feature_view.py`~~ (done
+2026-07-07, see the feature-pipeline section), adapt `epf/models` + `epf/evaluation`,
+wire the Forecasts page.
 
 ## Changes made in the recent session(s)
 
-_Latest session (phases 3–5, 2026-07-07):_
+_Latest session (feature pipeline rework, 2026-07-07):_
+
+- Rewrote `epf/features/feature_view.py` region-generic against the two-table DB
+  (see the feature-pipeline section above): `ViewSpec` from per-region YAML,
+  weather forecast→actuals COALESCE merge, per-zone weather vars derived from
+  `weather_config.yaml`, region-neutral column names.
+- New `configs/dk1_features.yaml` (view + artifact config in one file, template
+  for other regions); `configs/features.yaml` kept untouched as reference.
+- `calendar.py` takes country+tz from config; `FeatureConfig` flattened;
+  `scripts/build_features.py` rebuilds view + artifact from one `--config`.
+- `tests/test_feature_view.py` (4 tests, tmp-path DB): view values (net flows,
+  solar null→0, weather merge/AVG/source flag), calendar join, config parsing,
+  default flow-neighbor derivation. Suite: 14 passing.
+
+_Earlier session (phases 3–5, 2026-07-07):_
 
 - **Phase 5**: `tests/` suite added (see plan item 5) + a `## Tests` section in README.
   All 10 pass offline; real DB never touched (pytest `tmp_path` fixtures only).
@@ -232,7 +278,9 @@ _Earlier sessions:_
   (use `scripts/migrate_weather_split.py`). Still to fetch: a **Forecast** weather download to
   add the expanded coordinates' rows (existing points are left intact by the fill-missing
   upsert), and — if wanted — an **Actual** (ERA5) download to fill the empty `weather_actuals`.
-- Adapt `epf/models` / `epf/evaluation` to the reworked DB so forecasts can be run from
-  the UI. Note: `epf/features/feature_view.py` (marked STALE) still queries the old
-  `ENTSOE.db` with a single `weather_actuals`+`source` design; it must be rewritten for
-  the new two-table split (`weather_forecast` + `weather_actuals`, no `source` column).
+- Adapt `epf/models` / `epf/evaluation` to the reworked feature pipeline so forecasts
+  can be run from the UI: they still default to `configs/features.yaml` /
+  `dk1_price_eur_mwh` (`epf/models/base.py`, `epf/evaluation/runner.py`) and must
+  switch to the per-region configs + region-neutral names (`price_eur_mwh`).
+- First real artifact build: `python -m scripts.build_features` (app closed) once the
+  DB holds weather for the expanded coordinates.

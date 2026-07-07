@@ -1,8 +1,10 @@
-"""Build the engineered feature parquet:
+"""Build a region's engineered feature parquet:
 
-    python -m scripts.build_features --config configs/features.yaml
+    python -m scripts.build_features --config configs/dk1_features.yaml
 
-If any validation gate raises, exits non-zero and the artifact is not written.
+Rebuilds the region's feature view first (writes to the DB — close the app,
+DuckDB is single-writer), then the artifact. If any validation gate raises,
+exits non-zero and the artifact is not written.
 """
 
 from __future__ import annotations
@@ -12,7 +14,13 @@ import logging
 import sys
 from pathlib import Path
 
-from epf.features.build_features import FeatureConfig, build_feature_frame
+from epf.features import (
+    FeatureConfig,
+    ViewSpec,
+    build_feature_frame,
+    build_feature_view,
+    view_name,
+)
 
 # region: logging
 LOG = logging.getLogger("build_features")
@@ -29,13 +37,13 @@ def _configure_logging(verbose: bool) -> None:
 # region: CLI
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Build the engineered DK1 feature parquet (Phase 2)."
+        description="Build a region's engineered feature parquet."
     )
     p.add_argument(
         "--config",
         type=Path,
-        default=Path("configs/features.yaml"),
-        help="Path to features.yaml (default: configs/features.yaml).",
+        default=Path("configs/dk1_features.yaml"),
+        help="Per-region feature config (default: configs/dk1_features.yaml).",
     )
     p.add_argument(
         "--output",
@@ -55,9 +63,14 @@ def main() -> int:
 
     LOG.info("Loading feature config from %s", args.config)
     cfg = FeatureConfig.from_yaml(args.config)
+    spec = ViewSpec.from_yaml(args.config)
+
+    LOG.info("Rebuilding %s", view_name(spec.region))
+    n_view = build_feature_view(spec)
+    LOG.info("View ready: %d rows", n_view)
 
     LOG.info("Building feature frame [%s .. %s]", cfg.start, cfg.end or "max")
-    df = build_feature_frame(cfg)
+    df = build_feature_frame(cfg, spec)
 
     out_path = args.output or cfg.output_path
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -66,8 +79,9 @@ def main() -> int:
     df.to_parquet(out_path, engine="pyarrow", compression="zstd", index=True)
 
     # --- Summary block (becomes part of the build log) -------------------
-    src_counts = df["weather_source"].value_counts(dropna=False).to_dict()
+    src_counts = df[cfg.weather_source_col].value_counts(dropna=False).to_dict()
     LOG.info("Build summary:")
+    LOG.info("  region         : %s", cfg.region)
     LOG.info("  rows           : %d", len(df))
     LOG.info("  features       : %d", df.shape[1] - 1)  # minus target
     LOG.info("  date range     : %s -> %s", df.index.min(), df.index.max())

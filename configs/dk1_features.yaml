@@ -1,0 +1,247 @@
+# =============================================================================
+# Per-region feature config — DK1 day-ahead price forecasting.
+#
+# To model another bidding zone, copy this file to <region>_features.yaml and
+# adjust the zones/columns; nothing region-specific is hardcoded in the code.
+# (configs/features.yaml is the pre-rework DK1 reference and is not used.)
+#
+# The `view:` section drives epf/features/feature_view.py (the SQL view over
+# energy.duckdb); the rest drives epf/features/build_features.py (the parquet
+# artifact). Per-zone weather variables are NOT listed here — they derive from
+# configs/weather_config.yaml (a zone only exposes what its points sample):
+# wind_speed_10m / wind_speed_120m / temperature_2m everywhere, ssrd_wm2 in
+# solar zones, precipitation_mm in the hydro zones (NO2, SE3).
+#
+# Design sources: lag set {24,48,72,168} and future-known vs lagged-only
+# =============================================================================
+
+region: DK1
+
+# region: feature view inputs (vw_dk1_hourly_features)
+view:
+  holiday_country: DK
+  local_tz: Europe/Copenhagen
+  # Zones whose day-ahead load forecast joins the view (GB/SE4 excluded: weak coupling to DK1).
+  load_forecast_zones: [DK1, DK2, DE_LU, NO2, NL, SE3]
+  # Zones with published RES forecasts (NO2 publishes none).
+  res_forecast_zones: [DK1, DK2, DE_LU, NL, SE3]
+  # Zones whose weather joins the view.
+  weather_zones: [DK1, DK2, DE_LU, NO2, NL, SE3]
+  # Physical-flow neighbors. Omit to default to every real interconnector of
+  # the target region; GB dropped here (Viking Link only live from Dec 2023).
+  flow_neighbors: [DK2, DE_LU, NO2, NL, SE3]
+  # Scheduled-exchange neighbors (NL/NO2 dropped: >50% null publication gaps).
+  sched_neighbors: [DK2, DE_LU]
+  # NTC publication for DK1 is too sparse to be useful (~24% coverage).
+  ntc_neighbors: []
+  # Generation actuals per zone (target + strongest-coupling neighbors).
+  generation:
+    DK1: [biomass, fossil_gas, fossil_hard_coal, fossil_oil, hydro_river,
+          other_renewable, solar, waste, wind_offshore, wind_onshore]
+    DE_LU: [biomass, fossil_brown_coal, fossil_gas, fossil_hard_coal, fossil_oil,
+            geothermal, hydro_pumped, hydro_river, hydro_reservoir, nuclear,
+            other_renewable, solar, waste, wind_offshore, wind_onshore]
+    NO2: [hydro_pumped, hydro_river, hydro_reservoir, waste, wind_onshore]
+# endregion
+
+# region: build window & artifact
+# target_col defaults to price_eur_mwh; output_path to
+# data/features/features_<region>_hourly.parquet.
+start: "2019-02-01T00:00:00Z"
+end:   "2025-12-31T23:00:00Z"
+# endregion
+
+# region: lag specification (hours)
+price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
+load_lags_h:  [24, 48, 168]          # daily + weekly seasonality
+gen_lags_h:   [24, 168]              # daily + weekly seasonality
+flow_lags_h:  [24]                   # net flows are realized; daily lag suffices
+exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
+# endregion
+
+# region: future-known exogenous to lag (target + strongest neighbors DE_LU, NO2;
+# other zones stay at-hour only — weaker coupling, lagging them adds noise)
+exog_columns_to_lag:
+  - load_forecast_mw_dk1
+  - rf_solar_mw_dk1
+  - rf_wind_offshore_mw_dk1
+  - rf_wind_onshore_mw_dk1
+  - wx_temperature_2m_dk1
+  - wx_wind_speed_10m_dk1
+  - wx_wind_speed_120m_dk1
+  - wx_ssrd_wm2_dk1
+  - load_forecast_mw_de_lu
+  - rf_solar_mw_de_lu
+  - rf_wind_offshore_mw_de_lu
+  - rf_wind_onshore_mw_de_lu
+  - wx_temperature_2m_de_lu
+  - wx_wind_speed_10m_de_lu
+  - wx_wind_speed_120m_de_lu
+  - wx_ssrd_wm2_de_lu
+  - load_forecast_mw_no2
+  - wx_temperature_2m_no2
+  - wx_wind_speed_10m_no2
+  - wx_wind_speed_120m_no2
+  - wx_precipitation_mm_no2
+# endregion
+
+# region: future-known exogenous (read at forecast hour h, no shift —
+# published before day-ahead gate closure)
+future_known_load_forecasts:
+  - load_forecast_mw_dk1
+  - load_forecast_mw_dk2
+  - load_forecast_mw_de_lu
+  - load_forecast_mw_no2
+  - load_forecast_mw_nl
+  - load_forecast_mw_se3
+
+# RES forecasts for available zones (NL wind and SE3 offshore structurally
+# null/zero in the publication; NO2 publishes no RES forecast).
+future_known_res_forecasts:
+  - rf_solar_mw_dk1
+  - rf_wind_offshore_mw_dk1
+  - rf_wind_onshore_mw_dk1
+  - rf_solar_mw_dk2
+  - rf_wind_offshore_mw_dk2
+  - rf_wind_onshore_mw_dk2
+  - rf_solar_mw_de_lu
+  - rf_wind_offshore_mw_de_lu
+  - rf_wind_onshore_mw_de_lu
+  - rf_solar_mw_nl
+  - rf_solar_mw_se3
+  - rf_wind_onshore_mw_se3
+
+# Scheduled flows / NTC excluded from features: publication gaps wipe out
+# training data via the no-NaN gate (see features.yaml history notes).
+future_known_cross_border: []
+
+# Weather at the forecast hour (Open-Meteo issues day-d forecasts on d-1).
+future_known_weather:
+  - wx_temperature_2m_dk1
+  - wx_wind_speed_10m_dk1
+  - wx_wind_speed_120m_dk1
+  - wx_ssrd_wm2_dk1
+  - wx_temperature_2m_dk2
+  - wx_wind_speed_10m_dk2
+  - wx_wind_speed_120m_dk2
+  - wx_ssrd_wm2_dk2
+  - wx_temperature_2m_de_lu
+  - wx_wind_speed_10m_de_lu
+  - wx_wind_speed_120m_de_lu
+  - wx_ssrd_wm2_de_lu
+  - wx_temperature_2m_no2
+  - wx_wind_speed_10m_no2
+  - wx_wind_speed_120m_no2
+  - wx_precipitation_mm_no2
+  - wx_temperature_2m_nl
+  - wx_wind_speed_10m_nl
+  - wx_wind_speed_120m_nl
+  - wx_ssrd_wm2_nl
+  - wx_temperature_2m_se3
+  - wx_wind_speed_10m_se3
+  - wx_wind_speed_120m_se3
+  - wx_precipitation_mm_se3
+# endregion
+
+# region: actuals — only ever consumed via lags (leakage guard list)
+actuals_lagged_only:
+  - price_eur_mwh        # target
+  - load_actual_mw
+  # DK1 generation actuals
+  - gen_dk1_biomass
+  - gen_dk1_fossil_gas
+  - gen_dk1_fossil_hard_coal
+  - gen_dk1_fossil_oil
+  - gen_dk1_hydro_river
+  - gen_dk1_other_renewable
+  - gen_dk1_solar
+  - gen_dk1_waste
+  - gen_dk1_wind_offshore
+  - gen_dk1_wind_onshore
+  # DE_LU generation actuals
+  - gen_de_lu_biomass
+  - gen_de_lu_fossil_brown_coal
+  - gen_de_lu_fossil_gas
+  - gen_de_lu_fossil_hard_coal
+  - gen_de_lu_fossil_oil
+  - gen_de_lu_geothermal
+  - gen_de_lu_hydro_pumped
+  - gen_de_lu_hydro_river
+  - gen_de_lu_hydro_reservoir
+  - gen_de_lu_nuclear
+  - gen_de_lu_other_renewable
+  - gen_de_lu_solar
+  - gen_de_lu_waste
+  - gen_de_lu_wind_offshore
+  - gen_de_lu_wind_onshore
+  # NO2 generation actuals
+  - gen_no2_hydro_pumped
+  - gen_no2_hydro_river
+  - gen_no2_hydro_reservoir
+  - gen_no2_waste
+  - gen_no2_wind_onshore
+  # cross-border net flows (realized)
+  - net_flow_dk2
+  - net_flow_de_lu
+  - net_flow_no2
+  - net_flow_nl
+  - net_flow_se3
+# endregion
+
+# region: which actuals to lag into features (others only guarded above;
+# structural near-zeros and sparse columns pruned — Lago §4.2)
+load_columns_to_lag:
+  - load_actual_mw
+
+gen_columns_to_lag:
+  # DK1: the volume sources that move price
+  - gen_dk1_solar
+  - gen_dk1_wind_offshore
+  - gen_dk1_wind_onshore
+  - gen_dk1_fossil_gas
+  - gen_dk1_fossil_hard_coal
+  - gen_dk1_biomass
+  - gen_dk1_waste
+  # DE_LU: volume + marginal-cost types (gas/coal/nuclear pre-2023)
+  - gen_de_lu_solar
+  - gen_de_lu_wind_offshore
+  - gen_de_lu_wind_onshore
+  - gen_de_lu_fossil_gas
+  - gen_de_lu_fossil_hard_coal
+  - gen_de_lu_fossil_brown_coal
+  - gen_de_lu_nuclear
+  - gen_de_lu_biomass
+  - gen_de_lu_hydro_reservoir
+  # NO2: hydro reservoir drives export pressure into DK1
+  - gen_no2_hydro_reservoir
+  - gen_no2_hydro_river
+  - gen_no2_wind_onshore
+
+flow_columns_to_lag:
+  - net_flow_dk2
+  - net_flow_de_lu
+  - net_flow_no2
+  - net_flow_nl
+  - net_flow_se3
+# endregion
+
+# region: calendar passthrough (built by epf/features/calendar.py)
+calendar_passthrough:
+  - hour_of_day
+  - day_of_week
+  - month
+  - iso_week
+  - is_dst
+  - is_holiday
+# endregion
+
+# region: null-fill strategy (per-group, applied BEFORE lags; ffill capped so
+# multi-week publication gaps are never fabricated — 168h cap per Lago §3.4)
+fill_strategies:
+  "net_flow_*":          {method: ffill, max_consecutive_hours: 168}
+  "wx_*":                {method: ffill, max_consecutive_hours: 168}
+  "rf_*":                {method: ffill, max_consecutive_hours: 168}
+  "load_forecast_mw_*":  {method: ffill, max_consecutive_hours: 168}
+  "load_actual_mw":      {method: ffill, max_consecutive_hours: 168}
+  "gen_*":               {method: ffill, max_consecutive_hours: 168}
+# endregion
