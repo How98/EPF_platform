@@ -71,19 +71,24 @@ holds ALL region specifics — nothing region-bound is hardcoded in code. The ol
   empty sections (e.g. no NTC neighbors) are omitted from the SQL entirely.
   Column names are region-neutral: target `price_eur_mwh`, `load_actual_mw`, and
   zone-suffixed features (`load_forecast_mw_<z>`, `gen_<z>_<type>`, `net_flow_<z>`,
-  `rf_<res>_mw_<z>`, `wx_<var>_<z>`).
-- **Weather**: per-zone variables are DERIVED from `configs/weather_config.yaml`
-  (a zone only exposes what its points sample; values are AVG over the zone's points).
-  Each column COALESCEs `weather_forecast` → `weather_actuals` (forecast is what's
-  admissible day-ahead; ERA5 fills the pre-late-2022 history); `weather_source`
-  flags the winning table per row. `surface_pressure` / 100m wind are gone
-  (not sampled / aliased into `wind_speed_120m`).
+  `rf_<res>_mw_<z>`).
+- **Weather (per-coordinate, two sources — reworked 2026-07-07)**: one column per
+  sampling point and variable, derived from `configs/weather_config.yaml`, from BOTH
+  tables side by side: `wx_fc_<var>_<zone>_<point>` (`weather_forecast`, admissible
+  day-ahead: at-hour + lags) and `wx_act_<var>_<zone>_<point>` (`weather_actuals`,
+  realized: lagged-only, enforced by the leakage gate). No COALESCE merge and no
+  `weather_source` flag any more — the artifact covers only the forecast era
+  (~2022+); there is no pre-2022 fallback source. 64 fc + 64 act columns for the
+  DK1 zone set (DK1 11, DK2 8, DE_LU 15, NO2 10, NL 11, SE3 9 — every zone with
+  any feature in the artifact; GB/SE4 have none, so no weather either).
 - **`calendar.py`** — hour/day/month/iso-week/holiday/DST from the config's
   country + local tz (no hardcoded Copenhagen).
 - **`build_features.py`** — `FeatureConfig` flattened (`gen_columns_to_lag`,
   `exog_columns_to_lag` — no per-zone fields); `build_feature_frame(cfg, spec)`;
   `target_col`/`output_path` default to `price_eur_mwh` /
-  `data/features/features_<region>_hourly.parquet`.
+  `data/features/features_<region>_hourly.parquet`. Column-list entries may be
+  fnmatch globs (e.g. `"wx_fc_*"`), expanded against the view's columns at build
+  time — adding/removing sampling points needs no config edit.
 - **`scripts/build_features.py`** — rebuilds the view then the artifact from one
   `--config` (default `configs/dk1_features.yaml`). Writes the view into the DB:
   app must be closed.
@@ -204,7 +209,43 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (production cadence + seasonal hyperparameter store, 2026-07-07):_
+_Latest session (per-coordinate weather features, 2026-07-07):_
+
+The user found the DK1 artifact's 161 features too few given the weather coordinates
+configured: the old design zone-AVERAGED sampling points, COALESCEd forecast→actuals
+into one column, and lagged weather only for DK1/DE_LU/NO2. Reworked to the design
+the user wants — per-coordinate forecast AND actuals columns with lags for every
+zone that has features:
+
+- **`feature_view.py`** — weather pivot is per (zone, point, variable):
+  `wx_fc_*` / `wx_act_*` side by side (see the feature-pipeline section). The
+  COALESCE merge, zone AVG and `weather_source` column are gone. `build_feature_view`
+  gained a `weather_config` param (tests use a tmp config, not the real one).
+- **`build_features.py`** — column lists in the config accept fnmatch globs
+  (`_expand_column_globs`, fail-fast on unmatched patterns); `weather_source_col`
+  field removed. Models/runner keep their defensive `weather_source` handling
+  (harmless, protects against old artifacts).
+- **`dk1_features.yaml`** — `future_known_weather: ["wx_fc_*"]`;
+  `exog_columns_to_lag` adds `wx_fc_*` AND `wx_act_*` (lags 24/48/168);
+  `actuals_lagged_only` adds `wx_act_*` (no at-hour actuals — leakage);
+  `start` moved 2019-02-01 → 2022-01-01 (user decision: no pre-forecast-era
+  fallback; rely on the Open-Meteo historical-forecast era only, ~2 years of
+  data provisional until more sources are added).
+- Terminology note: the `weather_actuals` table IS Open-Meteo — its archive
+  endpoint serves the ERA5 reanalysis dataset; ERA5 mentions in comments refer
+  to that, not to the deleted cdsapi pipeline.
+- Expected artifact shape after rebuild: ~550 columns (64 fc at-hour + 192 fc
+  lags + 192 act lags + the unchanged ENTSO-E/calendar blocks). **Rebuilding now
+  requires `weather_actuals` to be populated** (wx_act lags feed the no-NaN gate) —
+  an Actuals download from 2022 onwards for all six weather zones is enough.
+- Tests: weather-view assertions rewritten per-point; new `test_build_features.py`
+  for glob expansion. Suite: 26 passing.
+- **Runner verbosity** — the per-block progress line in `epf/evaluation/runner.py`
+  was DEBUG, so app runs (and default CLI runs) showed nothing between start and
+  finish. Promoted to INFO with the block's test window in the message; streams
+  live into the Forecasts page via the existing root-logger handler.
+
+_Earlier session (production cadence + seasonal hyperparameter store, 2026-07-07):_
 
 - **Daily recalibration** — `evaluation.yaml` `recalibration_step_hours: 168 → 24`
   (production cadence; the user's decision).
@@ -359,15 +400,17 @@ DuckDB is single-writer (close the app before CLI runs that touch the DB).
    The weather-table split needs no re-download (`scripts/migrate_weather_split.py`
    already applied). Still to fetch: a **Forecast** weather download so the expanded
    coordinates get rows (existing points survive via the fill-missing upsert), and an
-   **Actual** (ERA5) download to fill the empty `weather_actuals` (needed for the
-   pre-late-2022 history in the feature view's COALESCE merge).
+   **Actual** download (Open-Meteo archive endpoint, serves ERA5 reanalysis) to fill
+   `weather_actuals` — now **required** for the artifact (`wx_act_*` lags hit the
+   no-NaN gate); 2022 onwards is enough since the artifact starts at the forecast era.
 
 **2. First real artifact build (user-run, app closed).**
    `./venv/bin/python -m scripts.build_features` (default config
    `configs/dk1_features.yaml`) — builds `vw_dk1_hourly_features` in the DB, then the
-   parquet. Inspect the build log: rows dropped by the no-NaN gate, `weather_source`
-   counts, column count. Expect iteration here — publication gaps may force fill-strategy
-   or column-list tweaks in `dk1_features.yaml` before the artifact is usable.
+   parquet. Inspect the build log: rows dropped by the no-NaN gate, column count
+   (~550 expected with per-coordinate weather). Expect iteration here — publication
+   gaps may force fill-strategy or column-list tweaks in `dk1_features.yaml` before
+   the artifact is usable.
 
 **3. ✅ Adapt `epf/models` to the new artifact** (2026-07-07, see session notes).
 

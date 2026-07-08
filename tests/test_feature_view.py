@@ -1,6 +1,7 @@
 """Feature-view tests on a pytest tmp_path DB — NEVER the real data/database/."""
 
 import duckdb
+import pandas as pd
 import pytest
 
 from epf import PROJECT_ROOT
@@ -25,6 +26,19 @@ SPEC = ViewSpec(
 
 
 @pytest.fixture
+def wx_config(tmp_path):
+    """Two DK1 sampling points, temperature only — hermetic, not the real config."""
+    path = tmp_path / "weather_config.yaml"
+    path.write_text(
+        "regions:\n"
+        "  DK1:\n"
+        "    - {name: p1, lat: 55.0, lon: 8.0, variables: [temperature_2m]}\n"
+        "    - {name: p2, lat: 56.0, lon: 9.0, variables: [temperature_2m]}\n"
+    )
+    return path
+
+
+@pytest.fixture
 def db(tmp_path):
     path = tmp_path / "test.duckdb"
     con = create_database(path)
@@ -42,7 +56,7 @@ def db(tmp_path):
                     [(T0, "DK2", "DK1", 100.0), (T0, "DK1", "DK2", 30.0)])
     con.executemany("INSERT INTO day_ahead_solar_wind VALUES (?, 'DK1', ?, ?, ?)",
                     [(T0, None, 700.0, 650.0)])   # solar forecast null -> 0
-    # weather: forecast covers T1/T2 (two points at T1 -> AVG), actuals T0/T1
+    # weather: forecast covers T1/T2 (points p1/p2 at T1), actuals T0/T1 (p1 only)
     con.executemany(
         "INSERT INTO weather_forecast (timestamp_utc, region, point, temperature_2m) "
         "VALUES (?, 'DK1', ?, ?)",
@@ -55,8 +69,8 @@ def db(tmp_path):
     return path
 
 
-def test_view_columns_and_values(db):
-    assert build_feature_view(SPEC, db_path=db) == 3
+def test_view_columns_and_values(db, wx_config):
+    assert build_feature_view(SPEC, db_path=db, weather_config=wx_config) == 3
 
     con = duckdb.connect(str(db), read_only=True)
     df = con.execute(f"SELECT * FROM {view_name('DK1')}").df()
@@ -71,17 +85,20 @@ def test_view_columns_and_values(db):
     assert row0["net_flow_dk2"] == 70.0            # 100 in - 30 out
     assert row0["rf_solar_mw_dk1"] == 0.0
     assert row0["rf_wind_onshore_mw_dk1"] == 650.0
-    # weather merge: actuals-only at T0, forecast preferred at T1 (AVG of 2 points)
-    assert row0["wx_temperature_2m_dk1"] == 1.0
-    assert row0["weather_source"] == "actuals"
-    assert row1["wx_temperature_2m_dk1"] == 5.0    # (4+6)/2, not the 99 actual
-    assert row1["weather_source"] == "forecast"
+    # weather: per-point columns, forecast and actuals side by side (no merge)
+    assert pd.isna(row0["wx_fc_temperature_2m_dk1_p1"])   # no forecast at T0
+    assert row0["wx_act_temperature_2m_dk1_p1"] == 1.0
+    assert row1["wx_fc_temperature_2m_dk1_p1"] == 4.0
+    assert row1["wx_fc_temperature_2m_dk1_p2"] == 6.0     # points stay separate
+    assert row1["wx_act_temperature_2m_dk1_p1"] == 99.0   # actual kept, not shadowed
+    assert pd.isna(row1["wx_act_temperature_2m_dk1_p2"])  # p2 has no actuals rows
+    assert "weather_source" not in df.columns             # merge flag is gone
     # empty sched/ntc sections are omitted entirely
     assert not [c for c in df.columns if c.startswith(("sched_from", "ntc_from"))]
 
 
-def test_load_feature_frame_adds_calendar(db):
-    build_feature_view(SPEC, db_path=db)
+def test_load_feature_frame_adds_calendar(db, wx_config):
+    build_feature_view(SPEC, db_path=db, weather_config=wx_config)
     df = load_feature_frame(T0, T2, SPEC, db_path=db)
     assert len(df) == 3
     assert df.index.tz is not None
@@ -102,6 +119,11 @@ def test_dk1_config_parses():
     assert cfg.output_path.name == "features_dk1_hourly.parquet"
     # every column the artifact references uses the region-neutral names
     assert "load_actual_mw" in cfg.load_columns_to_lag
+    # weather enters via globs: forecast at-hour + lagged, actuals lagged-only
+    assert "wx_fc_*" in cfg.future_known_weather
+    assert "wx_act_*" not in cfg.future_known_weather
+    assert {"wx_fc_*", "wx_act_*"} <= set(cfg.exog_columns_to_lag)
+    assert "wx_act_*" in cfg.actuals_lagged_only
 
 
 def test_flow_neighbors_default_derivation(tmp_path):

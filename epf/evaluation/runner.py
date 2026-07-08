@@ -155,9 +155,10 @@ def run_evaluation(
             })
 
         n_blocks_evaluated += 1
-        LOG.debug(
-            "Block %d done: train=%d rows, test=%d rows",
-            block_id, len(y_train), len(y_test),
+        LOG.info(
+            "Block %d done (test %s → %s): train=%d rows, test=%d rows",
+            block_id, test_idx.min().date(), test_idx.max().date(),
+            len(y_train), len(y_test),
         )
 
     if n_blocks_evaluated == 0:

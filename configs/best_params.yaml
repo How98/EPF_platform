@@ -1,0 +1,50 @@
+lightgbm:
+  dk1:
+    autumn:
+      params:
+        bagging_fraction: 0.6234582848222434
+        bagging_freq: 4
+        feature_fraction: 0.8045344619998878
+        lambda_l1: 0.10121773137469314
+        lambda_l2: 0.04644140248052216
+        learning_rate: 0.032594222648841785
+        max_depth: 12
+        min_data_in_leaf: 58
+        num_leaves: 238
+      tuned_at: '2026-07-07T13:37:13+00:00'
+    spring:
+      params:
+        bagging_fraction: 0.7995333837459148
+        bagging_freq: 7
+        feature_fraction: 0.9998122768078969
+        lambda_l1: 2.9295452627381016
+        lambda_l2: 0.047313190585840076
+        learning_rate: 0.20462531633046424
+        max_depth: 6
+        min_data_in_leaf: 22
+        num_leaves: 30
+      tuned_at: '2026-07-07T13:43:39+00:00'
+    summer:
+      params:
+        bagging_fraction: 0.5792585474254766
+        bagging_freq: 5
+        feature_fraction: 0.6308149499937251
+        lambda_l1: 0.025987382598110814
+        lambda_l2: 2.554069607086976
+        learning_rate: 0.09487154362590229
+        max_depth: 4
+        min_data_in_leaf: 36
+        num_leaves: 21
+      tuned_at: '2026-07-07T13:48:38+00:00'
+    winter:
+      params:
+        bagging_fraction: 0.5086550811888965
+        bagging_freq: 4
+        feature_fraction: 0.911481715801719
+        lambda_l1: 0.0707748198723765
+        lambda_l2: 0.0476415848686181
+        learning_rate: 0.018636404976677203
+        max_depth: 9
+        min_data_in_leaf: 89
+        num_leaves: 147
+      tuned_at: '2026-07-07T13:40:35+00:00'

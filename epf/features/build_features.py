@@ -9,7 +9,7 @@ from __future__ import annotations
 # region: imports
 import fnmatch
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -46,7 +46,8 @@ class FeatureConfig:
     Frozen view of a per-region config (configs/<region>_features.yaml).
     Loaded once at the top of `build_feature_frame`; passed by value to
     every helper. The `view:` section of the same file is parsed separately
-    by `feature_view.ViewSpec`.
+    by `feature_view.ViewSpec`. Column-list entries may be fnmatch patterns
+    (e.g. "wx_fc_*"), expanded against the view's columns at build time.
     """
     region: str
     target_col: str
@@ -73,7 +74,6 @@ class FeatureConfig:
     exog_columns_to_lag: tuple[str, ...]
 
     calendar_passthrough: tuple[str, ...]
-    weather_source_col: str
 
     fill_strategies: Mapping[str, FillRule]
 
@@ -122,7 +122,6 @@ class FeatureConfig:
             exogenous_lags_h=_t("exogenous_lags_h"),
             exog_columns_to_lag=_t("exog_columns_to_lag"),
             calendar_passthrough=_t("calendar_passthrough"),
-            weather_source_col=raw.get("weather_source_col", "weather_source"),
             fill_strategies=fills,
         )
 # endregion
@@ -141,7 +140,9 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
     base = load_feature_frame(cfg.start, cfg.end, spec).sort_index()
     LOG.info("Loaded %d rows x %d cols from view", len(base), base.shape[1])
 
-    # 1. Validate the view exposes everything we need
+    # 1. Expand glob patterns in the column lists, then validate the view
+    #    exposes everything we need
+    cfg = _expand_column_globs(cfg, base.columns)
     _check_view_columns(base, cfg)
 
     # 2. Apply fill strategies BEFORE lagging
@@ -160,9 +161,8 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
     )
     future_known_df = base_filled[future_known_cols].copy()
 
-    # 5. Calendar + weather source passthrough
+    # 5. Calendar passthrough
     calendar_df = base_filled[list(cfg.calendar_passthrough)].copy()
-    weather_src = base_filled[[cfg.weather_source_col]].copy()
 
     # 6. Target (un-filled — leave any trailing NaNs intact so the no-NaN
     #    gate, which exempts the target, can correctly identify them)
@@ -170,7 +170,7 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
 
     # 7. Concat in one shot (axis=1, copy=False per pandas perf guide)
     out = pd.concat(
-        [target, lags_df, future_known_df, calendar_df, weather_src],
+        [target, lags_df, future_known_df, calendar_df],
         axis=1,
         copy=False,
     )
@@ -211,6 +211,37 @@ def load_feature_artifact(path: Path | str) -> pd.DataFrame:
 
 
 # region: internals
+_COLUMN_LIST_FIELDS = (
+    "future_known_load_forecasts", "future_known_res_forecasts",
+    "future_known_cross_border", "future_known_weather",
+    "actuals_lagged_only", "load_columns_to_lag", "gen_columns_to_lag",
+    "flow_columns_to_lag", "exog_columns_to_lag",
+)
+
+
+def _expand_column_globs(cfg: FeatureConfig, columns: "pd.Index") -> FeatureConfig:
+    """Expand fnmatch patterns in the column-list fields against the view's
+    columns (sorted, deduplicated). A pattern matching nothing fails fast —
+    it means the view and the config disagree."""
+    def _is_pattern(entry: str) -> bool:
+        return any(ch in entry for ch in "*?[")
+
+    updates: dict[str, tuple[str, ...]] = {}
+    for field in _COLUMN_LIST_FIELDS:
+        entries = getattr(cfg, field)
+        if not any(_is_pattern(e) for e in entries):
+            continue
+        expanded: list[str] = []
+        for entry in entries:
+            matches = sorted(fnmatch.filter(columns, entry)) if _is_pattern(entry) else [entry]
+            if not matches:
+                raise KeyError(
+                    f"{field}: pattern {entry!r} matched no view column.")
+            expanded.extend(m for m in matches if m not in expanded)
+        updates[field] = tuple(expanded)
+    return replace(cfg, **updates) if updates else cfg
+
+
 def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
     """
     Map column -> lag-hours tuple. Three actuals pools (load, generation,
@@ -250,7 +281,7 @@ def _max_lag_hours(cfg: FeatureConfig) -> int:
 def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
     """Fail fast if the view is missing any column the config references."""
     needed = (
-        [cfg.target_col, cfg.weather_source_col]
+        [cfg.target_col]
         + list(cfg.future_known_load_forecasts)
         + list(cfg.future_known_res_forecasts)
         + list(cfg.future_known_cross_border)

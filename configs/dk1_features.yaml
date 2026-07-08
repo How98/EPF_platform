@@ -7,10 +7,12 @@
 #
 # The `view:` section drives epf/features/feature_view.py (the SQL view over
 # energy.duckdb); the rest drives epf/features/build_features.py (the parquet
-# artifact). Per-zone weather variables are NOT listed here — they derive from
-# configs/weather_config.yaml (a zone only exposes what its points sample):
-# wind_speed_10m / wind_speed_120m / temperature_2m everywhere, ssrd_wm2 in
-# solar zones, precipitation_mm in the hydro zones (NO2, SE3).
+# artifact). Weather columns are NOT listed by name — they derive from
+# configs/weather_config.yaml, one column per sampling point and variable:
+# wx_fc_<var>_<zone>_<point> (forecast, admissible day-ahead) and
+# wx_act_<var>_<zone>_<point> (realized, lagged-only). Column lists below may
+# use glob patterns (e.g. "wx_fc_*"), expanded against the view at build time,
+# so adding/removing sampling points needs no edit here.
 #
 # Design sources: lag set {24,48,72,168} and future-known vs lagged-only
 # =============================================================================
@@ -47,7 +49,9 @@ view:
 # region: build window & artifact
 # target_col defaults to price_eur_mwh; output_path to
 # data/features/features_<region>_hourly.parquet.
-start: "2019-02-01T00:00:00Z"
+# Start pinned to the Open-Meteo historical-forecast era (no pre-2022 fallback
+# source any more); rows before actual data coverage die at the no-NaN gate.
+start: "2022-01-01T00:00:00Z"
 end:   "2025-12-31T23:00:00Z"
 # endregion
 
@@ -59,30 +63,23 @@ flow_lags_h:  [24]                   # net flows are realized; daily lag suffice
 exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
 # endregion
 
-# region: future-known exogenous to lag (target + strongest neighbors DE_LU, NO2;
-# other zones stay at-hour only — weaker coupling, lagging them adds noise)
+# region: exogenous to lag. Load/RES forecasts: target + strongest neighbors
+# DE_LU, NO2 only (other zones stay at-hour — weaker coupling, lagging them
+# adds noise). Weather: every point of every weather zone, both sources;
+# wx_act_* gets NO at-hour passthrough (absent from future_known_weather and
+# guarded in actuals_lagged_only), so its lags are its only entry point.
 exog_columns_to_lag:
   - load_forecast_mw_dk1
   - rf_solar_mw_dk1
   - rf_wind_offshore_mw_dk1
   - rf_wind_onshore_mw_dk1
-  - wx_temperature_2m_dk1
-  - wx_wind_speed_10m_dk1
-  - wx_wind_speed_120m_dk1
-  - wx_ssrd_wm2_dk1
   - load_forecast_mw_de_lu
   - rf_solar_mw_de_lu
   - rf_wind_offshore_mw_de_lu
   - rf_wind_onshore_mw_de_lu
-  - wx_temperature_2m_de_lu
-  - wx_wind_speed_10m_de_lu
-  - wx_wind_speed_120m_de_lu
-  - wx_ssrd_wm2_de_lu
   - load_forecast_mw_no2
-  - wx_temperature_2m_no2
-  - wx_wind_speed_10m_no2
-  - wx_wind_speed_120m_no2
-  - wx_precipitation_mm_no2
+  - "wx_fc_*"
+  - "wx_act_*"
 # endregion
 
 # region: future-known exogenous (read at forecast hour h, no shift —
@@ -115,38 +112,19 @@ future_known_res_forecasts:
 # training data via the no-NaN gate (see features.yaml history notes).
 future_known_cross_border: []
 
-# Weather at the forecast hour (Open-Meteo issues day-d forecasts on d-1).
+# Weather at the forecast hour: forecast source only (Open-Meteo issues day-d
+# forecasts on d-1). wx_act_* is deliberately NOT here — realized weather at
+# hour h is unknowable day-ahead.
 future_known_weather:
-  - wx_temperature_2m_dk1
-  - wx_wind_speed_10m_dk1
-  - wx_wind_speed_120m_dk1
-  - wx_ssrd_wm2_dk1
-  - wx_temperature_2m_dk2
-  - wx_wind_speed_10m_dk2
-  - wx_wind_speed_120m_dk2
-  - wx_ssrd_wm2_dk2
-  - wx_temperature_2m_de_lu
-  - wx_wind_speed_10m_de_lu
-  - wx_wind_speed_120m_de_lu
-  - wx_ssrd_wm2_de_lu
-  - wx_temperature_2m_no2
-  - wx_wind_speed_10m_no2
-  - wx_wind_speed_120m_no2
-  - wx_precipitation_mm_no2
-  - wx_temperature_2m_nl
-  - wx_wind_speed_10m_nl
-  - wx_wind_speed_120m_nl
-  - wx_ssrd_wm2_nl
-  - wx_temperature_2m_se3
-  - wx_wind_speed_10m_se3
-  - wx_wind_speed_120m_se3
-  - wx_precipitation_mm_se3
+  - "wx_fc_*"
 # endregion
 
 # region: actuals — only ever consumed via lags (leakage guard list)
 actuals_lagged_only:
   - price_eur_mwh        # target
   - load_actual_mw
+  # realized weather (every point, every weather zone)
+  - "wx_act_*"
   # DK1 generation actuals
   - gen_dk1_biomass
   - gen_dk1_fossil_gas

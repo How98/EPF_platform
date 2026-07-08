@@ -2,11 +2,11 @@
 
 All region specifics live in a per-region YAML (configs/<region>_features.yaml):
 the `region` key plus the `view:` section parsed by ViewSpec — nothing about a
-concrete bidding zone is hardcoded here. Per-zone weather columns are derived
-from configs/weather_config.yaml, so a zone only exposes the variables its
-sampling points actually collect. Weather values prefer the forecast table
-(admissible day-ahead) and fall back to ERA5 actuals for the pre-2022 history;
-`weather_source` flags which table fed each row.
+concrete bidding zone is hardcoded here. Weather columns are derived from
+configs/weather_config.yaml, one column per sampling point and variable, from
+both tables side by side: `wx_fc_<var>_<zone>_<point>` (weather_forecast,
+admissible day-ahead) and `wx_act_<var>_<zone>_<point>` (weather_actuals,
+realized — consumed lagged-only downstream; the leakage gate enforces it).
 
 Building the view writes to the DB file: run with the app closed (DuckDB is
 single-writer), and only as a user-invoked step against the real DB.
@@ -22,7 +22,7 @@ import pandas as pd
 import yaml
 
 from epf.data.entsoe import REAL_BORDERS
-from epf.data.weather import OPEN_METEO_COL_MAP, load_weather_points
+from epf.data.weather import DEFAULT_CONFIG_PATH, OPEN_METEO_COL_MAP, load_weather_points
 from epf.features.calendar import build_calendar_features
 from epf.ui import DB_PATH
 
@@ -92,16 +92,19 @@ class ViewSpec:
         )
 
 
-def _weather_vars_by_zone(zones: tuple[str, ...]) -> dict[str, list[str]]:
-    """DB weather columns each zone samples, from configs/weather_config.yaml."""
-    by_zone: dict[str, set[str]] = {z: set() for z in zones}
-    for p in load_weather_points():
+def _weather_point_vars(zones: tuple[str, ...],
+                        config_path: Path | str = DEFAULT_CONFIG_PATH,
+                        ) -> list[tuple[str, str, list[str]]]:
+    """(zone, point, DB weather columns) per sampling point, from weather_config.yaml."""
+    by_zone: dict[str, list[tuple[str, list[str]]]] = {z: [] for z in zones}
+    for p in load_weather_points(config_path):
         if p.region in by_zone:
-            by_zone[p.region].update(OPEN_METEO_COL_MAP[v] for v in p.variables)
-    missing = [z for z, vs in by_zone.items() if not vs]
+            by_zone[p.region].append(
+                (p.name, sorted(OPEN_METEO_COL_MAP[v] for v in p.variables)))
+    missing = [z for z, pts in by_zone.items() if not pts]
     if missing:
         raise ValueError(f"No weather sampling points configured for zones: {missing}")
-    return {z: sorted(vs) for z, vs in by_zone.items()}
+    return [(z, name, cols) for z in zones for name, cols in by_zone[z]]
 # endregion
 
 
@@ -112,7 +115,8 @@ def _ffill24(col: str) -> str:
             f"(ORDER BY timestamp_utc ROWS BETWEEN 24 PRECEDING AND CURRENT ROW)) AS {col}")
 
 
-def _build_sql(spec: ViewSpec, materialize: bool, wx_vars: dict[str, list[str]]) -> str:
+def _build_sql(spec: ViewSpec, materialize: bool,
+               wx_points: list[tuple[str, str, list[str]]]) -> str:
     t = spec.region
     ctes: list[str] = []
     joins: list[str] = []
@@ -197,30 +201,22 @@ def _build_sql(spec: ViewSpec, materialize: bool, wx_vars: dict[str, list[str]])
         WHERE region IN ({_in_list(spec.res_forecast_zones)}) AND {_MINUTE0}
         GROUP BY timestamp_utc""")
 
-    # weather: per-zone averages over sampling points, from both tables,
-    # merged per column with the forecast table preferred
+    # weather: one column per sampling point and variable, both tables side
+    # by side — wx_fc_* (forecast, admissible day-ahead) and wx_act_*
+    # (realized, lagged-only downstream). MAX is exact: the tables are keyed
+    # (timestamp, region, point), so each CASE matches at most one row.
     if spec.weather_zones:
-        wx_cols = [(f"wx_{var}_{_safe(z)}", z, var)
-                   for z in spec.weather_zones for var in wx_vars[z]]
-        for cte, table in (("wxf", "weather_forecast"), ("wxa", "weather_actuals")):
+        for prefix, cte, table in (("wx_fc", "wxf", "weather_forecast"),
+                                   ("wx_act", "wxa", "weather_actuals")):
             cols = ",\n            ".join(
-                f"AVG(CASE WHEN region = '{z}' THEN {var} END) AS {alias}"
-                for alias, z, var in wx_cols)
-            ctes.append(f"""{cte} AS (
-        SELECT timestamp_utc,
+                f"MAX(CASE WHEN region = '{z}' AND point = '{p}' THEN {var} END)"
+                f" AS {prefix}_{var}_{_safe(z)}_{_safe(p)}"
+                for z, p, pvars in wx_points for var in pvars)
+            section(cte, f"""        SELECT timestamp_utc,
             {cols}
         FROM {table}
         WHERE region IN ({_in_list(spec.weather_zones)}) AND {_MINUTE0}
-        GROUP BY timestamp_utc
-    )""")
-        merged = ",\n            ".join(
-            f"COALESCE(wxf.{alias}, wxa.{alias}) AS {alias}" for alias, _, _ in wx_cols)
-        section("weather", f"""        SELECT
-            COALESCE(wxf.timestamp_utc, wxa.timestamp_utc) AS timestamp_utc,
-            {merged},
-            CASE WHEN wxf.timestamp_utc IS NOT NULL THEN 'forecast'
-                 ELSE 'actuals' END AS weather_source
-        FROM wxf FULL JOIN wxa ON wxf.timestamp_utc = wxa.timestamp_utc""")
+        GROUP BY timestamp_utc""")
 
     ddl = "CREATE OR REPLACE TABLE" if materialize else "CREATE OR REPLACE VIEW"
     cte_sql = ",\n    ".join(ctes)
@@ -245,13 +241,15 @@ def _build_sql(spec: ViewSpec, materialize: bool, wx_vars: dict[str, list[str]])
 
 # region: build + load
 def build_feature_view(spec: ViewSpec, db_path: Path | str = DB_PATH,
-                       materialize: bool = False) -> int:
+                       materialize: bool = False,
+                       weather_config: Path | str = DEFAULT_CONFIG_PATH) -> int:
     """Create or replace the region's hourly feature view. Returns its row count."""
     db_path = Path(db_path)
     if not db_path.exists():
         raise FileNotFoundError(f"DuckDB file not found: {db_path.resolve()}")
 
-    sql = _build_sql(spec, materialize, _weather_vars_by_zone(spec.weather_zones))
+    sql = _build_sql(spec, materialize,
+                     _weather_point_vars(spec.weather_zones, weather_config))
     name = view_name(spec.region)
     with duckdb.connect(str(db_path)) as con:
         con.execute(sql)

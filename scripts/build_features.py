@@ -79,13 +79,11 @@ def main() -> int:
     df.to_parquet(out_path, engine="pyarrow", compression="zstd", index=True)
 
     # --- Summary block (becomes part of the build log) -------------------
-    src_counts = df[cfg.weather_source_col].value_counts(dropna=False).to_dict()
     LOG.info("Build summary:")
     LOG.info("  region         : %s", cfg.region)
     LOG.info("  rows           : %d", len(df))
     LOG.info("  features       : %d", df.shape[1] - 1)  # minus target
     LOG.info("  date range     : %s -> %s", df.index.min(), df.index.max())
-    LOG.info("  weather_source : %s", src_counts)
     LOG.info("  target NaNs    : %d", int(df[cfg.target_col].isna().sum()))
 
     return 0
