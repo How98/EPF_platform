@@ -10,7 +10,8 @@ import optuna
 import pandas as pd
 from optuna.samplers import RandomSampler, TPESampler
 
-from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
+                             register, tuning_log_callback)
 from epf.models.param_store import load_best, save_best, season_of
 
 LOG = logging.getLogger(__name__)
@@ -291,11 +292,9 @@ class LightGBMForecaster(BaseForecaster):
 
         if force_tune or self._best_params is None:
             LOG.info(
-                "LightGBM tuning at block_idx=%d season=%s (n_trials=%d, train=%d, val=%d)",
+                "LightGBM tuning at block %d: season=%s, %d trials",
                 block_idx, season,
                 int(tune_cfg.get("n_trials", 50)),
-                len(X_tr),
-                len(X_val),
             )
             self._best_params = self._run_optuna(
                 X_tr, y_tr, X_val, y_val, cat_cols, params,
@@ -310,7 +309,7 @@ class LightGBMForecaster(BaseForecaster):
                 block_idx, self.config.region or "default", season, self._best_params,
             )
         else:
-            LOG.info(
+            LOG.debug(
                 "LightGBM block_idx=%d (reusing locked params, train=%d, val=%d)",
                 block_idx, len(X_tr), len(X_val),
             )
@@ -415,11 +414,13 @@ class LightGBMForecaster(BaseForecaster):
             best_score = booster.best_score["val"]["l1"]  # MAE
             return float(best_score)
 
+        n_trials = int(tune_cfg.get("n_trials", 50))
         study = optuna.create_study(direction="minimize", sampler=sampler)
         study.optimize(
             objective,
-            n_trials=int(tune_cfg.get("n_trials", 50)),
+            n_trials=n_trials,
             show_progress_bar=False,
+            callbacks=[tuning_log_callback(LOG, n_trials)],
         )
         return dict(study.best_params)
 

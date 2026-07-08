@@ -21,7 +21,8 @@ import torch.nn as nn
 from optuna.samplers import RandomSampler, TPESampler
 from torch.utils.data import DataLoader, TensorDataset
 
-from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
+from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
+                             register, tuning_log_callback)
 from epf.models.lear import _InvariantScaler  # shared variance-stabilising scaler
 from epf.models.param_store import load_best, save_best, season_of
 
@@ -449,7 +450,7 @@ class DNNForecaster(BaseForecaster):
         X_tr_raw, X_val_raw = X_full[:split], X_full[split:]
         y_tr,     y_val     = y_full[:split], y_full[split:]
 
-        LOG.info(
+        LOG.debug(
             "DNN block_idx=%d: %d total rows (n_features=%d)",
             block_idx, n, X_full.shape[1],
         )
@@ -472,10 +473,9 @@ class DNNForecaster(BaseForecaster):
         # Tune (or reuse locked params)
         if force_tune:
             LOG.info(
-                "DNN tuning at block_idx=%d season=%s (n_trials=%d, train_rows=%d, val_rows=%d)",
+                "DNN tuning at block %d: season=%s, %d trials",
                 block_idx, season,
                 int(params.get("tuning", {}).get("n_trials", 50)),
-                len(X_tr), len(X_val),
             )
             self._best_params = self._run_optuna(
                 X_tr, y_tr, X_val, y_val, n_features, params,
@@ -488,7 +488,7 @@ class DNNForecaster(BaseForecaster):
             LOG.info("DNN tuned params @ block_idx=%d stored for %s/%s: %s",
                      block_idx, self.config.region or "default", season, self._best_params)
         else:
-            LOG.info(
+            LOG.debug(
                 "DNN block_idx=%d (reusing locked params, train_rows=%d, val_rows=%d)",
                 block_idx, len(X_tr), len(X_val),
             )
@@ -507,7 +507,7 @@ class DNNForecaster(BaseForecaster):
                 seed=int(seed),
                 deterministic=deterministic,
             )
-            LOG.info("  seed=%d trained, best val MAE=%.4f", seed, val_mae)
+            LOG.debug("  seed=%d trained, best val MAE=%.4f", seed, val_mae)
             self._models.append(model)
 
         self._feature_schema = tuple(prep.feature_names)
@@ -553,11 +553,13 @@ class DNNForecaster(BaseForecaster):
             )
             return val_mae
 
+        n_trials = int(tune_cfg.get("n_trials", 50))
         study = optuna.create_study(direction="minimize", sampler=sampler)
         study.optimize(
             objective,
-            n_trials=int(tune_cfg.get("n_trials", 50)),
+            n_trials=n_trials,
             show_progress_bar=False,
+            callbacks=[tuning_log_callback(LOG, n_trials)],
         )
         return dict(study.best_params)
 

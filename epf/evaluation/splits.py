@@ -149,7 +149,7 @@ def iterate_walk_forward(df: pd.DataFrame, cfg: WalkForwardConfig) -> Iterator[t
         n_yielded += 1
         yield train_idx, test_idx
 
-    LOG.info(
+    LOG.debug(
         "Walk-forward iterator: yielded %d (train, test) pairs over "
         "[%s, %s] with step=%dh.",
         n_yielded, cfg.test_start, cfg.test_end, cfg.recalibration_step_hours,

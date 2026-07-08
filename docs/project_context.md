@@ -244,6 +244,27 @@ zone that has features:
   was DEBUG, so app runs (and default CLI runs) showed nothing between start and
   finish. Promoted to INFO with the block's test window in the message; streams
   live into the Forecasts page via the existing root-logger handler.
+- **DNN run diagnosis (user's dnn_ar test run was multi-day slow):**
+  (a) `configs/dnn.yaml` `num_workers: 8 → 0` — the DataLoader respawned 8
+  worker processes every epoch for an in-memory ~11k-row TensorDataset,
+  costing far more than the GPU compute (likely the dominant slowdown across
+  150-trial searches × up to 4 seasons + 4-seed ensemble × ~366 daily blocks);
+  (b) Optuna searches were invisible in the app (Optuna logs to stderr, no
+  propagation) — new `tuning_log_callback` in `epf/models/base.py`, wired into
+  the DNN and LightGBM tuners, streams "trial k/n: val MAE (best)" at INFO.
+  Known quirk left in place: the tuning season is derived from the last train
+  timestamp +1h, so the Nov–Dec 2023 artifact gap makes block 0 tune "autumn"
+  on a January test day and block 1 immediately tune "winter" (double search
+  at run start). Goes away when the gap is re-downloaded (roadmap step 6);
+  consider deleting the gap-era `best_params.yaml` entries afterwards.
+- **Minimal run logs (user request):** the app now streams only the artifact /
+  walk-forward / model summary at start, tuning progress ("DNN tuning at block
+  k: season, n trials" + per-trial lines), one `Block k/N done (test <date>)`
+  line per block (planned N computed from the config grid in `runner.py`), and
+  the final summary. Per-block internals (train/val partition sizes, per-seed
+  val MAE, artifact path, iterator recap) demoted to DEBUG — CLI `--log-level
+  DEBUG` still shows everything. `evaluation.yaml` `metadata_cols` emptied
+  (artifact no longer has `weather_source`), silencing the startup warning.
 
 _Earlier session (production cadence + seasonal hyperparameter store, 2026-07-07):_
 

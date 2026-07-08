@@ -135,7 +135,7 @@ def _registered_names() -> set[str]:
 def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationResult, Path]:
     """Full run from a loaded config dict: artifact -> model -> harness -> disk.
     Returns the in-memory result and the run's output directory."""
-    LOG.info("Loading artifact from %s", cfg["artifact"]["path"])
+    LOG.debug("Loading artifact from %s", cfg["artifact"]["path"])
     df = load_artifact(cfg["artifact"])
     LOG.info(
         "Artifact: %d rows, %d columns, range [%s, %s]",

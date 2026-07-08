@@ -32,9 +32,9 @@ artifact:
   region: 'dk1'
 
   # Columns to exclude from the feature matrix (alongside the target).
-  # metadata should not be fed to the model
-  metadata_cols:
-    - 'weather_source'
+  # metadata should not be fed to the model. Empty since the artifact rework
+  # dropped weather_source (models still guard against old artifacts).
+  metadata_cols: []
 
 
 output:

@@ -139,6 +139,17 @@ class BaseForecaster(ABC):
 # endregion
 
 
+def tuning_log_callback(log, n_trials: int):
+    """Optuna per-trial callback: streams search progress through `log` (INFO),
+    so it reaches the app's live log (Optuna's own handler writes to stderr and
+    never propagates to the root logger)."""
+    def _cb(study, trial) -> None:
+        value = float("nan") if trial.value is None else trial.value
+        log.info("  trial %d/%d: val MAE=%.4f (best=%.4f)",
+                 trial.number + 1, n_trials, value, study.best_value)
+    return _cb
+
+
 # region: registry (optional convenience)
 _REGISTRY: dict[str, type[BaseForecaster]] = {}
 

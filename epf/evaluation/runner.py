@@ -65,10 +65,15 @@ def run_evaluation(
         c for c in df.columns
         if c != target_col and c not in metadata_cols
     ]
-    LOG.info(
+    LOG.debug(
         "run_evaluation: %d features, target=%s, metadata excluded=%s",
         len(feature_cols), target_col, list(metadata_cols),
     )
+
+    # Planned block count (mirrors iterate_walk_forward's grid) for k/N progress
+    n_blocks_planned = len(pd.date_range(
+        cfg.test_start, cfg.test_end,
+        freq=pd.Timedelta(hours=cfg.recalibration_step_hours)))
 
     # Naive predictions: computed ONCE over the full target horizon.
     target_full = df[target_col]
@@ -155,11 +160,8 @@ def run_evaluation(
             })
 
         n_blocks_evaluated += 1
-        LOG.info(
-            "Block %d done (test %s → %s): train=%d rows, test=%d rows",
-            block_id, test_idx.min().date(), test_idx.max().date(),
-            len(y_train), len(y_test),
-        )
+        LOG.info("Block %d/%d done (test %s)",
+                 block_id + 1, n_blocks_planned, test_idx.min().date())
 
     if n_blocks_evaluated == 0:
         raise RuntimeError(
