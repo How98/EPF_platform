@@ -169,6 +169,7 @@ class LightGBMForecaster(BaseForecaster):
             feature_df=pd.concat([y.rename(self.config.target_col), X], axis=1),
             config=self.config,
         )
+        prepared = self._apply_feature_filter(prepared, season=season)
         return self._fit_prepared(
             prepared, force_tune=self._best_params is None,
             block_idx=block_idx, season=season,
@@ -185,6 +186,7 @@ class LightGBMForecaster(BaseForecaster):
             feature_df=pd.concat([target_placeholder, X], axis=1),
             config=self.config,
         )
+        prepared = self._apply_feature_filter(prepared)
         return self._predict_prepared(prepared)
     # endregion
 

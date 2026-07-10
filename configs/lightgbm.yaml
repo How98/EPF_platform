@@ -94,6 +94,24 @@ feature_handling:
     - is_holiday
 # endregion
 
+# region: MI feature pre-filter
+# Mutual-information top-k pre-filter for nonlinear models (Kapoor &
+# Wichitaksorn 2023: at ~550 columns, regularization alone is not enough
+# for nonlinear families; LEAR keeps all columns since LASSO self-selects).
+# Ranked on the training slice only, recomputed at season changes (same
+# cadence as the best-params store). top_k: null disables the filter.
+feature_filter:
+  top_k: 250               # MI-ranked columns kept (always_keep on top;
+                           # total = top_k + 6 protected calendar cols)
+  always_keep:             # fnmatch patterns, never dropped
+    - hour_of_day
+    - day_of_week*
+    - month*
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
 # region: reproducibility
 seed: 42
 # endregion

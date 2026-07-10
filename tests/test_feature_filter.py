@@ -1,0 +1,98 @@
+"""Offline tests for the MI feature pre-filter and LEAR's elastic-net path."""
+
+import numpy as np
+import pandas as pd
+
+from epf.models.base import (ModelConfig, PreparedInputs, mi_select_features,
+                             subset_prepared)
+from epf.models.lear import LEARForecaster
+
+
+# region: synthetic data
+def _mi_data(n=500, seed=0):
+    """y depends on col 'signal' only; 'noise_*' are independent."""
+    rng = np.random.default_rng(seed)
+    signal = rng.normal(size=n)
+    X = np.column_stack([signal] + [rng.normal(size=n) for _ in range(4)])
+    y = signal * 3.0 + rng.normal(scale=0.1, size=n)
+    names = ["signal", "noise_a", "noise_b", "is_holiday", "month_5"]
+    return X, y, names
+# endregion
+
+
+def test_mi_select_keeps_informative_and_protected():
+    X, y, names = _mi_data()
+    kept = mi_select_features(X, y, names, top_k=1,
+                              always_keep=("is_holiday", "month*"))
+    assert "signal" in kept              # top-1 by MI
+    assert "is_holiday" in kept          # protected literal
+    assert "month_5" in kept             # protected via glob
+    assert "noise_a" not in kept and "noise_b" not in kept
+    # artifact column order preserved
+    assert kept == [n for n in names if n in set(kept)]
+
+
+def test_mi_select_is_deterministic_and_drops_nan_targets():
+    X, y, names = _mi_data()
+    y = y.copy()
+    y[:10] = np.nan  # predict-placeholder rows must not break MI
+    assert (mi_select_features(X, y, names, top_k=2)
+            == mi_select_features(X, y, names, top_k=2))
+
+
+def test_mi_select_top_k_at_least_n_features_keeps_all():
+    X, y, names = _mi_data()
+    assert mi_select_features(X, y, names, top_k=99) == names
+
+
+def test_subset_prepared_ndarray_and_dataframe():
+    X, y, names = _mi_data(n=50)
+    idx = pd.RangeIndex(50)
+    keep = ["signal", "is_holiday"]
+
+    prep_arr = PreparedInputs(X=X, y=y, index=idx, feature_names=names)
+    out = subset_prepared(prep_arr, keep)
+    assert out.feature_names == keep
+    np.testing.assert_array_equal(out.X, X[:, [0, 3]])
+
+    df = pd.DataFrame(X, columns=names)
+    prep_df = PreparedInputs(
+        X=df, y=y, index=idx, feature_names=names,
+        extras={"categorical_cols": ["is_holiday", "month_5"]},
+    )
+    out = subset_prepared(prep_df, keep)
+    assert list(out.X.columns) == keep
+    assert out.extras["categorical_cols"] == ["is_holiday"]
+
+
+def test_lear_elastic_net_fit_predict():
+    """l1_ratio < 1 routes through ElasticNetCV; round-trip must recover a
+    linear signal on a small synthetic hourly frame."""
+    rng = np.random.default_rng(42)
+    n_days = 60
+    idx = pd.date_range("2024-01-01", periods=n_days * 24, freq="h", tz="UTC")
+    driver = rng.normal(size=len(idx))
+    df = pd.DataFrame(
+        {
+            "price_eur_mwh": 50 + 10 * driver + rng.normal(scale=0.5, size=len(idx)),
+            "load_actual_mw": driver,
+            "noise": rng.normal(size=len(idx)),
+            "hour_of_day": idx.hour,
+            "day_of_week": idx.dayofweek,
+            "month": idx.month,
+        },
+        index=idx,
+    )
+    cfg = ModelConfig(
+        name="lear",
+        params={"alpha_selection": {"l1_ratio": 0.75, "cv": 3}},
+    )
+    model = LEARForecaster(cfg)
+    X = df.drop(columns=["price_eur_mwh"])
+    model.fit(X.iloc[:-24], df["price_eur_mwh"].iloc[:-24])
+    pred = model.predict(X.iloc[-24:])
+
+    assert pred.shape == (24,)
+    assert np.isfinite(pred).all()
+    mae = np.abs(pred - df["price_eur_mwh"].iloc[-24:].to_numpy()).mean()
+    assert mae < 3.0  # signal std is 10; anything close to that = broken fit

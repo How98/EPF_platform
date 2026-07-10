@@ -3,6 +3,8 @@
 # region: imports
 from __future__ import annotations
 
+import fnmatch
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +12,8 @@ from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
+
+LOG = logging.getLogger(__name__)
 # endregion
 
 
@@ -47,6 +51,61 @@ class PreparedInputs:
 # endregion
 
 
+# region: MI feature pre-filter
+def mi_select_features(
+    X: np.ndarray,
+    y: np.ndarray,
+    feature_names: list[str],
+    top_k: int,
+    always_keep: tuple[str, ...] = (),
+    seed: int = 42,
+) -> list[str]:
+    """Rank features by mutual information with the target (Kapoor &
+    Wichitaksorn 2023: MI pre-filter for nonlinear models) and keep the
+    top_k plus every name matching an always_keep fnmatch pattern.
+    Fit on the training slice ONLY. Returns names in artifact order."""
+    from sklearn.feature_selection import mutual_info_regression
+
+    finite = np.isfinite(y)
+    X, y = X[finite], y[finite]
+
+    protected = {
+        name for name in feature_names
+        if any(fnmatch.fnmatch(name, pat) for pat in always_keep)
+    }
+    if top_k >= len(feature_names):
+        return list(feature_names)
+
+    mi = mutual_info_regression(X, y, random_state=seed)
+    ranked = [
+        feature_names[i] for i in np.argsort(mi)[::-1]
+        if feature_names[i] not in protected
+    ]
+    keep = protected | set(ranked[:top_k])
+    return [n for n in feature_names if n in keep]
+
+
+def subset_prepared(prep: PreparedInputs, keep: list[str]) -> PreparedInputs:
+    """Column-subset a PreparedInputs (DataFrame or ndarray X), preserving
+    artifact column order. Updates extras['categorical_cols'] if present."""
+    keep_set = set(keep)
+    names = [n for n in prep.feature_names if n in keep_set]
+    if isinstance(prep.X, pd.DataFrame):
+        X = prep.X[names]
+    else:
+        idx = [i for i, n in enumerate(prep.feature_names) if n in keep_set]
+        X = prep.X[:, idx]
+    extras = dict(prep.extras)
+    if "categorical_cols" in extras:
+        extras["categorical_cols"] = [
+            c for c in extras["categorical_cols"] if c in keep_set
+        ]
+    return PreparedInputs(
+        X=X, y=prep.y, index=prep.index, feature_names=names, extras=extras,
+    )
+# endregion
+
+
 # region: abstract base class
 class BaseForecaster(ABC):
     """Abstract contract every model family implements: prepare_inputs -> fit ->
@@ -62,6 +121,9 @@ class BaseForecaster(ABC):
     def __init__(self, config: ModelConfig) -> None:
         self.config = config
         self._fitted: bool = False
+        # MI pre-filter state (see _apply_feature_filter)
+        self._selected_features: list[str] | None = None
+        self._filter_season: str | None = None
         self._set_seed(config.seed)
 
     # region: required interface
@@ -119,6 +181,48 @@ class BaseForecaster(ABC):
     # endregion
 
     # region: shared utilities
+    def _apply_feature_filter(
+        self,
+        prep: PreparedInputs,
+        season: str | None = None,
+    ) -> PreparedInputs:
+        """MI top-k pre-filter, driven by the `feature_filter` config block
+        (absent/null top_k = no-op). Selection is recomputed when the season
+        changes (same cadence as the best-params store) at fit time; predict
+        passes season=None and reuses the fitted selection unchanged."""
+        cfg = (self.config.params or {}).get("feature_filter") or {}
+        top_k = cfg.get("top_k")
+        if not top_k:
+            return prep
+
+        if season is not None and (
+            self._selected_features is None or season != self._filter_season
+        ):
+            X = prep.X
+            if isinstance(X, pd.DataFrame):
+                X = X.astype(np.float64).to_numpy()
+            self._selected_features = mi_select_features(
+                X=X,
+                y=np.asarray(prep.y, dtype=np.float64),
+                feature_names=prep.feature_names,
+                top_k=int(top_k),
+                always_keep=tuple(cfg.get("always_keep", ())),
+                seed=self.config.seed,
+            )
+            self._filter_season = season
+            LOG.info(
+                "%s MI filter (season=%s): kept %d/%d features",
+                self.name, season,
+                len(self._selected_features), len(prep.feature_names),
+            )
+
+        if self._selected_features is None:
+            raise RuntimeError(
+                "feature_filter enabled but no selection fitted; "
+                "predict called before fit."
+            )
+        return subset_prepared(prep, self._selected_features)
+
     def _require_fitted(self) -> None:
         """Guard rail for `predict`. Call at the top of every override."""
         if not self._fitted:

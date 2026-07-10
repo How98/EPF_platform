@@ -1,6 +1,12 @@
-"""LEAR forecaster: 24 per-hour LASSO regressions with arcsinh-median
-("Invariant") variance stabilisation (Uniejewski et al. 2018) and two-stage
-alpha selection (LassoLarsIC -> Lasso refit), matching epftoolbox's _lear.py.
+"""LEAR forecaster: 24 per-hour regularized regressions with arcsinh-median
+("Invariant") variance stabilisation (Uniejewski et al. 2018).
+
+Penalty is controlled by `alpha_selection.l1_ratio`:
+- 1.0  -> pure LASSO, two-stage alpha selection (LassoLarsIC -> Lasso
+  refit), matching epftoolbox's _lear.py.
+- <1.0 -> elastic net (Uniejewski et al. 2016: alpha=0.75 beats pure
+  LASSO/Ridge on correlated feature groups), alpha selected per hour via
+  ElasticNetCV on chronological (unshuffled) folds.
 ConvergenceWarning is silenced in fit(), as in the reference implementation.
 """
 
@@ -14,7 +20,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.linear_model import Lasso, LassoLarsIC
+from sklearn.linear_model import ElasticNetCV, Lasso, LassoLarsIC
 from sklearn.utils._testing import ignore_warnings
 
 from epf.models.base import BaseForecaster, ModelConfig, PreparedInputs, register
@@ -131,8 +137,8 @@ def _drop_constant_columns(X: np.ndarray, atol: float = 1e-12) -> tuple[np.ndarr
 # region: LEARForecaster
 @register("lear")
 class LEARForecaster(BaseForecaster):
-    """LEAR: 24 per-hour LASSO models with Invariant scaling and AIC-selected
-    alpha refit via coordinate descent. recalibrate() is a cold restart."""
+    """LEAR: 24 per-hour LASSO or elastic-net models (alpha_selection.l1_ratio)
+    with Invariant scaling. recalibrate() is a cold restart."""
     name = "lear"
 
     def __init__(self, config: ModelConfig | None = None) -> None:
@@ -143,7 +149,7 @@ class LEARForecaster(BaseForecaster):
         super().__init__(config)
 
         # Per-hour state, populated in fit():
-        self._models: dict[int, Lasso] = {}
+        self._models: dict[int, Lasso | ElasticNetCV] = {}
         self._x_scalers: dict[int, _InvariantScaler] = {}
         self._y_scalers: dict[int, _InvariantScaler] = {}
 
@@ -269,6 +275,11 @@ class LEARForecaster(BaseForecaster):
         alpha_cfg = params.get("alpha_selection", {})
         criterion = alpha_cfg.get("criterion", "aic")
         max_iter = int(alpha_cfg.get("max_iter", 2500))
+        # l1_ratio 1.0 = pure LASSO (LARS-IC path); <1.0 = elastic net
+        # with per-hour ElasticNetCV alpha selection. Scalar or list
+        # (a list makes CV also pick the ratio).
+        l1_ratio = alpha_cfg.get("l1_ratio", 1.0)
+        cv_folds = int(alpha_cfg.get("cv", 5))
         feat_cfg = params.get("feature_handling", {})
 
         # Resolve continuous vs dummy column indices once per fit
@@ -339,14 +350,23 @@ class LEARForecaster(BaseForecaster):
             y_scaler = _InvariantScaler().fit(y_h.reshape(-1, 1))
             y_h_scaled = y_scaler.transform(y_h.reshape(-1, 1)).ravel()
 
-            # Stage 1: alpha selection on the LARS path (with effective p < n_h)
-            ic = LassoLarsIC(criterion=criterion, max_iter=max_iter)
-            ic.fit(X_h_pruned, y_h_scaled)
-            alpha_star = float(ic.alpha_)
+            if l1_ratio == 1.0:
+                # Stage 1: alpha selection on the LARS path (effective p < n_h)
+                ic = LassoLarsIC(criterion=criterion, max_iter=max_iter)
+                ic.fit(X_h_pruned, y_h_scaled)
+                alpha_star = float(ic.alpha_)
 
-            # Stage 2: refit with coordinate-descent Lasso on same pruned space
-            model = Lasso(alpha=alpha_star, max_iter=max_iter)
-            model.fit(X_h_pruned, y_h_scaled)
+                # Stage 2: refit with coordinate-descent Lasso, same pruned space
+                model = Lasso(alpha=alpha_star, max_iter=max_iter)
+                model.fit(X_h_pruned, y_h_scaled)
+            else:
+                # Elastic net: CV alpha path (KFold without shuffling ->
+                # chronological folds on the per-hour slice), refit on the
+                # full slice at the selected alpha happens inside CV.
+                model = ElasticNetCV(
+                    l1_ratio=l1_ratio, cv=cv_folds, max_iter=max_iter,
+                )
+                model.fit(X_h_pruned, y_h_scaled)
 
             self._models[h] = model
             self._x_scalers[h] = x_scaler

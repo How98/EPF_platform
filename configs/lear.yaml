@@ -10,11 +10,17 @@
 # =============================================================================
 
 # region: alpha-selection
-# Two-stage: pick alpha via LARS+IC, then refit a coordinate-descent
-# Lasso at that alpha (matches the reference implementation).
+# l1_ratio = 1.0 -> pure LASSO, two-stage: alpha via LARS+IC, then a
+# coordinate-descent Lasso refit (matches the reference implementation).
+# l1_ratio < 1.0 -> elastic net; alpha picked per hour by ElasticNetCV
+# (criterion is ignored). 0.75 = heavier-L1 mix that beat pure LASSO and
+# Ridge across markets in Uniejewski et al. 2016 — the L2 component
+# stabilizes the correlated wx_fc_*/wx_act_* and lag-family groups.
 alpha_selection:
-  criterion: aic           # 'aic' or 'bic' — LassoLarsIC criterion
-  max_iter: 2500           # both LassoLarsIC and final Lasso
+  criterion: aic           # 'aic' or 'bic' — LassoLarsIC criterion (LASSO path only)
+  max_iter: 2500           # LassoLarsIC / Lasso / ElasticNetCV
+  l1_ratio: 0.75           # scalar, or a list for CV to pick the ratio too
+  cv: 5                    # ElasticNetCV folds; lower to 3 if runtime hurts
 # endregion
 
 # region: feature handling inside prepare_inputs

@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-07-07_
+_Last updated: 2026-07-10_
 
 A handoff document so a fresh chat can understand what this project is, how it is
 structured, and what has been built so far. **Start at "Roadmap — next steps"** at the
@@ -209,7 +209,38 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (per-coordinate weather features, 2026-07-07):_
+_Latest session (elastic-net LEAR + MI pre-filter, 2026-07-10):_
+
+Based on `docs/implementations_research.md` (literature survey of European DAM
+forecasting implementations), the user picked two improvements to implement now:
+
+- **Elastic net in LEAR** — `configs/lear.yaml` `alpha_selection.l1_ratio`
+  (new, set to 0.75 per Uniejewski et al. 2016; scalar or list). `l1_ratio: 1.0`
+  reproduces the old pure-LASSO two-stage path (LassoLarsIC → Lasso) byte-for-byte;
+  `< 1.0` selects alpha per hour via `ElasticNetCV` (unshuffled chronological
+  folds, `cv:` key, default 5 — lower to 3 if runtime hurts). Rationale: the L2
+  component stabilizes the heavily correlated wx/lag column groups where pure
+  LASSO picks erratically.
+- **MI feature pre-filter for the nonlinear families** — new `feature_filter:`
+  block in `configs/lightgbm.yaml` and `configs/dnn.yaml` (`top_k: 100`,
+  `always_keep:` fnmatch patterns for calendar columns; `top_k: null` disables).
+  Shared implementation in `epf/models/base.py`: `mi_select_features()` (sklearn
+  `mutual_info_regression` on the training slice only, NaN-target rows dropped,
+  deterministic via seed), `subset_prepared()` (handles DataFrame/ndarray X and
+  updates `categorical_cols` extras), and `BaseForecaster._apply_feature_filter()`
+  hooked into LightGBM/DNN `fit()` (selection recomputed on **season change**,
+  same cadence as the best-params store) and `predict()` (reuses the fitted
+  selection; schema checks therefore compare filtered-vs-filtered). LEAR is
+  deliberately unfiltered — LASSO/elastic-net self-selects. Selection is NOT
+  persisted across runs (recomputed at each run's first block; deterministic
+  given the same data + seed).
+- Tests: `tests/test_feature_filter.py` (5 tests: MI ranking + protected
+  globs, determinism with NaN targets, top_k >= n no-op, subset on both X
+  types, LEAR elastic-net fit/predict round-trip). Suite: 31 passing. Also
+  verified LightGBM and DNN end-to-end on synthetic data with the filter on
+  (driver feature retained, filtered schema consistent through predict).
+
+_Earlier session (per-coordinate weather features, 2026-07-07):_
 
 The user found the DK1 artifact's 161 features too few given the weather coordinates
 configured: the old design zone-AVERAGED sampling points, COALESCEd forecast→actuals
@@ -442,12 +473,16 @@ DuckDB is single-writer (close the app before CLI runs that touch the DB).
 **5. ✅ Wire the Forecasts page** (2026-07-07). The page reads the parquet artifact
    only — no DB connection, so single-writer is a non-issue there.
 
-**6. Investigate artifact gaps (user + assistant).**
+**6. Investigate artifact gaps — NEXT STEP, agreed 2026-07-10, but do NOT start
+   until the user explicitly commands it.**
    DK1 artifact coverage is 80.6%: Nov–Dec 2023 fully missing, Dec 2024 / Jan 2025
    sparse. Diagnose whether it's source-data gaps (check tables in the Data Explorer /
    re-download the window) or the no-NaN gate dropping rows over a sparse column
    (check the build log; tweak `fill_strategies` / column lists in `dk1_features.yaml`),
    then rebuild the artifact. Headline evaluation runs only make sense after this.
+   Literature guidance (`docs/implementations_research.md` §2.2): interpolate /
+   neighbor-average only short intra-day gaps; the two-month hole must be
+   re-downloaded, not imputed.
 
 **7. Later candidates (not committed to).**
    - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline —
