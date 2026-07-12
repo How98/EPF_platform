@@ -36,6 +36,11 @@ view:
   sched_neighbors: [DK2, DE_LU]
   # NTC publication for DK1 is too sparse to be useful (~24% coverage).
   ntc_neighbors: []
+  # Pre-forecast-era fallback (user decision 2026-07-10, supersedes the
+  # earlier no-fallback choice): where weather_forecast has no data
+  # (before ~2022), wx_fc_* takes the ERA5 actuals value — realized
+  # weather as a "perfect forecast" proxy so training can start 2020.
+  wx_fc_fallback_actuals: true
   # Generation actuals per zone (target + strongest-coupling neighbors).
   generation:
     DK1: [biomass, fossil_gas, fossil_hard_coal, fossil_oil, hydro_river,
@@ -49,9 +54,10 @@ view:
 # region: build window & artifact
 # target_col defaults to price_eur_mwh; output_path to
 # data/features/features_<region>_hourly.parquet.
-# Start pinned to the Open-Meteo historical-forecast era (no pre-2022 fallback
-# source any more); rows before actual data coverage die at the no-NaN gate.
-start: "2022-01-01T00:00:00Z"
+# Pre-2022 weather comes from the actuals fallback (wx_fc_fallback_actuals
+# above); needs ENTSO-E + weather-actuals downloads from 2020 in the DB.
+# Rows before actual data coverage die at the no-NaN gate.
+start: "2020-01-01T00:00:00Z"
 end:   "2025-12-31T23:00:00Z"
 # endregion
 

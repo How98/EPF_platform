@@ -44,3 +44,53 @@ dnn:
         n_neurons: 858
         weight_decay: 0.011456195859672147
       tuned_at: '2026-07-08T19:02:17+00:00'
+lightgbm:
+  dk1:
+    autumn:
+      params:
+        bagging_fraction: 0.5781317680210483
+        bagging_freq: 4
+        feature_fraction: 0.5107437301375554
+        lambda_l1: 0.35581190944069035
+        lambda_l2: 0.30375386106822144
+        learning_rate: 0.226547778122581
+        max_depth: 7
+        min_data_in_leaf: 74
+        num_leaves: 255
+      tuned_at: '2026-07-10T16:55:56+00:00'
+    spring:
+      params:
+        bagging_fraction: 0.7091754268806064
+        bagging_freq: 10
+        feature_fraction: 0.5470716886370249
+        lambda_l1: 7.596917753437539
+        lambda_l2: 0.05133570817954309
+        learning_rate: 0.26537925043706023
+        max_depth: 4
+        min_data_in_leaf: 161
+        num_leaves: 58
+      tuned_at: '2026-07-10T16:58:55+00:00'
+    summer:
+      params:
+        bagging_fraction: 0.5174633339704932
+        bagging_freq: 4
+        feature_fraction: 0.5878923406107552
+        lambda_l1: 8.333440064536171
+        lambda_l2: 2.10776770877252
+        learning_rate: 0.1332279381632305
+        max_depth: 4
+        min_data_in_leaf: 11
+        num_leaves: 25
+      tuned_at: '2026-07-10T17:01:13+00:00'
+    winter:
+      params:
+        bagging_fraction: 0.9083445781135359
+        bagging_freq: 2
+        feature_fraction: 0.800197819977494
+        lambda_l1: 0.024430741579970442
+        lambda_l2: 0.016887947034541675
+        learning_rate: 0.07012089566553444
+        max_depth: 9
+        min_data_in_leaf: 88
+        num_leaves: 115
+      tuned_at: '2026-07-10T16:57:36+00:00'

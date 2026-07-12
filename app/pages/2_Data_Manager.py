@@ -11,8 +11,9 @@ import streamlit as st
 from epf.ui import DB_PATH, db_exists, run_query, capture_output, live_log
 from epf.data.database import (
     create_database, delete_database, empty_database,
-    add_entsoe_reports, add_weather, DATA_TABLES,
+    add_entsoe_reports, add_weather, add_fuel_prices, DATA_TABLES,
 )
+from epf.data.fuel import FUEL_SERIES
 from epf.data.entsoe import (
     ReportConfig, load_api_token, ZONE_REPORTS, BORDER_REPORTS, ZONE_LABELS,
 )
@@ -77,7 +78,7 @@ def show_counts():
         try:
             n = run_query(f"SELECT COUNT(*) AS n FROM {t}").iloc[0]["n"]
         except Exception:
-            n = "—"
+            n = None  # table not created yet; a str here breaks Arrow typing
         rows.append({"table": t, "rows": n})
     st.dataframe(rows, hide_index=True, width="stretch")
 
@@ -168,4 +169,25 @@ if st.button("Download weather", type="primary", disabled=w_end <= w_start or no
             for label in wx_pick:
                 print(f"\n=== weather: {WX_SOURCES[label]} ===")
                 add_weather(con, w_start.isoformat(), w_end_incl, source=WX_SOURCES[label])
+    st.success("Done.")
+
+# ── Fuel & carbon prices ───────────────────────────────────────────────────
+st.header("Download fuel & carbon prices (Yahoo Finance)")
+st.caption("No API key needed. Daily closes → `fuel_prices` "
+           "(EU-wide series, no zone dimension).")
+
+fuel_pick = st.multiselect(
+    "Series", list(FUEL_SERIES), default=list(FUEL_SERIES),
+    format_func=lambda k: f"{k} — {FUEL_SERIES[k]['label']}",
+)
+f_start, f_end = date_window("fuel")
+
+if st.button("Download fuel prices", type="primary",
+             disabled=f_end <= f_start or not fuel_pick):
+    st.caption("Live log:")
+    log = st.empty()
+    with st.spinner("Downloading fuel prices…"):
+        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+            add_fuel_prices(con, f_start.isoformat(), f_end.isoformat(),
+                            series=fuel_pick)
     st.success("Done.")

@@ -76,9 +76,11 @@ holds ALL region specifics — nothing region-bound is hardcoded in code. The ol
   sampling point and variable, derived from `configs/weather_config.yaml`, from BOTH
   tables side by side: `wx_fc_<var>_<zone>_<point>` (`weather_forecast`, admissible
   day-ahead: at-hour + lags) and `wx_act_<var>_<zone>_<point>` (`weather_actuals`,
-  realized: lagged-only, enforced by the leakage gate). No COALESCE merge and no
-  `weather_source` flag any more — the artifact covers only the forecast era
-  (~2022+); there is no pre-2022 fallback source. 64 fc + 64 act columns for the
+  realized: lagged-only, enforced by the leakage gate). No `weather_source` flag.
+  Since 2026-07-10 the `wx_fc_fallback_actuals` view flag (on for DK1) COALESCEs
+  each `wx_fc_*` column to its `wx_act_*` sibling where the forecast table is
+  empty, so the artifact can start 2020 (pre-forecast era uses realized weather
+  as a perfect-forecast proxy). 64 fc + 64 act columns for the
   DK1 zone set (DK1 11, DK2 8, DE_LU 15, NO2 10, NL 11, SE3 9 — every zone with
   any feature in the artifact; GB/SE4 have none, so no weather either).
 - **`calendar.py`** — hour/day/month/iso-week/holiday/DST from the config's
@@ -117,11 +119,19 @@ module ingests. No intermediate CSV/XML files.
   ERA5 has no 120m wind, so `SOURCE_VAR_ALIASES` swaps in its native 100m for the actuals
   source, stored in the same `wind_speed_120m` column.
 
+- **`epf/data/fuel.py`** — Yahoo Finance daily fuel/carbon downloader (no API key;
+  added 2026-07-10). `FUEL_SERIES`: `ttf_gas` (TTF=F, Dutch TTF front-month future,
+  EUR/MWh, history 2021+) and `eua_co2` (CO2.L, WisdomTree Carbon ETC in EUR — a
+  proxy that tracks EUA futures; real ICE quotes are paywalled; history Nov 2021+).
+  `download_fuel_prices(start, end, series=...)` → tidy
+  `[timestamp_utc, series, price_eur]`, daily closes at UTC midnight, **end
+  exclusive** (ENTSO-E convention, no day-subtraction like Open-Meteo).
+
 - **`epf/data/database.py`** — owns the DuckDB schema and all DB operations. Lifecycle:
   `create_database`, `empty_database`, `delete_database`, `seed_regions`. Ingest:
-  `add_entsoe_reports`, `add_weather`, `build_database`, `table_counts`. Ingest uses a
-  fill-missing upsert (existing non-null values kept, only NULL gaps backfilled).
-  `DATA_TABLES` lists every data table.
+  `add_entsoe_reports`, `add_weather`, `add_fuel_prices`, `build_database`,
+  `table_counts`. Ingest uses a fill-missing upsert (existing non-null values kept,
+  only NULL gaps backfilled). `DATA_TABLES` lists every data table.
 
 The superseded CSV/XML-era modules (`entsoe_physical_flows_api.py`, `entsoe_xml_parser.py`,
 `csv_pipeline.py`, `weather_api_functions.py`, `database_creator.py`) and their scripts
@@ -138,6 +148,9 @@ production-restructure session (2026-07-06). They live in git history if ever ne
   Weather has **two tables sharing one schema**: `weather_forecast` (archived model runs)
   and `weather_actuals` (ERA5 reanalysis), both keyed `(timestamp_utc, region, point)`.
   `add_weather(con, start, end, source=...)` routes to the matching table.
+  `fuel_prices` (added 2026-07-10) is EU-wide, keyed `(timestamp_utc, series)` — no
+  region column. **No migration needed** for existing DBs: `add_fuel_prices` runs
+  `CREATE TABLE IF NOT EXISTS` before ingesting, so the first fuel download creates it.
 - Schema changes that only **rename/add tables** can be applied to an existing DB **without
   re-downloading**, via `python -m scripts.migrate_weather_split --db <path>` (idempotent;
   run with the app closed as DuckDB is single-writer). This was used for the weather split.
@@ -209,7 +222,72 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
-_Latest session (elastic-net LEAR + MI pre-filter, 2026-07-10):_
+_Latest session (2020 history extension + LEAR p>n fix, 2026-07-10):_
+
+- **Pre-2022 weather fallback (user decision, supersedes the 2026-07-07
+  no-fallback choice)** — the user wants training data from ≥2020; the
+  Open-Meteo forecast archive doesn't reach that far back. New
+  `wx_fc_fallback_actuals` flag on `ViewSpec` / the `view:` YAML section
+  (on for DK1): each `wx_fc_*` column becomes
+  `COALESCE(forecast, actuals)` in the view — realized ERA5 weather stands
+  in as a "perfect forecast" where the forecast table has no value.
+  `dk1_features.yaml` `start` moved 2022-01-01 → **2020-01-01**.
+  Verified against the API: for pre-archive dates the historical-forecast
+  endpoint silently serves reanalysis anyway (identical values to the
+  archive API), so the fallback matches what a "forecast" download would
+  contain — but with explicit provenance. **User downloads needed before
+  rebuild**: ENTSO-E all reports 2020 (DB currently starts 2021), weather
+  Actuals 2020-01 → 2022-01. Fuel note: TTF=F covers 2020, CO2.L only
+  starts Nov 2021 — handle at feature-wiring time (6b).
+- **LEAR volume guard scoped to the pure-LASSO path** — the
+  `n_h > n_features + 10` check exists for LassoLarsIC's AIC noise-variance
+  estimate; it wrongly fired on the elastic-net path (user hit it with 538
+  rows/hour vs 566 features). ElasticNetCV regularizes p > n by design, so
+  both volume checks now apply only when `l1_ratio == 1.0`; error messages
+  point to the elastic escape hatch. Robust to list-valued `l1_ratio`.
+- **Arrow serialization warning fixed** — Home/Data Manager count tables
+  used the string `"—"` for missing tables (e.g. `fuel_prices` before its
+  first download), producing a mixed-type column that Streamlit's Arrow
+  conversion complained about on every render. Now `None`.
+- Tests: +2 (view fallback semantics: fallback fills, forecast wins,
+  act columns untouched; LEAR p>n elastic fits / LASSO raises) and the
+  dk1-config assertion. Suite: 36 passing.
+
+_Earlier session (gap diagnosis + fuel pipeline, 2026-07-10):_
+
+- **Artifact-gap diagnosis (roadmap step 6) — root cause found.** Read-only queries
+  on the test DB copy showed the weather tables are **complete** for 2022→2026
+  (identical NULL fractions every month = structural per-variable-group pattern,
+  not holes; the user's hypothesis that weather forecast data was the limitation
+  is refuted for the artifact era). The real holes are in the **ENTSO-E border
+  reports**: `physical_flows` has ~215 rows in Nov 2023, zero in Dec 2023, 76 in
+  Dec 2024; `scheduled_transmissions` similar; `generation_by_type` sparse in
+  Jan 2025. Missing `net_flow_*` → NaN → the no-NaN gate drops those rows =
+  exactly the artifact gaps. **Fix is a re-download, no code change**: user
+  re-runs the ENTSO-E download (at minimum `physical_flows` +
+  `scheduled_transmissions`, cheapest to just take all reports — upsert makes it
+  idempotent) for **2023-10 → 2024-04** and **2024-11 → 2025-02**, then rebuilds
+  the artifact. Note: Open-Meteo forecast history also caps the artifact at
+  2022+ (ENTSO-E data exists from 2021) — extending 2021 via actuals-as-forecast
+  proxy was NOT done (contradicts the earlier no-fallback decision; revisit only
+  if the user asks).
+- **Fuel & carbon price pipeline** (research doc §2.3 — the one standard EPF
+  input the pipeline lacked): new `epf/data/fuel.py` (see Data pipeline section),
+  `fuel_prices` table + `add_fuel_prices` in `database.py` (auto-creates the
+  table on old DBs), new "Fuel & carbon prices" download section in the Data
+  Manager (period selector + live log, same UX as the other sources).
+  `build_database` includes fuel. Verified live: Jan 2024 → 21 TTF closes
+  (avg €29.9/MWh) + 22 EUA closes (avg €63.8), both matching real market levels.
+- Tests: `tests/test_fuel.py` (chart parse + null-close drop, error payload,
+  tmp-path DB upsert + table auto-create). Suite: 34 passing. Real DB untouched
+  (diagnosis used `data/database_for_tests/` read-only; ingest test used a
+  scratch DB).
+- **Feature wiring of fuel prices is deliberately deferred** until the user has
+  downloaded real data: add a daily→hourly ffill join to the feature view +
+  lagged-only entry in `<region>_features.yaml` (day D's close is not known at
+  day-ahead gate closure → at-hour would leak; use 24h+ lags).
+
+_Earlier session (elastic-net LEAR + MI pre-filter, 2026-07-10):_
 
 Based on `docs/implementations_research.md` (literature survey of European DAM
 forecasting implementations), the user picked two improvements to implement now:
@@ -473,16 +551,26 @@ DuckDB is single-writer (close the app before CLI runs that touch the DB).
 **5. ✅ Wire the Forecasts page** (2026-07-07). The page reads the parquet artifact
    only — no DB connection, so single-writer is a non-issue there.
 
-**6. Investigate artifact gaps — NEXT STEP, agreed 2026-07-10, but do NOT start
-   until the user explicitly commands it.**
-   DK1 artifact coverage is 80.6%: Nov–Dec 2023 fully missing, Dec 2024 / Jan 2025
-   sparse. Diagnose whether it's source-data gaps (check tables in the Data Explorer /
-   re-download the window) or the no-NaN gate dropping rows over a sparse column
-   (check the build log; tweak `fill_strategies` / column lists in `dk1_features.yaml`),
-   then rebuild the artifact. Headline evaluation runs only make sense after this.
-   Literature guidance (`docs/implementations_research.md` §2.2): interpolate /
-   neighbor-average only short intra-day gaps; the two-month hole must be
-   re-downloaded, not imputed.
+**6. Fill the artifact gaps + extend to 2020 — user download actions, then rebuild.**
+   Diagnosed 2026-07-10: gaps are ENTSO-E border-report download holes
+   (`physical_flows` / `scheduled_transmissions`; weather is complete — see
+   session notes). Via Data Manager:
+   - Re-download ENTSO-E reports **2023-10 → 2024-04** and **2024-11 → 2025-02**
+     (upsert is idempotent; all reports is simplest).
+   - **2020 extension**: ENTSO-E all reports **2020-01 → 2021-01** (DB starts
+     2021) and weather **Actuals 2020-01 → 2022-01** (feeds the new
+     `wx_fc_fallback_actuals` COALESCE; a Forecast download for that era would
+     return reanalysis anyway).
+   - First **fuel prices** download (2020-01 → today; creates `fuel_prices`
+     automatically; EUA series only exists from Nov 2021).
+   Then rebuild the artifact (app closed) and check coverage in the build log.
+   Headline evaluation runs only make sense after this.
+
+**6b. Wire fuel prices into the feature pipeline (assistant, after 6).**
+   Daily→hourly ffill join of `fuel_prices` into the feature view, one column
+   per series (`fuel_ttf_gas_eur`, `fuel_eua_co2_eur`), consumed **lagged-only**
+   (D's close unknown at day-ahead gate closure; lags 24/48/168 like wx_act) via
+   `exog_columns_to_lag` in `dk1_features.yaml`. Then rebuild + rerun.
 
 **7. Later candidates (not committed to).**
    - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline —

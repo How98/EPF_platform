@@ -30,6 +30,6 @@ else:
         try:
             n = run_query(f"SELECT COUNT(*) AS n FROM {t}").iloc[0]["n"]
         except Exception:
-            n = "—"
+            n = None  # table not created yet; a str here breaks Arrow typing
         rows.append({"table": t, "rows": n})
     st.dataframe(rows, hide_index=True, width="stretch")

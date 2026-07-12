@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from epf.models.base import (ModelConfig, PreparedInputs, mi_select_features,
                              subset_prepared)
@@ -96,3 +97,29 @@ def test_lear_elastic_net_fit_predict():
     assert np.isfinite(pred).all()
     mae = np.abs(pred - df["price_eur_mwh"].iloc[-24:].to_numpy()).mean()
     assert mae < 3.0  # signal std is 10; anything close to that = broken fit
+
+
+def test_lear_p_greater_than_n_elastic_ok_lasso_raises():
+    """Short window with p > n per hour: elastic net fits, the LARS-IC
+    pure-LASSO path refuses with its volume guard."""
+    rng = np.random.default_rng(7)
+    n_days = 20                                   # n_h = 20 rows per hour
+    idx = pd.date_range("2024-01-01", periods=n_days * 24, freq="h", tz="UTC")
+    noise = {f"noise_{i}": rng.normal(size=len(idx)) for i in range(40)}
+    df = pd.DataFrame(
+        {"price_eur_mwh": rng.normal(size=len(idx)), **noise,
+         "hour_of_day": idx.hour, "day_of_week": idx.dayofweek,
+         "month": idx.month},
+        index=idx,
+    )                                             # ~61 features after one-hot
+    X, y = df.drop(columns=["price_eur_mwh"]), df["price_eur_mwh"]
+
+    elastic = LEARForecaster(ModelConfig(
+        name="lear", params={"alpha_selection": {"l1_ratio": 0.75, "cv": 3}}))
+    pred = elastic.fit(X, y).predict(X.iloc[-24:])
+    assert np.isfinite(pred).all()
+
+    lasso = LEARForecaster(ModelConfig(
+        name="lear", params={"alpha_selection": {"l1_ratio": 1.0}}))
+    with pytest.raises(ValueError, match="LARS-IC"):
+        lasso.fit(X, y)

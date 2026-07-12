@@ -65,6 +65,11 @@ class ViewSpec:
     flow_neighbors: tuple[str, ...]
     sched_neighbors: tuple[str, ...]
     ntc_neighbors: tuple[str, ...]
+    # wx_fc_* falls back to the wx_act_* value where weather_forecast has no
+    # data (the pre-~2022 era predates the Open-Meteo forecast archive).
+    # Fallback rows use realized weather as a "perfect forecast" proxy —
+    # standard EPF practice for backtests, but mild look-ahead vs a live run.
+    wx_fc_fallback_actuals: bool = False
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> "ViewSpec":
@@ -89,6 +94,7 @@ class ViewSpec:
             or tuple(b for a, b in REAL_BORDERS if a == region),
             sched_neighbors=_t("sched_neighbors"),
             ntc_neighbors=_t("ntc_neighbors"),
+            wx_fc_fallback_actuals=bool(v.get("wx_fc_fallback_actuals", False)),
         )
 
 
@@ -206,17 +212,29 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     # (realized, lagged-only downstream). MAX is exact: the tables are keyed
     # (timestamp, region, point), so each CASE matches at most one row.
     if spec.weather_zones:
+        wx_keys = [f"{var}_{_safe(z)}_{_safe(p)}"
+                   for z, p, pvars in wx_points for var in pvars]
         for prefix, cte, table in (("wx_fc", "wxf", "weather_forecast"),
                                    ("wx_act", "wxa", "weather_actuals")):
             cols = ",\n            ".join(
                 f"MAX(CASE WHEN region = '{z}' AND point = '{p}' THEN {var} END)"
                 f" AS {prefix}_{var}_{_safe(z)}_{_safe(p)}"
                 for z, p, pvars in wx_points for var in pvars)
-            section(cte, f"""        SELECT timestamp_utc,
+            body = f"""        SELECT timestamp_utc,
             {cols}
         FROM {table}
         WHERE region IN ({_in_list(spec.weather_zones)}) AND {_MINUTE0}
-        GROUP BY timestamp_utc""")
+        GROUP BY timestamp_utc"""
+            if prefix == "wx_fc" and spec.wx_fc_fallback_actuals:
+                # pre-forecast-era fallback: pair each wx_fc column with its
+                # wx_act sibling (wxa joins below; SQL resolves it fine)
+                ctes.append(f"{cte} AS (\n{body}\n    )")
+                joins.append(f"    LEFT JOIN {cte} USING (timestamp_utc)")
+                selects.extend(
+                    f"        COALESCE(wxf.wx_fc_{k}, wxa.wx_act_{k}) AS wx_fc_{k}"
+                    for k in wx_keys)
+            else:
+                section(cte, body)
 
     ddl = "CREATE OR REPLACE TABLE" if materialize else "CREATE OR REPLACE VIEW"
     cte_sql = ",\n    ".join(ctes)

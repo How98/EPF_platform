@@ -97,6 +97,22 @@ def test_view_columns_and_values(db, wx_config):
     assert not [c for c in df.columns if c.startswith(("sched_from", "ntc_from"))]
 
 
+def test_wx_fc_fallback_actuals(db, wx_config):
+    import dataclasses
+    spec = dataclasses.replace(SPEC, wx_fc_fallback_actuals=True)
+    build_feature_view(spec, db_path=db, weather_config=wx_config)
+
+    con = duckdb.connect(str(db), read_only=True)
+    df = con.execute(f"SELECT * FROM {view_name('DK1')}").df()
+    con.close()
+    row0, row1 = df.iloc[0], df.iloc[1]
+
+    assert row0["wx_fc_temperature_2m_dk1_p1"] == 1.0    # fallback to actuals
+    assert row1["wx_fc_temperature_2m_dk1_p1"] == 4.0    # forecast wins when present
+    assert pd.isna(row0["wx_fc_temperature_2m_dk1_p2"])  # neither source has p2@T0
+    assert row1["wx_act_temperature_2m_dk1_p1"] == 99.0  # act columns untouched
+
+
 def test_load_feature_frame_adds_calendar(db, wx_config):
     build_feature_view(SPEC, db_path=db, weather_config=wx_config)
     df = load_feature_frame(T0, T2, SPEC, db_path=db)
@@ -113,6 +129,7 @@ def test_dk1_config_parses():
     assert spec.region == "DK1"
     assert "GB" not in spec.flow_neighbors      # explicitly excluded
     assert set(spec.generation) == {"DK1", "DE_LU", "NO2"}
+    assert spec.wx_fc_fallback_actuals          # pre-2022 era enabled 2026-07-10
 
     cfg = FeatureConfig.from_yaml(config)
     assert cfg.target_col == "price_eur_mwh"    # default kicks in

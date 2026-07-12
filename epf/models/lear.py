@@ -280,6 +280,8 @@ class LEARForecaster(BaseForecaster):
         # (a list makes CV also pick the ratio).
         l1_ratio = alpha_cfg.get("l1_ratio", 1.0)
         cv_folds = int(alpha_cfg.get("cv", 5))
+        lasso_path = (not isinstance(l1_ratio, (list, tuple))
+                      and float(l1_ratio) == 1.0)
         feat_cfg = params.get("feature_handling", {})
 
         # Resolve continuous vs dummy column indices once per fit
@@ -308,16 +310,21 @@ class LEARForecaster(BaseForecaster):
             raise ValueError("LEAR.fit received empty training set after NaN-target drop.")
         
         n_features = X.shape[1]
-        min_rows_per_hour = n_features + 10  # +10 safety margin for AIC
-        min_total_rows = min_rows_per_hour * 24
-        if len(y) < min_total_rows:
-            raise ValueError(
-                f"LEAR.fit: training window too short. "
-                f"Got {len(y)} rows total ({len(y) // 24} per hour); "
-                f"need >= {min_total_rows} ({min_rows_per_hour} per hour) "
-                f"for AIC noise-variance estimation with {n_features} features. "
-                f"Increase evaluation.yaml's min_train_hours / train_window_hours."
-            )
+        # LARS-IC only: AIC noise-variance estimation needs n_h > p per hour.
+        # The elastic-net CV path regularizes p > n by design — no volume gate.
+        if lasso_path:
+            min_rows_per_hour = n_features + 10  # +10 safety margin for AIC
+            min_total_rows = min_rows_per_hour * 24
+            if len(y) < min_total_rows:
+                raise ValueError(
+                    f"LEAR.fit: training window too short for the pure-LASSO "
+                    f"(LARS-IC) path. Got {len(y)} rows total ({len(y) // 24} "
+                    f"per hour); need >= {min_total_rows} ({min_rows_per_hour} "
+                    f"per hour) for AIC noise-variance estimation with "
+                    f"{n_features} features. Increase evaluation.yaml's "
+                    f"min_train_hours / train_window_hours, or set "
+                    f"alpha_selection.l1_ratio < 1.0 (elastic net handles p > n)."
+                )
 
         # Reset state (cold restart per recalibrate())
         self._models.clear()
@@ -327,12 +334,12 @@ class LEARForecaster(BaseForecaster):
         for h in range(24):
             mask = hours == h
             n_h = mask.sum()
-            if n_h <= n_features:
+            if lasso_path and n_h <= n_features:
                 raise ValueError(
                     f"LEAR.fit: hour={h} has only {n_h} rows but the "
-                    f"design matrix has {n_features} features. "
-                    f"(rule of thumb: >= {n_features * 24} total rows = "
-                    f"{n_features * 24 // 24} days minimum)."
+                    f"design matrix has {n_features} features — the LARS-IC "
+                    f"path needs n > p per hour. Use a longer window or "
+                    f"alpha_selection.l1_ratio < 1.0."
                 )
 
             X_h = X[mask]
@@ -350,7 +357,7 @@ class LEARForecaster(BaseForecaster):
             y_scaler = _InvariantScaler().fit(y_h.reshape(-1, 1))
             y_h_scaled = y_scaler.transform(y_h.reshape(-1, 1)).ravel()
 
-            if l1_ratio == 1.0:
+            if lasso_path:
                 # Stage 1: alpha selection on the LARS path (effective p < n_h)
                 ic = LassoLarsIC(criterion=criterion, max_iter=max_iter)
                 ic.fit(X_h_pruned, y_h_scaled)

@@ -20,6 +20,7 @@ from epf.data.entsoe import (
     BORDER_REPORTS,
 )
 from epf.data.weather import WEATHER_COLUMNS, download_all_weather
+from epf.data.fuel import FUEL_COLUMNS, download_fuel_prices
 
 __all__ = [
     "create_database",
@@ -28,6 +29,7 @@ __all__ = [
     "seed_regions",
     "add_entsoe_reports",
     "add_weather",
+    "add_fuel_prices",
     "build_database",
     "table_counts",
     "DATA_TABLES",
@@ -154,6 +156,19 @@ CREATE TABLE IF NOT EXISTS {name} (
 
 SCHEMA_SQL += "".join(_weather_table_sql(t) for t in WEATHER_TABLES.values())
 
+# EU-wide daily series (TTF gas, EUA carbon) — no region key.
+# Kept as its own constant so add_fuel_prices can create it in DBs that
+# predate the fuel schema (idempotent, no migration script needed).
+FUEL_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS fuel_prices (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    series        VARCHAR     NOT NULL,
+    price_eur     DOUBLE,
+    PRIMARY KEY (timestamp_utc, series)
+);"""
+
+SCHEMA_SQL += FUEL_TABLE_SQL
+
 REGION_SEED = [
     ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
     ("DK2",   "10YDK-2--------M", "DK", "Denmark East"),
@@ -178,7 +193,7 @@ DATA_TABLES = [
     "day_ahead_prices", "day_ahead_load_forecast", "total_load",
     "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
     "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
-] + list(WEATHER_TABLES.values())
+] + list(WEATHER_TABLES.values()) + ["fuel_prices"]
 # endregion
 
 
@@ -369,6 +384,23 @@ def add_weather(con: duckdb.DuckDBPyConnection,
     print(f"  {table:32s} +{added:,} rows")
 
 
+def add_fuel_prices(con: duckdb.DuckDBPyConnection,
+                    start_date: str | None = None, end_date: str | None = None,
+                    fuel_df: pd.DataFrame | None = None,
+                    series: list[str] | None = None) -> None:
+    """Download daily fuel/carbon prices from Yahoo Finance (or use a
+    pre-downloaded `fuel_df`) and insert them. `end_date` is exclusive."""
+    con.execute(FUEL_TABLE_SQL)  # DBs created before the fuel schema
+    if fuel_df is None:
+        if start_date is None or end_date is None:
+            raise ValueError("Provide start_date/end_date or a pre-downloaded fuel_df.")
+        fuel_df = download_fuel_prices(start_date, end_date, series=series)
+
+    added = _insert_df(con, "fuel_prices", fuel_df[FUEL_COLUMNS],
+                       ["timestamp_utc", "series"])
+    print(f"  {'fuel_prices':32s} +{added:,} rows")
+
+
 def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     """Row count per table (dim_region + data tables), and print a summary."""
     counts = {}
@@ -391,6 +423,8 @@ def build_database(db_path: Path | str, entsoe_config: ReportConfig,
     add_weather(con, weather_start, weather_end, source="forecast")
     print("\nWeather (actuals):")
     add_weather(con, weather_start, weather_end, source="actuals")
+    print("\nFuel & carbon prices:")
+    add_fuel_prices(con, weather_start, weather_end)
     table_counts(con)
     con.close()
 # endregion
