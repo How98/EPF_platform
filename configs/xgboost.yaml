@@ -1,0 +1,101 @@
+# =============================================================================
+# XGBoost model config for DK1 day-ahead price forecasting.
+#
+# Twin of configs/lightgbm.yaml (run head-to-head for the marginal-gain study).
+# Walk-forward boundaries live in configs/evaluation.yaml; this file holds only
+# XGBoost-specific knobs. Param NAMES differ from LightGBM (eta/min_child_weight/
+# subsample/colsample_bytree/gamma/reg_alpha/reg_lambda).
+# =============================================================================
+
+# region: tuning schedule
+# Retunes only when the test block enters a season with no entry in the
+# best-params store (configs/best_params.yaml); stored seasons are reused
+# without any search. Delete an entry in the app's Hyperparameters tab to retune.
+tuning:
+  n_trials: 150
+  # n_trials: 5 #!debugg
+  sampler: tpe                   # 'tpe' or 'random'
+  sampler_seed: 42
+  validation:
+    method: tail_fraction        # 'tail_fraction' or 'tail_rows'
+    fraction: 0.10               # last 10% of training window
+    # rows: 168                  # used if method=tail_rows
+# endregion
+
+# region: search space
+# Boundaries inclusive. distribution: 'log_uniform', 'uniform', 'int_uniform',
+# 'int_log_uniform'. XGBoost analogues of the LightGBM grid.
+search_space:
+  learning_rate:                 # eta
+    distribution: log_uniform
+    low: 0.01
+    high: 0.3
+  max_depth:
+    distribution: int_uniform
+    low: 4
+    high: 12
+  min_child_weight:              # analogue of min_data_in_leaf
+    distribution: int_log_uniform
+    low: 1
+    high: 200
+  gamma:                         # min split loss
+    distribution: uniform
+    low: 0.0
+    high: 5.0
+  colsample_bytree:              # analogue of feature_fraction
+    distribution: uniform
+    low: 0.5
+    high: 1.0
+  subsample:                     # analogue of bagging_fraction
+    distribution: uniform
+    low: 0.5
+    high: 1.0
+  reg_alpha:                     # L1
+    distribution: log_uniform
+    low: 0.001
+    high: 10.0
+  reg_lambda:                    # L2
+    distribution: log_uniform
+    low: 0.001
+    high: 10.0
+# endregion
+
+# region: fixed XGBoost parameters (not searched)
+fixed_params:
+  objective: reg:absoluteerror   # MAE objective; matches our reporting metric
+  eval_metric: mae               # for early stopping
+  tree_method: hist              # required for native categorical + fast
+  n_estimators: 5000             # upper bound; early stopping decides
+  early_stopping_rounds: 50
+  nthread: 22                    # 9900X has 24 threads; leave headroom for OS
+  verbosity: 0                   # silence per-iteration output
+  seed: 42
+# endregion
+
+# region: feature handling inside prepare_inputs
+# Single source of truth: same artifact as LEAR/LightGBM.
+feature_handling:
+  categorical_columns:
+    - hour_of_day
+    - day_of_week
+    - month
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
+# region: MI feature pre-filter (same rationale as LightGBM)
+feature_filter:
+  top_k: 250               # MI-ranked columns kept (+ protected calendar cols)
+  always_keep:             # fnmatch patterns, never dropped
+    - hour_of_day
+    - day_of_week*
+    - month*
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
+# region: reproducibility
+seed: 42
+# endregion

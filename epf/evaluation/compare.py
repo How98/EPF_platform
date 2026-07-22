@@ -23,6 +23,7 @@ DEFAULT_MODEL_ORDER: tuple[str, ...] = (
     "Naive",
     "LEAR",
     "LightGBM",
+    "XGBoost",
     "DNN",
     "DNN-ens",
 )

@@ -53,7 +53,7 @@ output:
 model:
   # Which model to instantiate. Must be a key in MODEL_REGISTRY in
   # epf/evaluation/orchestrate.py:
-  # 'naive_last_week', 'lear', 'lightgbm', 'dnn'.
+  # 'naive_last_week', 'lear', 'lightgbm', 'xgboost', 'dnn'.
   name: 'lear'
 
   # Wrap the model in the residual-AR correction layer

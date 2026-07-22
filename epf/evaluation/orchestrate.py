@@ -17,6 +17,7 @@ from epf.models.base import ModelConfig, get_forecaster
 from epf.models.residual import DEFAULT_LAGS, ResidualCorrector
 from epf.models.lear import LEARForecaster
 from epf.models.lightgbm_model import LightGBMForecaster
+from epf.models.xgboost_model import XGBoostForecaster
 from epf.models.dnn import DNNForecaster
 from .benchmarks import NaiveLastWeekModel
 from .reports import write_evaluation_result
@@ -30,6 +31,7 @@ MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "naive_last_week": NaiveLastWeekModel,
     "lear":      LEARForecaster,
     "lightgbm":  LightGBMForecaster,
+    "xgboost":   XGBoostForecaster,
     "dnn":       DNNForecaster,
 }
 

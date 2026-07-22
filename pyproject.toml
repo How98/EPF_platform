@@ -23,6 +23,7 @@ ml = [
     "numpy",
     "scikit-learn",
     "lightgbm",
+    "xgboost",
     "torch",
     "optuna",
     "statsmodels",
