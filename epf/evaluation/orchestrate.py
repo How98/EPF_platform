@@ -19,6 +19,7 @@ from epf.models.lear import LEARForecaster
 from epf.models.lightgbm_model import LightGBMForecaster
 from epf.models.xgboost_model import XGBoostForecaster
 from epf.models.dnn import DNNForecaster
+from epf.models.dnn_multi import DNNMultiForecaster
 from .benchmarks import NaiveLastWeekModel
 from .reports import write_evaluation_result
 from .runner import EvaluationResult, ModelProtocol, run_evaluation
@@ -33,6 +34,7 @@ MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
     "lightgbm":  LightGBMForecaster,
     "xgboost":   XGBoostForecaster,
     "dnn":       DNNForecaster,
+    "dnn_multi": DNNMultiForecaster,
 }
 
 

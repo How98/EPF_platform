@@ -222,6 +222,86 @@ layer (`epf/models/residual.py`).
 
 ## Changes made in the recent session(s)
 
+_Latest session (`dnn_multi` partial-day fill + weather/neighbor inputs + MI trim, 2026-07-22):_
+
+Three user-picked improvements to `dnn_multi` (via AskUserQuestion), all in
+`epf/models/dnn_multi.py` + `configs/dnn_multi.yaml`:
+
+- **Partial-day interpolation (was: drop the whole day).** The DK1 artifact
+  loses ~1 evening hour (UTC 21:00/22:00) on 36.5% of days — zero NaN cells,
+  just missing rows — so `_widen_per_day` was throwing away 460/1259 days
+  (~10.4k rows). Now a UTC day with `>= min_hours_per_day` (config, default
+  **20**) of its 24 hours is kept, reindexed to the full 0..23 grid, and its
+  1-2 gaps **time-interpolated**; below the threshold the day is dropped.
+  Retention **63.5% → 99.2%** (verified on the real artifact). On predict the
+  interpolated hours are discarded when scattered back to the real per-row
+  index, so a fabricated hour is never scored. (ponytail ceiling noted: gaps
+  are interior-flanked, so global time-interpolation stays within-day; per-day
+  grouping is the upgrade path if boundary hours 0/23 start dropping.)
+- **Weather + neighbor-country inputs (config-only widening).** `prepare_inputs`
+  already widens any globbed column ×24, so this was a `per_hour_columns` edit:
+  added `wx_fc_*` (64 at-hour weather forecasts, 6 zones × 5 vars), `rf_*` (12
+  neighbor RES forecasts), `load_forecast_*` (6 neighbor load forecasts), plus
+  the existing price/load lags. New `_match_globs` supports **`!` exclusion
+  patterns** (`wx_fc_*` + `!wx_fc_*_lag_*` keeps at-hour forecasts, drops their
+  lag copies). ~87 base → **2110 widened cols**.
+- **MI top-k trim (new `feature_filter` block, adapted for the 24-output head).**
+  2110 widened cols on ~hundreds of day-samples is p ≫ n, so `_mi_select`
+  reuses `base.mi_select_features`/`subset_prepared`, ranking widened features
+  vs the **per-day MEAN price** (the shared 1D-target filter can't take the
+  (n_days,24) y directly). `top_k: 300` + `always_keep` (price lags + calendar
+  one-hots) → **418 kept** (212 weather, 96 price-lag, 61 RES, 26 neighbor
+  load, 22 calendar — weather dominates, so day-mean ranking does NOT
+  underweight it). Recomputed on **season change** only (like the per-row dnn),
+  ~5s each; reused unchanged on predict for schema consistency.
+- **Search space (moderate bump):** `n_layers` high 3 → **4** (wider input →
+  slightly deeper, still Lago-canonical). `n_neurons` ceiling unchanged (1000).
+- Tests: +3 in `tests/test_dnn_multi.py` (negative-glob exclusion, partial-day
+  interpolate-and-keep, MI trim caps the widened schema + predict stays
+  consistent). Suite: **45 passing**. Real artifact untouched (read-only).
+- Not done (deferred): `feature_filter.top_k` (300) and `min_hours_per_day`
+  (20) are first guesses — retune after a full headline run. wx_act (realized
+  weather, lagged) and gen_*/net_flow_* lags are NOT in the globs yet (kept the
+  input to forecasts + price/load lags); add them if a run wants more history.
+
+_Earlier session (multi-output DNN `dnn_multi` revived, 2026-07-22):_
+
+- **New model family `dnn_multi`** (per-day 24-output DNN) added alongside the
+  per-row `dnn` (the per-row one stays). This revives the previously-removed
+  `dnn_multi` but with a **Lago-canonical narrow input** (user decision, chosen
+  over restoring the old "widen every column" design — "more promising based on
+  literature"). Registry + app dropdown wired via `orchestrate.MODEL_REGISTRY`;
+  config auto-loaded from `configs/dnn_multi.yaml`.
+  - **Preprocessing layer built into `prepare_inputs`** (user OK'd a built-in
+    artifact filter): a config-driven fnmatch include-list
+    (`feature_handling.per_hour_columns`) curates the per-day driver set from the
+    550-col artifact, widens each selected per-hour column across the day's 24
+    hours (→ 24 values each), appends per-day calendar (one-hot dow/month +
+    iso_week/is_dst/is_holiday), and predicts the 24-vector of prices. Default
+    curated set (dk1, all day-ahead admissible): `price_eur_mwh_lag_*` (96),
+    `rf_*_mw_dk1` at-hour RES forecasts (72), `load_forecast_mw_dk1_lag_24`,
+    `load_actual_mw_lag_24` → ~238-dim input vs 24×550 for the old design.
+    New zone = edit the globs (same per-region-YAML convention as everything else).
+  - Per-day samples = complete UTC days only (24 contiguous hours; gaps drop the
+    day). The 24 outputs are **scattered back onto the per-row runner contract**
+    (`predict` returns one value per test hour, NaN for dropped partial days), so
+    daily recalibration (`recalibration_step_hours: 24`, already set) gives one
+    day = one test block = one 24-vector prediction. `_widen_per_day` made robust
+    to a 0-complete-day predict block (returns all-NaN instead of raising).
+  - **Modernized** to match current `dnn` (user pick): season-keyed best-params
+    store (`load_best`/`save_best`/`season_of`), `tuning_log_callback` streaming
+    per-trial val MAE, shared `_InvariantScaler` (arcsinh-median) on the
+    continuous widened block only (calendar dummies untouched), global y-scaler.
+    **No MI feature filter** (the curated include-list already narrows the input).
+  - **Optuna `n_trials` 150 → 100** for both `dnn_multi` and the per-row `dnn`
+    (user: "reduce ... to 100 instead of 150"). `dnn_multi` batch-size search
+    lowered (32–256) since it trains on ~hundreds of days, not ~30k rows.
+  - Test: `tests/test_dnn_multi.py` (reshape widen/scatter round-trip, curated
+    glob selection, 0-day predict → NaN).
+  - Not done (deferred, YAGNI): `dnn_multi` not added to `viz.MODEL_COLORS` /
+    `compare.DEFAULT_MODEL_ORDER` (those feed the not-yet-wired cross-model
+    comparison report, not the single-run path).
+
 _Latest session (2020 history extension + LEAR p>n fix, 2026-07-10):_
 
 - **Pre-2022 weather fallback (user decision, supersedes the 2026-07-07

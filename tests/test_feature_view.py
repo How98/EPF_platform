@@ -65,6 +65,9 @@ def db(tmp_path):
         "INSERT INTO weather_actuals (timestamp_utc, region, point, temperature_2m) "
         "VALUES (?, 'DK1', ?, ?)",
         [(T0, "p1", 1.0), (T1, "p1", 99.0)])
+    # fuel: EU-wide daily close at 00:00 only (T0); later hours ffill downstream
+    con.executemany("INSERT INTO fuel_prices VALUES (?, ?, ?)",
+                    [(T0, "ttf_gas", 30.0), (T0, "eua_co2", 65.0)])
     con.close()
     return path
 
@@ -95,6 +98,11 @@ def test_view_columns_and_values(db, wx_config):
     assert "weather_source" not in df.columns             # merge flag is gone
     # empty sched/ntc sections are omitted entirely
     assert not [c for c in df.columns if c.startswith(("sched_from", "ntc_from"))]
+    # fuel: one column per series, daily close lands on the 00:00 row (T0),
+    # NULL at later hours (the fuel_* ffill runs in build_features, not the view)
+    assert row0["fuel_ttf_gas_eur"] == 30.0
+    assert row0["fuel_eua_co2_eur"] == 65.0
+    assert pd.isna(row1["fuel_ttf_gas_eur"])
 
 
 def test_wx_fc_fallback_actuals(db, wx_config):
@@ -141,6 +149,10 @@ def test_dk1_config_parses():
     assert "wx_act_*" not in cfg.future_known_weather
     assert {"wx_fc_*", "wx_act_*"} <= set(cfg.exog_columns_to_lag)
     assert "wx_act_*" in cfg.actuals_lagged_only
+    # fuel prices: lagged-only (in exog + leakage guard, never future-known)
+    assert "fuel_*" in cfg.exog_columns_to_lag
+    assert "fuel_*" in cfg.actuals_lagged_only
+    assert "fuel_*" not in cfg.future_known_cross_border
 
 
 def test_flow_neighbors_default_derivation(tmp_path):

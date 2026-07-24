@@ -13,7 +13,7 @@
 # seasons are reused without any search. Delete an entry in the app's
 # Hyperparameters tab to force a retune.
 tuning:
-  n_trials: 150
+  n_trials: 100
   # n_trials: 5 #!debugg
   sampler: tpe
   sampler_seed: 42

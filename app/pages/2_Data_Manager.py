@@ -8,7 +8,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from epf.ui import DB_PATH, db_exists, run_query, capture_output, live_log
+from epf.ui import DB_PATH, db_exists, run_query, table_columns, capture_output, live_log
 from epf.data.database import (
     create_database, delete_database, empty_database,
     add_entsoe_reports, add_weather, add_fuel_prices, DATA_TABLES,
@@ -72,15 +72,63 @@ def weather_points_df() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def show_counts():
-    rows = []
-    for t in ["dim_region"] + DATA_TABLES:
+# Intrinsically non-daily series: reservoirs are weekly, fuel is business-daily,
+# so "days with no row" is not a gap for them — skip the missing-days flag.
+NON_DAILY = {"water_reservoirs", "fuel_prices"}
+
+
+def _unit_expr(table: str) -> str:
+    """The dimension that identifies one series in a table (zone / border-pair / fuel)."""
+    cols = set(table_columns(table))
+    if {"from_region", "to_region"} <= cols:
+        return "from_region || ' → ' || to_region"
+    if "region" in cols:
+        return "region"
+    if "series" in cols:
+        return "series"
+    return "'(all)'"
+
+
+def coverage():
+    """Per-table summary + per-unit detail. `missing_days` = calendar days with
+    zero rows inside a unit's [from, to] span (cadence-proof: intra-day resolution
+    varies by zone, so we count whole missing days, not hours)."""
+    detail_frames, summary = [], []
+    for t in DATA_TABLES:
         try:
-            n = run_query(f"SELECT COUNT(*) AS n FROM {t}").iloc[0]["n"]
+            u = _unit_expr(t)  # DESCRIBE fails here if the table isn't created yet
+            df = run_query(f"""
+                SELECT {u} AS unit, COUNT(*) AS n_rows,
+                       MIN(timestamp_utc)::DATE AS "from", MAX(timestamp_utc)::DATE AS "to",
+                       date_diff('day', MIN(timestamp_utc)::DATE, MAX(timestamp_utc)::DATE) + 1
+                         - COUNT(DISTINCT timestamp_utc::DATE) AS missing_days
+                FROM {t} GROUP BY unit ORDER BY unit""")
         except Exception:
-            n = None  # table not created yet; a str here breaks Arrow typing
-        rows.append({"table": t, "rows": n})
-    st.dataframe(rows, hide_index=True, width="stretch")
+            df = pd.DataFrame(columns=["unit", "n_rows", "from", "to", "missing_days"])
+        if t in NON_DAILY:
+            df["missing_days"] = pd.NA
+        df.insert(0, "table", t)
+        detail_frames.append(df)
+        summary.append({
+            "table": t,
+            "zones": len(df),
+            "rows": int(df["n_rows"].sum()),
+            "from": df["from"].min() if len(df) else None,
+            "to": df["to"].max() if len(df) else None,
+            "zones w/ gaps": int((df["missing_days"].fillna(0) > 0).sum()),
+        })
+    return pd.DataFrame(summary), pd.concat(detail_frames, ignore_index=True)
+
+
+def show_counts():
+    summary, detail = coverage()
+    st.dataframe(summary, hide_index=True, width="stretch")
+    st.caption("**from/to** = date range in the DB · **zones w/ gaps** = series missing "
+               "≥1 whole day inside their range (→ re-download those windows). "
+               "0 rows / blank dates = nothing downloaded yet. Reservoirs (weekly) and "
+               "fuel (business-daily) don't track daily gaps.")
+    with st.expander("📋 Coverage by zone / border / series (click a column to sort)"):
+        st.dataframe(detail, hide_index=True, width="stretch")
 
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -109,14 +157,43 @@ else:
 if not db_exists():
     st.stop()
 
-# ── ENTSO-E download ───────────────────────────────────────────────────────
-st.header("Download ENTSO-E reports")
 try:
     token = load_api_token()
-    st.caption("ENTSOE_API_TOKEN loaded ✓")
-except Exception as e:
+except Exception:
     token = None
-    st.error(f"{e}  Set ENTSOE_API_TOKEN in `.env` to enable ENTSO-E downloads.")
+
+# ── Download everything ────────────────────────────────────────────────────
+st.header("Download everything")
+st.caption("One window → all ENTSO-E reports (all zones) + both weather sources + "
+           "all fuel series. Upsert is idempotent, so re-running to fill the gaps "
+           "above is safe.")
+a_start, a_end = date_window("all")
+if st.button("Download all", type="primary", disabled=a_end <= a_start):
+    st.caption("Live log:")
+    log = st.empty()
+    with st.spinner("Downloading everything… (progress streams below)"):
+        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+            if token:
+                print("=== ENTSO-E (all reports, all zones) ===")
+                add_entsoe_reports(con, ReportConfig(
+                    api_token=token, zones=tuple(ZONES),
+                    period_start=a_start.isoformat(), period_end=a_end.isoformat()))
+            else:
+                print("!! ENTSO-E skipped: no ENTSOE_API_TOKEN in .env")
+            w_end_incl = (a_end - dt.timedelta(days=1)).isoformat()  # Open-Meteo end is inclusive
+            for src in ("forecast", "actuals"):
+                print(f"\n=== weather: {src} ===")
+                add_weather(con, a_start.isoformat(), w_end_incl, source=src)
+            print("\n=== fuel & carbon ===")
+            add_fuel_prices(con, a_start.isoformat(), a_end.isoformat())
+    st.success("Done. Refresh the page to update the coverage table above.")
+
+# ── ENTSO-E download ───────────────────────────────────────────────────────
+st.header("Download ENTSO-E reports")
+if token:
+    st.caption("ENTSOE_API_TOKEN loaded ✓")
+else:
+    st.error("Set ENTSOE_API_TOKEN in `.env` to enable ENTSO-E downloads.")
 
 reports = st.multiselect("Reports", ALL_REPORTS, default=["day_ahead_prices"])
 zones = st.multiselect("Zones", ZONES, default=ZONES)

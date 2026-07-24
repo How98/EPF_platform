@@ -57,8 +57,8 @@ view:
 # Pre-2022 weather comes from the actuals fallback (wx_fc_fallback_actuals
 # above); needs ENTSO-E + weather-actuals downloads from 2020 in the DB.
 # Rows before actual data coverage die at the no-NaN gate.
-start: "2020-01-01T00:00:00Z"
-end:   "2025-12-31T23:00:00Z"
+start: "2021-01-01T00:00:00Z"
+end:   "2026-07-01T23:00:00Z"
 # endregion
 
 # region: lag specification (hours)
@@ -86,6 +86,12 @@ exog_columns_to_lag:
   - load_forecast_mw_no2
   - "wx_fc_*"
   - "wx_act_*"
+  # EU-wide fuel & carbon prices (fuel_ttf_gas_eur, fuel_eua_co2_eur) — the
+  # marginal-cost drivers of the price. Lagged-only (no future-known entry):
+  # a trading day's close settles after the day-ahead gate. lag_24 is a
+  # ~half-day-optimistic proxy for "yesterday's settle"; drop it to [48,168]
+  # if strict admissibility matters. ponytail: lag_24 kept for wx_act parity.
+  - "fuel_*"
 # endregion
 
 # region: future-known exogenous (read at forecast hour h, no shift —
@@ -170,6 +176,8 @@ actuals_lagged_only:
   - net_flow_no2
   - net_flow_nl
   - net_flow_se3
+  # fuel & carbon prices — settle after the day-ahead gate, so lagged-only
+  - "fuel_*"
 # endregion
 
 # region: which actuals to lag into features (others only guarded above;
@@ -228,4 +236,8 @@ fill_strategies:
   "load_forecast_mw_*":  {method: ffill, max_consecutive_hours: 168}
   "load_actual_mw":      {method: ffill, max_consecutive_hours: 168}
   "gen_*":               {method: ffill, max_consecutive_hours: 168}
+  # daily fuel close -> forward-fill across the day's hours (and over weekends,
+  # <168h) before lagging. Leading NaNs (pre-history) stay NaN -> those rows
+  # drop at the no-NaN gate: EUA/CO2 only starts ~2021-10, so it caps the start.
+  "fuel_*":              {method: ffill, max_consecutive_hours: 168}
 # endregion

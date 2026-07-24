@@ -22,6 +22,7 @@ import pandas as pd
 import yaml
 
 from epf.data.entsoe import REAL_BORDERS
+from epf.data.fuel import FUEL_SERIES
 from epf.data.weather import DEFAULT_CONFIG_PATH, OPEN_METEO_COL_MAP, load_weather_points
 from epf.features.calendar import build_calendar_features
 from epf.ui import DB_PATH
@@ -193,6 +194,19 @@ def _build_sql(spec: ViewSpec, materialize: bool,
         section(name, f"""        SELECT timestamp_utc,
             {ffill_cols}
         FROM {name}_raw""")
+
+    # EU-wide daily fuel & carbon prices, one column per series. Rows exist
+    # only at each series' daily close (00:00 UTC), so 23/24 hours arrive NULL
+    # and the fuel_* fill strategy forward-fills them across the day at build
+    # time (capped, like every other exog). Consumed lagged-only downstream —
+    # a day's close settles after the day-ahead gate, so at-hour would leak.
+    fuel_cols = ",\n            ".join(
+        f"MAX(CASE WHEN series = '{s}' THEN price_eur END) AS fuel_{s}_eur"
+        for s in FUEL_SERIES)
+    section("fuel", f"""        SELECT timestamp_utc,
+            {fuel_cols}
+        FROM fuel_prices
+        GROUP BY timestamp_utc""")
 
     # day-ahead RES forecasts pivoted wide (solar null means zero)
     if spec.res_forecast_zones:

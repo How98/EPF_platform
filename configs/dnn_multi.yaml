@@ -1,0 +1,134 @@
+# =============================================================================
+# dnn_multi — per-day MULTI-OUTPUT DNN (24-vector per day, Lago et al. 2021 §4.5).
+#
+# Sits alongside the per-row `dnn`. One training sample per complete UTC day; a
+# 24-neuron head predicts the whole day at once. Input is a CURATED Lago-canonical
+# vector (not the full artifact): prepare_inputs widens only the per_hour_columns
+# below across the day's 24 hours, then appends per-day calendar.
+#
+# Walk-forward boundaries live in configs/evaluation.yaml (shared). Daily
+# recalibration (recalibration_step_hours: 24) is required so one test block = one
+# day = one 24-vector prediction.
+# =============================================================================
+
+# region: tuning schedule
+# Retunes only when the test block enters a season with no entry in the
+# best-params store (configs/best_params.yaml, key: dnn_multi). Delete an entry
+# in the app's Hyperparameters tab to force a retune.
+tuning:
+  n_trials: 100
+  sampler: tpe
+  sampler_seed: 42
+  validation:
+    method: tail_fraction
+    fraction: 0.10          # tail 10% of DAYS held out for early stopping / Optuna
+# endregion
+
+# region: search space
+search_space:
+  n_layers:
+    distribution: int_uniform
+    low: 2
+    high: 4                 # widened weather/neighbor input -> a bit deeper (Lago DNN)
+  n_neurons:
+    distribution: int_log_uniform
+    low: 50
+    high: 1000
+  learning_rate:
+    distribution: log_uniform
+    low: 1.0e-5
+    high: 1.0e-1
+  dropout_rate:
+    distribution: uniform
+    low: 0.0
+    high: 0.5
+  weight_decay:
+    distribution: log_uniform
+    low: 1.0e-5
+    high: 1.0
+  batch_size:
+    distribution: int_log_uniform
+    low: 32
+    high: 256               # per-DAY samples (~hundreds), not ~30k rows like dnn
+  batch_normalization:
+    distribution: categorical
+    choices: [true, false]
+  activation:
+    distribution: categorical
+    choices: [relu, elu, selu, tanh]
+# endregion
+
+# region: fixed training parameters (not searched)
+training:
+  max_epochs: 1500
+  early_stopping_patience: 40
+  loss: l1
+  optimizer: adam
+  gradient_clip_norm: 1.0
+  num_workers: 0            # in-memory TensorDataset: >0 respawns workers per epoch
+# endregion
+
+# region: ensemble
+ensemble:
+  seeds: [42, 1337, 7, 2024]   # 4-model ensemble; fewer seeds = faster
+# endregion
+
+# region: feature handling (the built-in curated preprocessing layer)
+# per_hour_columns: fnmatch patterns picking the per-day DRIVERS to widen x24.
+#   A pattern prefixed '!' EXCLUDES (applied after includes): e.g. 'wx_fc_*' +
+#   '!wx_fc_*_lag_*' keeps at-hour weather forecasts, drops their lag copies.
+#   Current set = all day-ahead-admissible drivers in the dk1 artifact:
+#     price_eur_mwh_lag_*  historical prices D-1..D-7                (4  -> 96)
+#     load_actual_mw_lag_24  realized load, lagged                   (1  -> 24)
+#     rf_* (at-hour)  neighbor RES forecasts (5 zones)              (12 -> 288)
+#     load_forecast_* (at-hour)  neighbor load forecasts (6 zones)  (6  -> 144)
+#     wx_fc_* (at-hour)  weather forecasts, 6 zones x 5 vars        (64 -> 1536)
+#   ~87 base -> ~2088 widened cols; the MI filter below trims to the informative
+#   ~top-k. New zone/region -> edit these globs (same per-region convention).
+# min_hours_per_day: a UTC day with >= this many of its 24 hours is kept and its
+#   1-2 missing (evening) hours time-interpolated; below it the day is dropped.
+# per_day_columns: taken once per day (from hour 00); one_hot_columns get dummies.
+feature_handling:
+  min_hours_per_day: 20
+  per_hour_columns:
+    - price_eur_mwh_lag_*
+    - load_actual_mw_lag_24
+    - rf_*
+    - "!rf_*_lag_*"
+    - load_forecast_*
+    - "!load_forecast_*_lag_*"
+    - wx_fc_*
+    - "!wx_fc_*_lag_*"
+  per_day_columns:
+    - day_of_week
+    - month
+    - iso_week
+    - is_dst
+    - is_holiday
+  one_hot_columns:
+    - day_of_week
+    - month
+# endregion
+
+# region: MI feature pre-filter (widened-column level)
+# The globs above deliberately over-include (all weather + neighbor forecasts);
+# with ~2088 widened cols on only ~hundreds of day-samples that is p >> n, so an
+# MI top-k trim (ranked vs the per-day MEAN price, on the training slice only)
+# keeps the informative subset. Recomputed on season change, like the per-row dnn.
+# always_keep protects the canonical price lags. top_k: null disables the filter.
+feature_filter:
+  top_k: 300                 # widened cols kept by MI (+ the always_keep set below)
+  always_keep:
+    - price_eur_mwh_lag_*    # all 96 widened price-lag hours (core Lago driver)
+    - day_of_week_*          # per-day calendar one-hots (weekday price effect)
+    - month_*
+    - iso_week
+    - is_dst
+    - is_holiday
+# endregion
+
+# region: compute target / reproducibility
+device: auto               # auto -> CUDA if available, else CPU
+seed: 42
+deterministic: true
+# endregion
