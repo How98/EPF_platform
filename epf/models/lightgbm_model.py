@@ -11,7 +11,8 @@ import pandas as pd
 from optuna.samplers import RandomSampler, TPESampler
 
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
-                             register, tuning_log_callback)
+                             berhu_error, berhu_grad_hess, register,
+                             tuning_log_callback)
 from epf.models.param_store import load_best, save_best, season_of
 
 LOG = logging.getLogger(__name__)
@@ -19,6 +20,38 @@ LOG = logging.getLogger(__name__)
 # Silence Optuna's per-trial INFO logs
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 #endregion
+
+
+# region: Berhu custom objective (self-calibrating reverse-Huber)
+def _lgb_berhu_objective(preds, dataset):
+    return berhu_grad_hess(preds, dataset.get_label())
+
+
+def _lgb_berhu_eval(preds, dataset):
+    return "berhu", berhu_error(preds, dataset.get_label()), False  # lower is better
+
+
+def _lgb_init_scores(feval, y_tr, y_val, offset):
+    """init_score arrays anchoring a custom objective at `offset` (mean y), or
+    (None, None) for a built-in objective that self-centers. LightGBM's predict()
+    does NOT add init_score back, so the caller re-adds `offset` at predict time."""
+    if feval is None:
+        return None, None
+    return np.full(len(y_tr), offset), np.full(len(y_val), offset)
+
+
+def _resolve_lgb_objective(params: dict):
+    """When objective == 'berhu', swap in the custom callable objective, disable
+    LightGBM's built-in metrics and register the Berhu eval so early stopping /
+    Optuna select on the same loss. Returns (params, feval, best_score_metric_key).
+    Any other objective passes through unchanged (LightGBM stores MAE as 'l1')."""
+    p = dict(params)
+    if p.get("objective") == "berhu":
+        p["objective"] = _lgb_berhu_objective
+        p["metric"] = "None"  # built-ins off; feval registers 'berhu'
+        return p, _lgb_berhu_eval, "berhu"
+    return p, None, "l1"
+# endregion
 
 # region: search-space sampler
 def _suggest_param(
@@ -136,6 +169,7 @@ class LightGBMForecaster(BaseForecaster):
         # so we can persist the full retune trace in metadata.yaml.
         self._best_params_history: list[dict[str, Any]] = []
         self._booster: lgb.Booster | None = None
+        self._init_score: float = 0.0  # mean-y anchor for the Berhu custom objective
         self._categorical_cols: list[str] | None = None
         self._feature_schema: tuple[str, ...] | None = None
 
@@ -322,15 +356,23 @@ class LightGBMForecaster(BaseForecaster):
         n_estimators = full_params.pop("n_estimators", 5000)
         early_stop = full_params.pop("early_stopping_rounds", 50)
 
+        full_params, feval, _ = _resolve_lgb_objective(full_params)
+        # A custom objective boosts from 0; anchor it at mean(y) via init_score
+        # so it starts at the price level (added back in _predict_prepared).
+        self._init_score = float(y_tr.mean()) if feval is not None else 0.0
+        init_tr, init_val = _lgb_init_scores(feval, y_tr, y_val, self._init_score)
+
         train_set = lgb.Dataset(
             X_tr, label=y_tr.to_numpy(),
             categorical_feature=cat_cols,
+            init_score=init_tr,
             free_raw_data=False,
         )
         val_set = lgb.Dataset(
             X_val, label=y_val.to_numpy(),
             categorical_feature=cat_cols,
             reference=train_set,
+            init_score=init_val,
             free_raw_data=False,
         )
 
@@ -340,6 +382,7 @@ class LightGBMForecaster(BaseForecaster):
             num_boost_round=n_estimators,
             valid_sets=[val_set],
             valid_names=["val"],
+            feval=feval,
             callbacks=[
                 lgb.early_stopping(stopping_rounds=early_stop, verbose=False),
                 lgb.log_evaluation(period=0),  # silent
@@ -374,16 +417,23 @@ class LightGBMForecaster(BaseForecaster):
         else:
             raise ValueError(f"Unknown sampler {sampler_name!r}")
 
-        # Build datasets once (Optuna trials reuse them)
+        # Build datasets once (Optuna trials reuse them). Same init_score anchor
+        # as the final fit so the tuned val score is on the real prediction scale.
+        _berhu = fixed.get("objective") == "berhu"
+        init_tr, init_val = _lgb_init_scores(
+            _berhu or None, y_tr, y_val, float(y_tr.mean()) if _berhu else 0.0
+        )
         train_set = lgb.Dataset(
             X_tr, label=y_tr.to_numpy(),
             categorical_feature=cat_cols,
+            init_score=init_tr,
             free_raw_data=False,
         )
         val_set = lgb.Dataset(
             X_val, label=y_val.to_numpy(),
             categorical_feature=cat_cols,
             reference=train_set,
+            init_score=init_val,
             free_raw_data=False,
         )
 
@@ -400,7 +450,9 @@ class LightGBMForecaster(BaseForecaster):
                 name: _suggest_param(trial, name, spec)
                 for name, spec in search_space.items()
             }
-            full_params = {**trainable_fixed, **sampled}
+            full_params, feval, metric_key = _resolve_lgb_objective(
+                {**trainable_fixed, **sampled}
+            )
 
             booster = lgb.train(
                 params=full_params,
@@ -408,12 +460,13 @@ class LightGBMForecaster(BaseForecaster):
                 num_boost_round=n_estimators,
                 valid_sets=[val_set],
                 valid_names=["val"],
+                feval=feval,
                 callbacks=[
                     lgb.early_stopping(stopping_rounds=early_stop, verbose=False),
                     lgb.log_evaluation(period=0),
                 ],
             )
-            best_score = booster.best_score["val"]["l1"]  # MAE
+            best_score = booster.best_score["val"][metric_key]  # Berhu (or MAE='l1')
             return float(best_score)
 
         n_trials = int(tune_cfg.get("n_trials", 50))
@@ -439,9 +492,10 @@ class LightGBMForecaster(BaseForecaster):
                 f"predict={len(prep.feature_names)}."
             )
 
+        # Re-add the init_score anchor (LightGBM's predict omits it); 0.0 unless Berhu.
         return self._booster.predict(
             prep.X,
             num_iteration=self._booster.best_iteration,
-        )
+        ) + self._init_score
     # endregion
 # endregion

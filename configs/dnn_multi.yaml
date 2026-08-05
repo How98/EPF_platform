@@ -62,7 +62,7 @@ search_space:
 training:
   max_epochs: 1500
   early_stopping_patience: 40
-  loss: l1
+  loss: berhu                       # self-calibrating reverse-Huber (spikes); 'l1'/'mse' for comparison
   optimizer: adam
   gradient_clip_norm: 1.0
   num_workers: 0            # in-memory TensorDataset: >0 respawns workers per epoch

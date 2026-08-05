@@ -62,8 +62,8 @@ search_space:
 
 # region: fixed XGBoost parameters (not searched)
 fixed_params:
-  objective: reg:absoluteerror   # MAE objective; matches our reporting metric
-  eval_metric: mae               # for early stopping
+  objective: berhu               # self-calibrating reverse-Huber (custom); captures spike magnitude. 'reg:absoluteerror' = old MAE
+  eval_metric: berhu             # early stopping on the same loss ('mae' with the absoluteerror objective)
   tree_method: hist              # required for native categorical + fast
   n_estimators: 5000             # upper bound; early stopping decides
   early_stopping_rounds: 50

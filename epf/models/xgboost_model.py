@@ -20,7 +20,8 @@ import xgboost as xgb
 from optuna.samplers import RandomSampler, TPESampler
 
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
-                             register, tuning_log_callback)
+                             berhu_error, berhu_grad_hess, register,
+                             tuning_log_callback)
 from epf.models.lightgbm_model import (_cast_categorical, _chronological_split,
                                        _suggest_param)
 from epf.models.param_store import load_best, save_best, season_of
@@ -29,6 +30,32 @@ LOG = logging.getLogger(__name__)
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 #endregion
+
+
+# region: Berhu custom objective (self-calibrating reverse-Huber)
+def _xgb_berhu_objective(preds, dtrain):
+    return berhu_grad_hess(preds, dtrain.get_label())
+
+
+def _xgb_berhu_metric(preds, dtrain):
+    return "berhu", berhu_error(preds, dtrain.get_label())
+
+
+def _resolve_xgb_objective(params: dict, y_tr=None):
+    """When objective == 'berhu', strip the string objective/eval_metric and hand
+    back the custom callable objective + metric so early stopping / Optuna select
+    on the same loss. Also anchors base_score at mean(y) — a custom objective
+    otherwise starts boosting from 0.5 and cannot climb to the price level before
+    early stopping. Returns (params, obj, custom_metric); passthrough otherwise."""
+    p = dict(params)
+    if p.get("objective") == "berhu":
+        p.pop("objective")
+        p.pop("eval_metric", None)
+        if y_tr is not None:
+            p.setdefault("base_score", float(np.mean(y_tr)))
+        return p, _xgb_berhu_objective, _xgb_berhu_metric
+    return p, None, None
+# endregion
 
 
 # region: XGBoostForecaster
@@ -215,11 +242,15 @@ class XGBoostForecaster(BaseForecaster):
         dtrain = xgb.DMatrix(X_tr, label=y_tr.to_numpy(), enable_categorical=True)
         dval = xgb.DMatrix(X_val, label=y_val.to_numpy(), enable_categorical=True)
 
+        booster_params, obj, custom_metric = _resolve_xgb_objective(booster_params, y_tr)
         self._booster = xgb.train(
             params=booster_params,
             dtrain=dtrain,
             num_boost_round=n_estimators,
             evals=[(dval, "val")],
+            obj=obj,
+            custom_metric=custom_metric,
+            maximize=False,
             early_stopping_rounds=early_stop,
             verbose_eval=False,
         )
@@ -262,15 +293,21 @@ class XGBoostForecaster(BaseForecaster):
                 name: _suggest_param(trial, name, spec)
                 for name, spec in search_space.items()
             }
+            trial_params, obj, custom_metric = _resolve_xgb_objective(
+                {**trainable_fixed, **sampled}, y_tr
+            )
             booster = xgb.train(
-                params={**trainable_fixed, **sampled},
+                params=trial_params,
                 dtrain=dtrain,
                 num_boost_round=n_estimators,
                 evals=[(dval, "val")],
+                obj=obj,
+                custom_metric=custom_metric,
+                maximize=False,
                 early_stopping_rounds=early_stop,
                 verbose_eval=False,
             )
-            return float(booster.best_score)  # best val MAE
+            return float(booster.best_score)  # best val Berhu (or MAE)
 
         n_trials = int(tune_cfg.get("n_trials", 50))
         study = optuna.create_study(direction="minimize", sampler=sampler)

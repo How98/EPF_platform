@@ -65,12 +65,10 @@ search_space:
 training:
   max_epochs: 1500
   early_stopping_patience: 40       # epochs without val MAE improvement
-  loss: l1                          # 'l1' (MAE) or 'mse' (RMSE)
+  loss: berhu                       # 'berhu' (self-calibrating reverse-Huber, captures spikes), 'l1' (MAE) or 'mse'
   optimizer: adam
   gradient_clip_norm: 1.0           # guard against exploding gradients
-  num_workers: 0                 # in-memory TensorDataset: >0 respawns worker
-                                 # processes EVERY epoch, costing far more than
-                                 # the GPU compute they feed
+  num_workers: 0                 
 # endregion
 
 # region: ensemble

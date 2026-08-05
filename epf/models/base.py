@@ -106,6 +106,65 @@ def subset_prepared(prep: PreparedInputs, keep: list[str]) -> PreparedInputs:
 # endregion
 
 
+# region: Berhu (reverse-Huber) loss — self-calibrating, no tunable threshold
+# Residuals up to the median absolute residual keep the L1 penalty (good median
+# calibration on ordinary hours); larger residuals — the price spikes — get a
+# quadratic penalty so the model stops shrinking their magnitude. The transition
+# delta = median(|residual|) is recomputed from the residuals on every call
+# (each SGD batch / each boosting round), so it auto-calibrates to the current
+# error scale and shrinks as the fit improves. No magic numbers.
+
+def _berhu_delta(abs_e: np.ndarray) -> float:
+    """Self-calibrating transition point: the median absolute residual."""
+    return float(np.median(abs_e))
+
+
+def berhu_grad_hess(pred: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Gradient and Hessian of the Berhu loss for GBDT custom objectives
+    (LightGBM/XGBoost). The Hessian is the quadratic-region curvature 1/delta
+    *everywhere* — this keeps Newton leaf steps in target (price) units so the
+    booster climbs to the price level immediately and needs no init/base score;
+    delta auto-calibrates from the current residuals each boosting round."""
+    e = pred - y
+    abs_e = np.abs(e)
+    delta = _berhu_delta(abs_e)
+    if delta <= 0.0:  # degenerate (near-perfect fit) -> plain L1 step
+        return np.sign(e), np.ones_like(e)
+    grad = np.where(abs_e <= delta, np.sign(e), e / delta)
+    hess = np.full_like(e, 1.0 / delta)
+    return grad, hess
+
+
+def berhu_error(pred: np.ndarray, y: np.ndarray) -> float:
+    """Mean Berhu loss — the self-consistent model-selection metric to pair with
+    `berhu_grad_hess` (tree early stopping / Optuna objective)."""
+    e = pred - y
+    abs_e = np.abs(e)
+    delta = _berhu_delta(abs_e)
+    if delta <= 0.0:
+        return float(np.mean(abs_e))
+    quad = (e * e + delta * delta) / (2.0 * delta)
+    return float(np.mean(np.where(abs_e <= delta, abs_e, quad)))
+
+
+def berhu_torch(pred, target):
+    """Berhu loss for the DNN families. Autograd supplies the gradient; delta is
+    detached so it acts as a constant scale (its own gradient is meaningless).
+    `torch` is imported lazily so `base` stays importable without the [ml] extra."""
+    import torch
+
+    e = pred - target
+    abs_e = e.abs()
+    # torch.quantile(.5) interpolates like np.median; torch.median would take the
+    # lower median, giving the DNN a different delta than the GBDT objectives.
+    delta = torch.quantile(abs_e, 0.5).detach()
+    if delta <= 0:  # degenerate batch -> plain L1
+        return abs_e.mean()
+    quad = (e * e + delta * delta) / (2.0 * delta)
+    return torch.where(abs_e <= delta, abs_e, quad).mean()
+# endregion
+
+
 # region: abstract base class
 class BaseForecaster(ABC):
     """Abstract contract every model family implements: prepare_inputs -> fit ->

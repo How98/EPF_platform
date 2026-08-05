@@ -22,11 +22,26 @@ from optuna.samplers import RandomSampler, TPESampler
 from torch.utils.data import DataLoader, TensorDataset
 
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
-                             register, tuning_log_callback)
+                             berhu_torch, register, tuning_log_callback)
 from epf.models.lear import _InvariantScaler  # shared variance-stabilising scaler
 from epf.models.param_store import load_best, save_best, season_of
 
 LOG = logging.getLogger(__name__)
+
+
+def _resolve_loss(name: str):
+    """Map the config `training.loss` key to a callable(pred, target) -> scalar.
+    'berhu' is the self-calibrating reverse-Huber (default); 'l1'/'mse' kept for
+    comparison. The chosen loss also drives early stopping / Optuna selection, so
+    training and model selection stay consistent (else pure-MAE selection would
+    re-pick the magnitude-shrinking fit that Berhu is meant to correct)."""
+    if name == "l1":
+        return nn.L1Loss()
+    if name == "mse":
+        return nn.MSELoss()
+    if name == "berhu":
+        return berhu_torch
+    raise ValueError(f"Unknown training.loss {name!r} (use 'berhu', 'l1' or 'mse').")
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 # endregion
@@ -210,7 +225,7 @@ def _train_one(
         lr=float(hyperparams["learning_rate"]),
         weight_decay=float(hyperparams["weight_decay"]),
     )
-    loss_fn = nn.L1Loss() if training.get("loss", "l1") == "l1" else nn.MSELoss()
+    loss_fn = _resolve_loss(training.get("loss", "l1"))
     grad_clip = float(training.get("gradient_clip_norm", 0.0))
 
     bs = int(hyperparams["batch_size"])
@@ -250,10 +265,10 @@ def _train_one(
         model.eval()
         with torch.no_grad():
             val_pred = model(X_val_t)
-            val_mae = nn.functional.l1_loss(val_pred, y_val_t).item()
+            val_score = loss_fn(val_pred, y_val_t).item()  # same loss selects the checkpoint
 
-        if val_mae < best_val - 1e-6:
-            best_val = val_mae
+        if val_score < best_val - 1e-6:
+            best_val = val_score
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             epochs_no_improve = 0
         else:

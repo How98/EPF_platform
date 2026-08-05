@@ -29,6 +29,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
                              mi_select_features, register, subset_prepared,
                              tuning_log_callback)
+from epf.models.dnn import _resolve_loss  # shared config-loss resolver (incl. Berhu)
 from epf.models.lear import _InvariantScaler  # shared variance-stabilising scaler
 from epf.models.param_store import load_best, save_best, season_of
 
@@ -277,7 +278,7 @@ def _train_one(
         lr=float(hyperparams["learning_rate"]),
         weight_decay=float(hyperparams["weight_decay"]),
     )
-    loss_fn = nn.L1Loss() if training.get("loss", "l1") == "l1" else nn.MSELoss()
+    loss_fn = _resolve_loss(training.get("loss", "l1"))
     grad_clip = float(training.get("gradient_clip_norm", 0.0))
 
     bs = int(hyperparams["batch_size"])
@@ -316,10 +317,10 @@ def _train_one(
 
         model.eval()
         with torch.no_grad():
-            val_mae = nn.functional.l1_loss(model(X_val_t), y_val_t).item()
+            val_score = loss_fn(model(X_val_t), y_val_t).item()  # same loss selects the checkpoint
 
-        if val_mae < best_val - 1e-6:
-            best_val = val_mae
+        if val_score < best_val - 1e-6:
+            best_val = val_score
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             epochs_no_improve = 0
         else:

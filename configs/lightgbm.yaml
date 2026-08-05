@@ -69,8 +69,8 @@ search_space:
 # region: fixed LightGBM parameters (not searched)
 # These don't change across trials or recalibrations.
 fixed_params:
-  objective: regression_l1       # MAE objective; matches our reporting metric
-  metric: mae                    # for early stopping
+  objective: berhu               # self-calibrating reverse-Huber (custom); captures spike magnitude. 'regression_l1' = old MAE
+  metric: berhu                  # early stopping on the same loss ('mae' with the l1 objective)
   boosting_type: gbdt
   n_estimators: 5000             # upper bound; early stopping decides
   early_stopping_rounds: 50

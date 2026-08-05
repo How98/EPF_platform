@@ -1,105 +1,47 @@
-dnn:
-  dk1:
-    spring:
-      params:
-        activation: elu
-        batch_normalization: false
-        batch_size: 553
-        dropout_rate: 0.42797882163089573
-        learning_rate: 0.001245304785708777
-        n_layers: 3
-        n_neurons: 281
-        weight_decay: 0.00010368396220999738
-      tuned_at: '2026-07-22T23:20:32+00:00'
-    summer:
-      params:
-        activation: relu
-        batch_normalization: true
-        batch_size: 996
-        dropout_rate: 0.31080745154083544
-        learning_rate: 0.002933059627315448
-        n_layers: 3
-        n_neurons: 609
-        weight_decay: 0.001202913382773251
-      tuned_at: '2026-07-23T00:10:00+00:00'
-    winter:
-      params:
-        activation: relu
-        batch_normalization: true
-        batch_size: 387
-        dropout_rate: 0.1508409042396888
-        learning_rate: 0.002277363886853403
-        n_layers: 3
-        n_neurons: 267
-        weight_decay: 0.0018941579400012566
-      tuned_at: '2026-07-22T22:44:05+00:00'
 dnn_multi:
   dk1:
     spring:
       params:
-        activation: selu
-        batch_normalization: false
-        batch_size: 56
-        dropout_rate: 0.19504007115632424
-        learning_rate: 0.00017178451307544714
-        n_layers: 2
-        n_neurons: 559
-        weight_decay: 5.5140965173236246e-05
-      tuned_at: '2026-07-22T20:07:21+00:00'
+        activation: elu
+        batch_normalization: true
+        batch_size: 72
+        dropout_rate: 0.002040082128482751
+        learning_rate: 0.002519705462549952
+        n_layers: 4
+        n_neurons: 237
+        weight_decay: 1.3911141352833428e-05
+      tuned_at: '2026-07-24T14:00:14+00:00'
     summer:
       params:
-        activation: elu
+        activation: tanh
         batch_normalization: false
-        batch_size: 45
-        dropout_rate: 0.19751134621915775
-        learning_rate: 0.00016266284599867757
-        n_layers: 2
-        n_neurons: 874
-        weight_decay: 0.0007335405081774581
-      tuned_at: '2026-07-22T20:17:16+00:00'
+        batch_size: 33
+        dropout_rate: 0.1851756849985992
+        learning_rate: 0.0004905686645322465
+        n_layers: 3
+        n_neurons: 518
+        weight_decay: 0.0006953202889635698
+      tuned_at: '2026-07-24T14:11:14+00:00'
     winter:
       params:
         activation: elu
         batch_normalization: true
-        batch_size: 33
-        dropout_rate: 0.2391799830270153
-        learning_rate: 3.9895249763052e-05
+        batch_size: 231
+        dropout_rate: 0.2104838167444662
+        learning_rate: 0.0005235017546963859
         n_layers: 4
-        n_neurons: 806
-        weight_decay: 0.0015350741334813605
-      tuned_at: '2026-07-22T19:51:49+00:00'
-xgboost:
-  dk1:
-    spring:
-      params:
-        colsample_bytree: 0.99865281817408
-        gamma: 1.8655588022530256
-        learning_rate: 0.05140465556852982
-        max_depth: 4
-        min_child_weight: 200
-        reg_alpha: 0.0029522038585630297
-        reg_lambda: 0.9582179557221789
-        subsample: 0.5400257092852322
-      tuned_at: '2026-07-22T21:30:29+00:00'
-    summer:
-      params:
-        colsample_bytree: 0.5383153974225225
-        gamma: 4.36826393779113
-        learning_rate: 0.05094500520890282
-        max_depth: 5
-        min_child_weight: 46
-        reg_alpha: 0.002703949001330825
-        reg_lambda: 0.018078305560673972
-        subsample: 0.9758847034622099
-      tuned_at: '2026-07-22T21:51:11+00:00'
+        n_neurons: 926
+        weight_decay: 1.703180110352292e-05
+      tuned_at: '2026-07-24T13:55:19+00:00'
+lightgbm:
+  default:
     winter:
       params:
-        colsample_bytree: 0.6530450973747
-        gamma: 3.066403518173771
-        learning_rate: 0.022499404703119452
-        max_depth: 12
-        min_child_weight: 190
-        reg_alpha: 7.592218917329918
-        reg_lambda: 0.020924266961615604
-        subsample: 0.762096847008683
-      tuned_at: '2026-07-22T21:05:17+00:00'
+        learning_rate: 0.1817571103910839
+      tuned_at: '2026-07-24T14:37:19+00:00'
+xgboost:
+  default:
+    winter:
+      params:
+        learning_rate: 0.1817571103910839
+      tuned_at: '2026-07-24T14:37:18+00:00'
