@@ -31,7 +31,6 @@ METRICS_FILE     = "metrics.yaml"
 METADATA_FILE    = "metadata.yaml"
 LJUNG_BOX_FILE   = "ljung_box.csv"
 
-# region: write
 def write_evaluation_result(
     result: EvaluationResult,
     cfg: WalkForwardConfig,
@@ -39,9 +38,7 @@ def write_evaluation_result(
     run_id: str | None = None,
     model: Any | None = None,
 ) -> Path:
-    """
-    Persist an EvaluationResult to disk under a per-run directory.
-    """
+    """Persist an EvaluationResult under results/{model}_{run_id}/."""
     if run_id is None:
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
@@ -81,15 +78,10 @@ def write_evaluation_result(
         FORECASTS_FILE, PER_BLOCK_FILE, METRICS_FILE, METADATA_FILE,
     )
     return out_dir
-# endregion
 
 
-# region: load (round-trip for Phase 6)
 def load_evaluation_result(run_dir: Path | str) -> EvaluationResult:
-    """
-    Inverse of `write_evaluation_result`. Reads the four files back
-    into an `EvaluationResult`.
-    """
+    """Inverse of `write_evaluation_result`."""
     run_dir = Path(run_dir)
     if not run_dir.is_dir():
         raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
@@ -131,10 +123,8 @@ def load_evaluation_result(run_dir: Path | str) -> EvaluationResult:
         per_block_metrics=per_block,
         model_name=model_name,
     )
-# endregion
 
 
-# region: internals
 def _ljung_box_table(forecasts: pd.DataFrame) -> pd.DataFrame | None:
     """Long-format Ljung-Box table over the run's test residuals, one block
     per prediction column ('before' correction = y_pred_base, 'after' = y_pred).
@@ -263,4 +253,3 @@ def _yaml_safe(value: Any) -> Any:
     if is_dataclass(value) and not isinstance(value, type):
         return _yaml_safe(asdict(value))
     return repr(value)
-# endregion

@@ -7,20 +7,26 @@ name = "epf"
 version = "0.1.0"
 description = "Day-ahead electricity price forecasting — ENTSO-E/Open-Meteo pipeline, DuckDB, Streamlit app, models"
 requires-python = ">=3.12"
+# Core = data pipeline + feature build + the data-browsing app pages.
+# `holidays` and `numpy` are imported by epf.features / epf.data paths, so a
+# base install must be able to build a feature artifact.
 dependencies = [
     "duckdb",
     "pandas",
+    "numpy",
     "pyarrow",
     "requests",
     "lxml",
     "PyYAML",
     "python-dotenv",
     "streamlit",
+    "holidays",
 ]
 
 [project.optional-dependencies]
+# Modelling + evaluation/analysis, including the app's Forecasts page
+# (matplotlib/scipy/statsmodels back the figures and the DM test).
 ml = [
-    "numpy",
     "scikit-learn",
     "lightgbm",
     "xgboost",
@@ -29,7 +35,6 @@ ml = [
     "statsmodels",
     "scipy",
     "matplotlib",
-    "holidays",
 ]
 dev = ["pytest"]
 

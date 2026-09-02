@@ -16,8 +16,8 @@ from epf.models.dnn_multi import DNNMultiForecaster
 @pytest.fixture(autouse=True)
 def _no_store(monkeypatch):
     """Keep the season store out of tests: always tune, never persist."""
-    monkeypatch.setattr("epf.models.dnn_multi.load_best", lambda *a, **k: None)
-    monkeypatch.setattr("epf.models.dnn_multi.save_best", lambda *a, **k: None)
+    monkeypatch.setattr("epf.models.base.load_best", lambda *a, **k: None)
+    monkeypatch.setattr("epf.models.base.save_best", lambda *a, **k: None)
 
 
 def _artifact(n_days=20, seed=0):

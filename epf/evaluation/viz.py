@@ -5,29 +5,13 @@ import logging
 from pathlib import Path
 from typing import Mapping, Sequence
 import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 import numpy as np
 import pandas as pd
+from .palette import MODEL_COLORS, color_for, ordered_models
 from .reports import EvaluationResult
 
 LOG = logging.getLogger(__name__)
 
-
-# region: style and palette
-BASE_BLACK     = "#000000"
-BASE_ORANGE    = "#E69F00"
-BASE_SKY_BLUE  = "#56B4E9"
-BASE_GREEN     = "#009E73"
-BASE_YELLOW    = "#F0E442"  
-BASE_BLUE      = "#0072B2"
-BASE_VERMILION = "#D55E00"
-MODEL_COLORS: dict[str, str] = {
-    "Naive":    "#888888",          # neutral grey, signals "baseline"
-    "LEAR":     BASE_ORANGE,
-    "LightGBM": BASE_GREEN,
-    "DNN":      BASE_SKY_BLUE,
-    "DNN-ens":  BASE_VERMILION,
-}
 
 def _apply_style() -> None:
     """
@@ -73,12 +57,8 @@ def _save(fig: plt.Figure, out_dir: Path, stem: str) -> tuple[Path, Path]:
     plt.close(fig)
     return pdf_path, png_path
 
-def _ordered_models(present: Sequence[str]) -> list[str]:
-    """Filter MODEL_COLORS keys to those present, preserving order."""
-    return [m for m in MODEL_COLORS if m in present]
-# endregion
+_ordered_models = ordered_models  # re-exported for the analysis script
 
-# region: DM heatmap
 def figure_dm_heatmap(
     matrices: Mapping[str, pd.DataFrame],
     out_dir: Path,
@@ -182,9 +162,7 @@ def figure_dm_heatmap(
     cbar.set_ticklabels(tick_labels)
 
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 2 — MAE per hour and per quarter
 def figure_mae_per_hour_quarter(
     seg_df: pd.DataFrame,
     out_dir: Path,
@@ -205,7 +183,7 @@ def figure_mae_per_hour_quarter(
 
     # Hour-of-day panel.
     hour = mae[mae["segment_type"] == "hour_of_day"]
-    for model in models:
+    for i, model in enumerate(models):
         d = (
             hour[hour["model"] == model]
             .sort_values("segment_value")
@@ -214,7 +192,7 @@ def figure_mae_per_hour_quarter(
             d["segment_value"].astype(int).to_numpy(),
             d["value"].to_numpy(),
             label=model,
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             linewidth=1.6 if model != "Naive" else 1.2,
             linestyle="-" if model != "Naive" else "--",
             marker="o" if model != "Naive" else None,
@@ -247,7 +225,7 @@ def figure_mae_per_hour_quarter(
             x_base + (i - (n_bars - 1) / 2) * bar_w,
             pivot[model].to_numpy(),
             width=bar_w,
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             label=model,
         )
     ax_quarter.set_xticks(x_base)
@@ -255,21 +233,8 @@ def figure_mae_per_hour_quarter(
     ax_quarter.set_xlabel("Quarter")
     ax_quarter.set_ylabel("MAE (€/MWh)")
     ax_quarter.set_title("MAE by quarter (ML models)")
-    handles_seen: dict = {}
-    for ax_obj in (ax_hour, ax_quarter):
-        for h, lbl in zip(*ax_obj.get_legend_handles_labels()):
-            if lbl not in handles_seen:
-                handles_seen[lbl] = h
-    # fig.legend(
-    #     handles=list(handles_seen.values()),
-    #     labels=list(handles_seen.keys()),
-    #     loc="outside lower center", ncol=5, frameon=False,
-    # )
-
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 2b — MAE per day of week
 def figure_mae_per_day_of_week(
     seg_df: pd.DataFrame,
     out_dir: Path,
@@ -306,7 +271,7 @@ def figure_mae_per_day_of_week(
             x_base + (i - (n_bars - 1) / 2) * bar_w,
             pivot[model].to_numpy(),
             width=bar_w,
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             label=model,
         )
 
@@ -321,9 +286,7 @@ def figure_mae_per_day_of_week(
     ax.legend(loc="upper right", frameon=False, ncol=2)
 
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 3 — MAE per block (timeline)
 def figure_mae_per_block(
     results: Mapping[str, EvaluationResult],
     spike_blocks: set[int],
@@ -333,8 +296,8 @@ def figure_mae_per_block(
 ) -> tuple[Path, Path]:
     """
     Timeline of per-block MAE for each model. Spike blocks
-    are highlighted with a faint red shaded band so the cold-snap
-    weeks are visible at a glance.The naive series is plotted but auto-clipped 
+    are highlighted with a faint red shaded band so the volatile stretches
+    are visible at a glance. The naive series is plotted but auto-clipped.
     """
     models = _ordered_models(list(results))
 
@@ -344,7 +307,7 @@ def figure_mae_per_block(
     for b in sorted(spike_blocks):
         ax.axvspan(b - 0.5, b + 0.5, color="#D55E00", alpha=0.10, linewidth=0)
 
-    for model in models:
+    for i, model in enumerate(models):
         block_df = results[model].per_block_metrics
         if "mae" not in block_df.columns:
             LOG.warning("'mae' not in per_block_metrics for %s; skipping", model)
@@ -354,24 +317,22 @@ def figure_mae_per_block(
             d.index.to_numpy(),
             d["mae"].to_numpy(),
             label=model,
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             linewidth=1.4 if model != "Naive" else 1.0,
             linestyle="-" if model != "Naive" else "--",
             alpha=0.95 if model != "Naive" else 0.7,
             marker="o", markersize=2.5,
         )
 
-    ax.set_xlabel("Block ID (weekly units)")
+    ax.set_xlabel("Recalibration block ID")
     ax.set_ylabel("Block MAE (€/MWh)")
-    ax.set_title("Per-block MAE timeline (spike weeks shaded)")
+    ax.set_title("Per-block MAE timeline (spike blocks shaded)")
     fig.legend(
         loc="outside lower center", ncol=5, frameon=False,
     )
 
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 4 — residual vs price quantile
 def figure_residual_vs_price_quantile(
     diag_df: pd.DataFrame,
     out_dir: Path,
@@ -401,7 +362,7 @@ def figure_residual_vs_price_quantile(
             x_base + (i - (n_bars - 1) / 2) * bar_w,
             d["res_mean"].to_numpy(),
             width=bar_w,
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             label=model,
         )
 
@@ -416,9 +377,7 @@ def figure_residual_vs_price_quantile(
     )
 
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 5 — residual histograms
 def figure_residual_histograms(
     results: Mapping[str, EvaluationResult],
     out_dir: Path,
@@ -454,13 +413,13 @@ def figure_residual_histograms(
     if n == 1:
         axes = [axes]
 
-    for ax, model in zip(axes, models):
+    for i, (ax, model) in enumerate(zip(axes, models)):
         r = per_model[model]
         ax.hist(
             r,
             bins=bins,
             range=(x_lo, x_hi),
-            color=MODEL_COLORS[model],
+            color=color_for(model, i),
             edgecolor="white",
             linewidth=0.3,
         )
@@ -477,9 +436,7 @@ def figure_residual_histograms(
     )
 
     return _save(fig, out_dir, stem)
-# endregion
 
-# region: figure 6 — spike-week residuals (violin)
 def figure_spike_residuals(
     results: Mapping[str, EvaluationResult],
     spike_blocks: set[int],
@@ -488,8 +445,8 @@ def figure_spike_residuals(
     stem: str = "spike_residuals",
 ) -> tuple[Path, Path]:
     """
-    Violin-with-median plot of residuals on spike weeks only, side
-    by side per model. The asymmetric upward skew shows as the wide upper bell of each violin.
+    Violin-with-median plot of residuals on spike blocks only, side by side
+    per model. The asymmetric upward skew shows as the wide upper bell.
     """
     models = _ordered_models(list(results))
 
@@ -512,8 +469,8 @@ def figure_spike_residuals(
         widths=0.78,
     )
     # Color each violin body by its model.
-    for body, model in zip(parts["bodies"], models):
-        body.set_facecolor(MODEL_COLORS[model])
+    for i, (body, model) in enumerate(zip(parts["bodies"], models)):
+        body.set_facecolor(color_for(model, i))
         body.set_edgecolor("black")
         body.set_alpha(0.75)
         body.set_linewidth(0.6)
@@ -540,11 +497,10 @@ def figure_spike_residuals(
     ax.set_xticks(range(len(models)))
     ax.set_xticklabels(models)
     ax.set_xlabel("Model")
-    ax.set_ylabel(r"Spike-week residual $\;y_{\rm true} - \hat{y}\;$ (€/MWh)")
+    ax.set_ylabel(r"Spike-block residual $\;y_{\rm true} - \hat{y}\;$ (€/MWh)")
     ax.set_title(
-        f"Residual distributions on {len(spike_blocks)} spike weeks "
+        f"Residual distributions on {len(spike_blocks)} spike blocks "
         f"(top 25% volatility)"
     )
 
     return _save(fig, out_dir, stem)
-# endregion

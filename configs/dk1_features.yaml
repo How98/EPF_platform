@@ -3,7 +3,6 @@
 #
 # To model another bidding zone, copy this file to <region>_features.yaml and
 # adjust the zones/columns; nothing region-specific is hardcoded in the code.
-# (configs/features.yaml is the pre-rework DK1 reference and is not used.)
 #
 # The `view:` section drives epf/features/feature_view.py (the SQL view over
 # energy.duckdb); the rest drives epf/features/build_features.py (the parquet
@@ -19,7 +18,7 @@
 
 region: DK1
 
-# region: feature view inputs (vw_dk1_hourly_features)
+# feature view inputs (vw_dk1_hourly_features)
 view:
   holiday_country: DK
   local_tz: Europe/Copenhagen
@@ -49,9 +48,8 @@ view:
             geothermal, hydro_pumped, hydro_river, hydro_reservoir, nuclear,
             other_renewable, solar, waste, wind_offshore, wind_onshore]
     NO2: [hydro_pumped, hydro_river, hydro_reservoir, waste, wind_onshore]
-# endregion
 
-# region: build window & artifact
+# build window & artifact
 # target_col defaults to price_eur_mwh; output_path to
 # data/features/features_<region>_hourly.parquet.
 # Pre-2022 weather comes from the actuals fallback (wx_fc_fallback_actuals
@@ -59,17 +57,15 @@ view:
 # Rows before actual data coverage die at the no-NaN gate.
 start: "2021-01-01T00:00:00Z"
 end:   "2026-07-01T23:00:00Z"
-# endregion
 
-# region: lag specification (hours)
+# lag specification (hours)
 price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
 load_lags_h:  [24, 48, 168]          # daily + weekly seasonality
 gen_lags_h:   [24, 168]              # daily + weekly seasonality
 flow_lags_h:  [24]                   # net flows are realized; daily lag suffices
 exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
-# endregion
 
-# region: exogenous to lag. Load/RES forecasts: target + strongest neighbors
+# exogenous to lag. Load/RES forecasts: target + strongest neighbors
 # DE_LU, NO2 only (other zones stay at-hour — weaker coupling, lagging them
 # adds noise). Weather: every point of every weather zone, both sources;
 # wx_act_* gets NO at-hour passthrough (absent from future_known_weather and
@@ -92,9 +88,8 @@ exog_columns_to_lag:
   # ~half-day-optimistic proxy for "yesterday's settle"; drop it to [48,168]
   # if strict admissibility matters. ponytail: lag_24 kept for wx_act parity.
   - "fuel_*"
-# endregion
 
-# region: future-known exogenous (read at forecast hour h, no shift —
+# future-known exogenous (read at forecast hour h, no shift —
 # published before day-ahead gate closure)
 future_known_load_forecasts:
   - load_forecast_mw_dk1
@@ -121,7 +116,7 @@ future_known_res_forecasts:
   - rf_wind_onshore_mw_se3
 
 # Scheduled flows / NTC excluded from features: publication gaps wipe out
-# training data via the no-NaN gate (see features.yaml history notes).
+# training data via the no-NaN gate (see docs/project_context.md).
 future_known_cross_border: []
 
 # Weather at the forecast hour: forecast source only (Open-Meteo issues day-d
@@ -129,9 +124,8 @@ future_known_cross_border: []
 # hour h is unknowable day-ahead.
 future_known_weather:
   - "wx_fc_*"
-# endregion
 
-# region: actuals — only ever consumed via lags (leakage guard list)
+# actuals — only ever consumed via lags (leakage guard list)
 actuals_lagged_only:
   - price_eur_mwh        # target
   - load_actual_mw
@@ -178,9 +172,8 @@ actuals_lagged_only:
   - net_flow_se3
   # fuel & carbon prices — settle after the day-ahead gate, so lagged-only
   - "fuel_*"
-# endregion
 
-# region: which actuals to lag into features (others only guarded above;
+# which actuals to lag into features (others only guarded above;
 # structural near-zeros and sparse columns pruned — Lago §4.2)
 load_columns_to_lag:
   - load_actual_mw
@@ -215,9 +208,8 @@ flow_columns_to_lag:
   - net_flow_no2
   - net_flow_nl
   - net_flow_se3
-# endregion
 
-# region: calendar passthrough (built by epf/features/calendar.py)
+# calendar passthrough (built by epf/features/calendar.py)
 calendar_passthrough:
   - hour_of_day
   - day_of_week
@@ -225,9 +217,8 @@ calendar_passthrough:
   - iso_week
   - is_dst
   - is_holiday
-# endregion
 
-# region: null-fill strategy (per-group, applied BEFORE lags; ffill capped so
+# null-fill strategy (per-group, applied BEFORE lags; ffill capped so
 # multi-week publication gaps are never fabricated — 168h cap per Lago §3.4)
 fill_strategies:
   "net_flow_*":          {method: ffill, max_consecutive_hours: 168}
@@ -240,4 +231,3 @@ fill_strategies:
   # <168h) before lagging. Leading NaNs (pre-history) stay NaN -> those rows
   # drop at the no-NaN gate: EUA/CO2 only starts ~2021-10, so it caps the start.
   "fuel_*":              {method: ffill, max_consecutive_hours: 168}
-# endregion

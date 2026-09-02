@@ -18,7 +18,6 @@ LOG = logging.getLogger(__name__)
 LossType = Literal["squared", "absolute"]
 
 
-# region: constants
 DEFAULT_MODEL_ORDER: tuple[str, ...] = (
     "Naive",
     "LEAR",
@@ -28,12 +27,10 @@ DEFAULT_MODEL_ORDER: tuple[str, ...] = (
     "DNN-ens",
 )
 
-# Peak window for DK1 (CET local). 17:00-21:00 
+# Evening peak for DK1, local CET: the hours 17:00-21:59.
 PEAK_HOURS_LOCAL: tuple[int, ...] = (17, 18, 19, 20, 21)
 DK1_TIMEZONE = "Europe/Copenhagen"
-# endregion
 
-# region: result loading helpers
 def build_naive_result_from_peer(
     peer: EvaluationResult,
     naive_name: str = "Naive",
@@ -108,12 +105,10 @@ def assert_aligned(results: Mapping[str, EvaluationResult]) -> None:
         ):
             raise ValueError(
                 f"`y_true` mismatch between '{name}' and reference "
-                f"'{ref_name}'. Phase 4 should produce identical "
-                f"targets across runs."
+                f"'{ref_name}'. Runs over the same window must share "
+                f"identical targets."
             )
-# endregion
 
-# region: pairwise DM-test matrix
 def pairwise_dm_matrix(
     results: Mapping[str, EvaluationResult],
     loss: LossType = "squared",
@@ -163,9 +158,7 @@ def pairwise_dm_matrix(
             matrix[i, j] = p
 
     return pd.DataFrame(matrix, index=order, columns=order)
-# endregion
 
-# region: per-segment metrics
 def compute_global_spike_blocks(
     forecasts: pd.DataFrame,
     quantile: float = 0.75,
@@ -211,7 +204,7 @@ def _attach_segment_columns(
     )
 
     if spike_blocks is not None:
-        out["week_regime"] = np.where(
+        out["block_regime"] = np.where(
             out["block_id"].isin(spike_blocks), "spike", "calm"
         )
     elif per_block_mae is not None:
@@ -219,11 +212,11 @@ def _attach_segment_columns(
         per_model_spikes = set(
             per_block_mae[per_block_mae >= threshold].index
         )
-        out["week_regime"] = np.where(
+        out["block_regime"] = np.where(
             out["block_id"].isin(per_model_spikes), "spike", "calm"
         )
     else:
-        out["week_regime"] = "unknown"
+        out["block_regime"] = "unknown"
 
     return out
 
@@ -234,7 +227,7 @@ def per_segment_metrics(
         "day_of_week",
         "quarter",
         "peak_window",
-        "week_regime",
+        "block_regime",
     ),
     *,
     spike_blocks: set[int] | None = None,
@@ -289,9 +282,7 @@ def per_segment_metrics(
                     )
 
     return pd.DataFrame(rows)
-# endregion
 
-# region: residual diagnostics
 def residual_diagnostics(
     results: Mapping[str, EvaluationResult],
     segment_columns: Iterable[str] = (
@@ -299,7 +290,7 @@ def residual_diagnostics(
         "day_of_week",
         "quarter",
         "peak_window",
-        "week_regime",
+        "block_regime",
     ),
     *,
     spike_blocks: set[int] | None = None,
@@ -445,9 +436,7 @@ def residual_autocorrelation(
             )
 
     return pd.DataFrame(rows)
-# endregion
 
-# region: convenience entry point
 def load_all_runs(
     run_dirs: Mapping[str, "Path | None"],
     naive_key: str = "Naive",
@@ -484,4 +473,3 @@ def load_all_runs(
         out = {k: out[k] for k in run_dirs.keys() if k in out}
 
     return out
-# endregion

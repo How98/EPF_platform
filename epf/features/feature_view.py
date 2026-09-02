@@ -24,8 +24,8 @@ import yaml
 from epf.data.entsoe import REAL_BORDERS
 from epf.data.fuel import FUEL_SERIES
 from epf.data.weather import DEFAULT_CONFIG_PATH, OPEN_METEO_COL_MAP, load_weather_points
+from epf import DB_PATH
 from epf.features.calendar import build_calendar_features
-from epf.ui import DB_PATH
 
 __all__ = ["ViewSpec", "view_name", "build_feature_view", "load_feature_frame"]
 
@@ -51,7 +51,6 @@ def _in_list(zones: tuple[str, ...]) -> str:
     return ", ".join(f"'{z}'" for z in zones)
 
 
-# region: spec
 @dataclass(frozen=True)
 class ViewSpec:
     """Region-specific inputs of the feature view (`region` + `view:` YAML section)."""
@@ -112,10 +111,8 @@ def _weather_point_vars(zones: tuple[str, ...],
     if missing:
         raise ValueError(f"No weather sampling points configured for zones: {missing}")
     return [(z, name, cols) for z in zones for name, cols in by_zone[z]]
-# endregion
 
 
-# region: SQL builder
 def _ffill24(col: str) -> str:
     """Fall back to the last non-null value within 24 rows (~24h on hourly data)."""
     return (f"COALESCE({col}, LAST_VALUE({col} IGNORE NULLS) OVER "
@@ -268,10 +265,8 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     FROM spine
 {join_sql}
     ORDER BY spine.timestamp_utc;"""
-# endregion
 
 
-# region: build + load
 def build_feature_view(spec: ViewSpec, db_path: Path | str = DB_PATH,
                        materialize: bool = False,
                        weather_config: Path | str = DEFAULT_CONFIG_PATH) -> int:
@@ -311,4 +306,3 @@ def load_feature_frame(start: str | pd.Timestamp, end: str | pd.Timestamp,
         cal = build_calendar_features(df.index, spec.holiday_country, spec.local_tz)
         df = pd.concat([df, cal], axis=1)
     return df
-# endregion

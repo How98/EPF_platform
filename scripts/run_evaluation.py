@@ -20,7 +20,6 @@ from epf.evaluation.orchestrate import (
 )
 
 
-# region: main
 def main(args: argparse.Namespace) -> int:
     """Returns the process exit code."""
     logging.basicConfig(
@@ -53,10 +52,8 @@ def main(args: argparse.Namespace) -> int:
         log.exception("Evaluation failed: %s", exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-# endregion
 
 
-# region: CLI entrypoint
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Walk-forward evaluation harness."
@@ -79,4 +76,3 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 if __name__ == "__main__":
     sys.exit(main(parse_args()))
-# endregion

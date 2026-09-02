@@ -19,7 +19,6 @@ walk_forward:
   # <int> = rolling window of N hours (sensitivity analysis only)
   train_window_hours: 35040 # 4-year cap; expanding in practice while the artifact holds ~3y
 
-
 artifact:
   # Feature parquet built by scripts/build_features.py, relative to project root.
   path: 'data/features/features_dk1_hourly.parquet'
@@ -36,7 +35,6 @@ artifact:
   # dropped weather_source (models still guard against old artifacts).
   metadata_cols: []
 
-
 output:
   # Root directory under which per-run subdirectories are created.
   # Each run produces  results/{model_name}_{run_id}/
@@ -49,15 +47,19 @@ output:
   # string for deterministic re-runs (handy during development).
   run_id: null
 
-
 model:
-  # Which model to instantiate. Must be a key in MODEL_REGISTRY in
-  # epf/evaluation/orchestrate.py:
-  # 'naive_last_week', 'lear', 'lightgbm', 'xgboost', 'dnn'.
+  # Which model to instantiate. Must be a registered family (anything carrying
+  # @register in epf/models/, listed by orchestrate.available_models()):
+  # 'naive_last_week', 'lear', 'lightgbm', 'xgboost', 'dnn', 'dnn_multi', 'ddnn'.
+  # 'ddnn' is distributional: it also writes y_pred_mean, a y_q### percentile
+  # grid and per-hour crps into forecasts.parquet, and CRPS / pinball /
+  # coverage / Kupiec into metrics.yaml.
   name: 'lear'
 
   # Wrap the model in the residual-AR correction layer
   # (epf/models/residual.py). Lags default to [1, 2, 3, 24, 48, 168].
+  # Not available for 'ddnn' (it would correct the point forecast but not the
+  # predictive distribution).
   residual_correction: false
   # residual_lags: [1, 2, 3, 24, 48, 168]
 

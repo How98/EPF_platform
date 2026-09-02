@@ -11,7 +11,6 @@ from typing import Iterable, Mapping
 import pandas as pd
 
 
-# region: public API
 def build_lag_features(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) -> pd.DataFrame:
     """One column per (column, lag) pair in `lag_spec` ({col: [lag hours]}),
     named `{col}_lag_{h}`; row at t carries the value from t-h hours. Original
@@ -34,10 +33,8 @@ def build_lag_features(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) 
         # Empty spec is legal (e.g. unit tests); return an empty frame
         return pd.DataFrame(index=df.index)
     return pd.concat(pieces, axis=1, copy=False)
-# endregion
 
 
-# region: internals
 def _validate_inputs(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) -> None:
     """Cheap guards — fail fast with a useful message before doing work."""
     if not isinstance(df.index, pd.DatetimeIndex):
@@ -50,7 +47,7 @@ def _validate_inputs(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) ->
     if not df.index.is_unique:
         raise ValueError(
             "Non-unique timestamps in input — DST handling must run "
-            "upstream (Phase 1 view enforces this)."
+            "upstream (the feature view enforces this)."
         )
     if not df.index.is_monotonic_increasing:
         raise ValueError("Input index must be sorted ascending.")
@@ -65,4 +62,3 @@ def _validate_inputs(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) ->
                 raise ValueError(
                     f"Lag hours must be positive integers; got {h!r} for {col!r}."
                 )
-# endregion

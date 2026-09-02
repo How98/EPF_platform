@@ -11,7 +11,6 @@ from scipy import stats
 LOG = logging.getLogger(__name__)
 
 
-# region: public API
 def diebold_mariano(
     errors_a: np.ndarray,
     errors_b: np.ndarray,
@@ -69,10 +68,8 @@ def diebold_mariano(
     p_value = _p_value_from_stat(dm_stat_corrected, df=n - 1, alternative=alternative)
 
     return dm_stat_corrected, p_value
-# endregion
 
 
-# region: helpers
 def _validate_and_align(
     errors_a: np.ndarray,
     errors_b: np.ndarray,
@@ -142,4 +139,3 @@ def _p_value_from_stat(stat: float, df: int, alternative: str) -> float:
         f"alternative must be 'two-sided', 'less', or 'greater'; "
         f"got {alternative!r}."
     )
-# endregion

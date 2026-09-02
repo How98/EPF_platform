@@ -1,6 +1,10 @@
-"""LightGBM forecaster for day-ahead electricity prices."""
+"""LightGBM forecaster for day-ahead electricity prices.
 
-#region imports
+Single global model with native categorical handling. Hyperparameters come from
+the best-params store per (region, season); Optuna searches only when a season
+has no stored entry, so each season is tuned at most once.
+"""
+
 from __future__ import annotations
 import logging
 from typing import Any
@@ -8,21 +12,15 @@ import lightgbm as lgb
 import numpy as np
 import optuna
 import pandas as pd
-from optuna.samplers import RandomSampler, TPESampler
 
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
                              berhu_error, berhu_grad_hess, register,
-                             tuning_log_callback)
-from epf.models.param_store import load_best, save_best, season_of
+                             run_search, suggest_param)
 
 LOG = logging.getLogger(__name__)
-
-# Silence Optuna's per-trial INFO logs
 optuna.logging.set_verbosity(optuna.logging.WARNING)
-#endregion
 
 
-# region: Berhu custom objective (self-calibrating reverse-Huber)
 def _lgb_berhu_objective(preds, dataset):
     return berhu_grad_hess(preds, dataset.get_label())
 
@@ -51,30 +49,7 @@ def _resolve_lgb_objective(params: dict):
         p["metric"] = "None"  # built-ins off; feval registers 'berhu'
         return p, _lgb_berhu_eval, "berhu"
     return p, None, "l1"
-# endregion
 
-# region: search-space sampler
-def _suggest_param(
-    trial: optuna.Trial,
-    name: str,
-    spec: dict,
-) -> Any:
-    """Translate a YAML search-space entry into an Optuna suggestion."""
-    dist = spec["distribution"]
-    low, high = spec["low"], spec["high"]
-
-    if dist == "log_uniform":
-        return trial.suggest_float(name, low, high, log=True)
-    if dist == "uniform":
-        return trial.suggest_float(name, low, high)
-    if dist == "int_uniform":
-        return trial.suggest_int(name, int(low), int(high))
-    if dist == "int_log_uniform":
-        return trial.suggest_int(name, int(low), int(high), log=True)
-    raise ValueError(f"Unknown distribution {dist!r} for param {name!r}")
-# endregion
-
-# region: feature reshape helpers
 def _cast_categorical(
     df: pd.DataFrame,
     categorical_cols: tuple[str, ...],
@@ -105,10 +80,8 @@ def _cast_categorical(
         else:
             out[col] = out[col].astype("category")
     return out
-# endregion
 
 
-# region: validation split
 def _chronological_split(
     X: pd.DataFrame,
     y: pd.Series,
@@ -141,18 +114,12 @@ def _chronological_split(
         X.iloc[split_idx:],
         y.iloc[split_idx:],
     )
-# endregion
 
 
-# region: LightGBMForecaster
 @register("lightgbm")
 class LightGBMForecaster(BaseForecaster):
     """
-    LightGBM forecaster — single global model with native categorical
-    handling. Hyperparameters come from the best-params store per
-    (region, season); Optuna searches only when a season has no stored
-    entry and saves the result, so each season is tuned at most once.
-    """
+    LightGBM forecaster: one global model over the shared artifact."""
 
     name = "lightgbm"
 
@@ -161,70 +128,26 @@ class LightGBMForecaster(BaseForecaster):
             config = ModelConfig(name=self.name)
         super().__init__(config)
 
-        # Per-block state
-        self._fit_call_count: int = -1 # increments at the start of fit/recalibrate, so -1 means "not called yet"
-        self._best_params: dict[str, Any] | None = None
-        self._params_season: str | None = None
-        # Snapshot of (block_idx, season, params) every time Optuna re-tunes,
-        # so we can persist the full retune trace in metadata.yaml.
-        self._best_params_history: list[dict[str, Any]] = []
         self._booster: lgb.Booster | None = None
         self._init_score: float = 0.0  # mean-y anchor for the Berhu custom objective
         self._categorical_cols: list[str] | None = None
         self._feature_schema: tuple[str, ...] | None = None
 
-    # region: ModelProtocol surface
-    def fit(  # type: ignore[override]
-        self,
-        X: pd.DataFrame,
-        y: pd.Series,
-    ) -> "LightGBMForecaster":
-        """
-        Per-block entry point used by evaluation/runner.py. The runner
-        calls fit() once per walk-forward block
-        """
-        self._fit_call_count += 1
-        block_idx = self._fit_call_count
-
-        # Season of the upcoming test block (the train slice ends right
-        # before it). On a season change, stored params win; only a
-        # season with no stored entry triggers an Optuna search.
-        season = season_of(X.index.max() + pd.Timedelta(hours=1))
-        if season != self._params_season:
-            self._best_params = load_best(self.name, self.config.region, season)
-            self._params_season = season
-            if self._best_params is not None:
-                LOG.info(
-                    "LightGBM block %d: stored params for %s/%s — skipping search",
-                    block_idx, self.config.region or "default", season,
-                )
-
-        prepared = self.prepare_inputs(
-            feature_df=pd.concat([y.rename(self.config.target_col), X], axis=1),
-            config=self.config,
-        )
-        prepared = self._apply_feature_filter(prepared, season=season)
+    def fit(self, X: pd.DataFrame, y: pd.Series) -> "LightGBMForecaster":
+        """Per-block entry point: the runner calls fit() once per walk-forward block."""
+        season, block_idx = self._resolve_season_params(X)
+        prepared = self._apply_feature_filter(
+            self.prepare_inputs(self._with_target(X, y), self.config), season=season)
         return self._fit_prepared(
             prepared, force_tune=self._best_params is None,
             block_idx=block_idx, season=season,
         )
 
-    def predict(  # type: ignore[override]
-        self,
-        X: pd.DataFrame,
-    ) -> np.ndarray:
-        target_placeholder = pd.Series(
-            np.nan, index=X.index, name=self.config.target_col
-        )
-        prepared = self.prepare_inputs(
-            feature_df=pd.concat([target_placeholder, X], axis=1),
-            config=self.config,
-        )
-        prepared = self._apply_feature_filter(prepared)
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        prepared = self._apply_feature_filter(
+            self.prepare_inputs(self._with_target(X), self.config))
         return self._predict_prepared(prepared)
-    # endregion
 
-    # region: BaseForecaster contract
     def prepare_inputs(
         self,
         feature_df: pd.DataFrame,
@@ -269,23 +192,6 @@ class LightGBMForecaster(BaseForecaster):
             },
         )
 
-    def recalibrate(
-        self,
-        new_data: pd.DataFrame,
-        config: ModelConfig,
-    ) -> "LightGBMForecaster":
-        """
-        Provided for ModelProtocol completeness. The Phase 4 evaluation
-        runner does not call this method.
-        """
-        # Extract X, y from the prepared concat the same way fit() expects
-        target_col = config.target_col
-        X = new_data.drop(columns=[target_col])
-        y = new_data[target_col]
-        return self.fit(X, y)
-    # endregion
-
-    # region: internals
     def _fit_prepared(
         self,
         prep: PreparedInputs,
@@ -332,17 +238,9 @@ class LightGBMForecaster(BaseForecaster):
                 block_idx, season,
                 int(tune_cfg.get("n_trials", 50)),
             )
-            self._best_params = self._run_optuna(
-                X_tr, y_tr, X_val, y_val, cat_cols, params,
-            )
-            self._best_params_history.append(
-                {"block_idx": int(block_idx), "season": season,
-                 "params": dict(self._best_params)},
-            )
-            save_best(self.name, self.config.region, season, self._best_params)
-            LOG.info(
-                "LightGBM tuned params @ block_idx=%d stored for %s/%s: %s",
-                block_idx, self.config.region or "default", season, self._best_params,
+            self._save_tuned(
+                self._run_optuna(X_tr, y_tr, X_val, y_val, cat_cols, params),
+                block_idx, season,
             )
         else:
             LOG.debug(
@@ -403,19 +301,8 @@ class LightGBMForecaster(BaseForecaster):
         params: dict,
     ) -> dict[str, Any]:
         """Optuna search returning the best hyperparameter config."""
-        tune_cfg = params["tuning"]
         search_space = params["search_space"]
         fixed = dict(params.get("fixed_params", {}))
-
-        sampler_name = tune_cfg.get("sampler", "tpe")
-        seed = int(tune_cfg.get("sampler_seed", 42))
-        sampler: optuna.samplers.BaseSampler
-        if sampler_name == "tpe":
-            sampler = TPESampler(seed=seed)
-        elif sampler_name == "random":
-            sampler = RandomSampler(seed=seed)
-        else:
-            raise ValueError(f"Unknown sampler {sampler_name!r}")
 
         # Build datasets once (Optuna trials reuse them). Same init_score anchor
         # as the final fit so the tuned val score is on the real prediction scale.
@@ -445,9 +332,9 @@ class LightGBMForecaster(BaseForecaster):
             if k not in {"n_estimators", "early_stopping_rounds"}
         }
 
-        def objective(trial: optuna.Trial) -> float:
+        def objective(trial) -> float:
             sampled = {
-                name: _suggest_param(trial, name, spec)
+                name: suggest_param(trial, name, spec)
                 for name, spec in search_space.items()
             }
             full_params, feval, metric_key = _resolve_lgb_objective(
@@ -469,15 +356,7 @@ class LightGBMForecaster(BaseForecaster):
             best_score = booster.best_score["val"][metric_key]  # Berhu (or MAE='l1')
             return float(best_score)
 
-        n_trials = int(tune_cfg.get("n_trials", 50))
-        study = optuna.create_study(direction="minimize", sampler=sampler)
-        study.optimize(
-            objective,
-            n_trials=n_trials,
-            show_progress_bar=False,
-            callbacks=[tuning_log_callback(LOG, n_trials)],
-        )
-        return dict(study.best_params)
+        return run_search(objective, params["tuning"], LOG)
 
     def _predict_prepared(self, prep: PreparedInputs) -> np.ndarray:
         self._require_fitted()
@@ -497,5 +376,3 @@ class LightGBMForecaster(BaseForecaster):
             prep.X,
             num_iteration=self._booster.best_iteration,
         ) + self._init_score
-    # endregion
-# endregion

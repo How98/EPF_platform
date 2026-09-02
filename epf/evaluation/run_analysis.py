@@ -11,13 +11,9 @@ import pandas as pd
 
 from .compare import build_naive_result_from_peer
 from .metrics import all_metrics
+from .palette import palette_for
 from .reports import EvaluationResult, load_evaluation_result
 
-# Colorblind-safe cycle (Wong 2011), mirroring viz.MODEL_COLORS; naive pinned grey.
-_CYCLE = [
-    "#E69F00", "#009E73", "#56B4E9", "#D55E00",
-    "#0072B2", "#CC79A7", "#F0E442", "#000000",
-]
 NAIVE_LABEL = "Naive"
 
 
@@ -45,17 +41,9 @@ def label_runs(paths, results_dir: Path) -> dict[str, Path]:
 
 
 def build_palette(labels) -> dict[str, str]:
-    """Assign each label a stable colour; anything named like the naive baseline
-    is pinned to grey so it always reads as the benchmark."""
-    out: dict[str, str] = {}
-    ci = 0
-    for lbl in labels:
-        if str(lbl).lower().startswith("naive"):
-            out[lbl] = "#888888"
-        else:
-            out[lbl] = _CYCLE[ci % len(_CYCLE)]
-            ci += 1
-    return out
+    """Stable colour per run label, shared with the thesis figures — a run of a
+    known family gets that family's colour whatever its directory is called."""
+    return palette_for(labels)
 
 
 def load_runs(

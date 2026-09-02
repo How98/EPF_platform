@@ -22,7 +22,6 @@ __all__ = [
 ]
 
 
-# region: config
 # series key -> Yahoo symbol + human label. ICE TTF/EUA quotes are paywalled;
 # TTF=F is the real front-month future in EUR/MWh, the EUA series is a
 # fully-backed ETC tracking EUA futures (EUR, proxy — level differs from the
@@ -47,10 +46,8 @@ _session = requests.Session()
 _session.headers["User-Agent"] = "Mozilla/5.0"
 _session.mount("https://", HTTPAdapter(max_retries=Retry(
     total=3, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504))))
-# endregion
 
 
-# region: parse + download
 def parse_chart(data: dict, series: str) -> pd.DataFrame:
     """Yahoo v8 chart JSON -> tidy [timestamp_utc, series, price_eur].
     Daily close per trading day, stamped at UTC midnight; null closes
@@ -116,4 +113,3 @@ def download_fuel_prices(start_date: str, end_date: str,
         return pd.DataFrame(columns=FUEL_COLUMNS)
     return (pd.concat(frames, ignore_index=True)
             .sort_values(["series", "timestamp_utc"]).reset_index(drop=True))
-# endregion

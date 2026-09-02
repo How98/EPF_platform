@@ -7,22 +7,20 @@
 # subsample/colsample_bytree/gamma/reg_alpha/reg_lambda).
 # =============================================================================
 
-# region: tuning schedule
+# tuning schedule
 # Retunes only when the test block enters a season with no entry in the
 # best-params store (configs/best_params.yaml); stored seasons are reused
 # without any search. Delete an entry in the app's Hyperparameters tab to retune.
 tuning:
   n_trials: 150
-  # n_trials: 5 #!debugg
   sampler: tpe                   # 'tpe' or 'random'
   sampler_seed: 42
   validation:
     method: tail_fraction        # 'tail_fraction' or 'tail_rows'
     fraction: 0.10               # last 10% of training window
     # rows: 168                  # used if method=tail_rows
-# endregion
 
-# region: search space
+# search space
 # Boundaries inclusive. distribution: 'log_uniform', 'uniform', 'int_uniform',
 # 'int_log_uniform'. XGBoost analogues of the LightGBM grid.
 search_space:
@@ -58,9 +56,8 @@ search_space:
     distribution: log_uniform
     low: 0.001
     high: 10.0
-# endregion
 
-# region: fixed XGBoost parameters (not searched)
+# fixed XGBoost parameters (not searched)
 fixed_params:
   objective: berhu               # self-calibrating reverse-Huber (custom); captures spike magnitude. 'reg:absoluteerror' = old MAE
   eval_metric: berhu             # early stopping on the same loss ('mae' with the absoluteerror objective)
@@ -70,9 +67,8 @@ fixed_params:
   nthread: 22                    # 9900X has 24 threads; leave headroom for OS
   verbosity: 0                   # silence per-iteration output
   seed: 42
-# endregion
 
-# region: feature handling inside prepare_inputs
+# feature handling inside prepare_inputs
 # Single source of truth: same artifact as LEAR/LightGBM.
 feature_handling:
   categorical_columns:
@@ -82,9 +78,8 @@ feature_handling:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
 
-# region: MI feature pre-filter (same rationale as LightGBM)
+# MI feature pre-filter (same rationale as LightGBM)
 feature_filter:
   top_k: 250               # MI-ranked columns kept (+ protected calendar cols)
   always_keep:             # fnmatch patterns, never dropped
@@ -94,8 +89,11 @@ feature_filter:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
+    - fuel_*                 # TTF gas + EUA carbon: canonical EPF drivers.
+                             # Protected because the MI ranking is recomputed
+                             # per season — unprotected they could be kept in
+                             # one season and dropped in the next, breaking
+                             # cross-model parity on the shared artifact.
 
-# region: reproducibility
+# reproducibility
 seed: 42
-# endregion

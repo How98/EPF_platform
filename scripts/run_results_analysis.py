@@ -30,38 +30,13 @@ from epf.evaluation.viz import (
 LOG = logging.getLogger("results_analysis")
 
 
-# region: paths and run registry
 RESULTS_ROOT = Path("results")
 ANALYSIS_DIR = RESULTS_ROOT / "analysis"
-PHASE5_FIGURES_DIR = ANALYSIS_DIR / "figures"
-PHASE5_TABLES_DIR  = ANALYSIS_DIR / "tables"
+FIGURES_DIR = ANALYSIS_DIR / "figures"
+TABLES_DIR  = ANALYSIS_DIR / "tables"
 
-# # Single source of truth for which run directory each model name corresponds to.
-# RUN_DIRS: dict[str, Path | None] = {
-#     "Naive":    None,
-#     "LEAR":     RESULTS_ROOT / "lear_20260505_123557",
-#     "LightGBM": RESULTS_ROOT / "lightgbm_20260505_162129",
-#     "DNN":      RESULTS_ROOT / "dnn_20260506_102144",
-#     "DNN-ens":  RESULTS_ROOT / "dnn_20260506_111247",
-# }
-
-# # Single source of truth for which run directory each model name corresponds to.
-# RUN_DIRS: dict[str, Path | None] = {
-#     "Naive":    None,
-#     "LEAR":     RESULTS_ROOT / "lear_new_weather_coords",
-#     "LightGBM": RESULTS_ROOT / "lightgbm_new_weather_coords",
-#     "DNN":      RESULTS_ROOT / "dnn_new_weather_coords_single",
-#     "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_ensamble",
-# }
-
-# RUN_DIRS: dict[str, Path | None] = {
-#     "Naive":     None,
-#     "LEAR":      RESULTS_ROOT / "lear_new_weather_coords",
-#     "LightGBM":  RESULTS_ROOT / "lightgbm_new_weather_coords_lightgbm_150",
-#     "DNN":       RESULTS_ROOT / "dnn_new_weather_coords_dnn_single_150",
-#     "DNN-ens":  RESULTS_ROOT / "dnn_new_weather_coords_dnn_ensemble_l4_150",
-# }
-
+# Which run directory each model name maps to. `None` for the naive: it is
+# synthesised from a peer run's y_naive column, so it needs no directory.
 RUN_DIRS: dict[str, Path | None] = {
     "Naive":     None,
     "LEAR":      RESULTS_ROOT / "lear_rolling4",
@@ -69,10 +44,8 @@ RUN_DIRS: dict[str, Path | None] = {
     "DNN":       RESULTS_ROOT / "dnn_rolling4_new_scaler",
     "DNN-ens":   RESULTS_ROOT / "dnn_rolling4_new_scaler_ensemble",
 }
-# endregion
 
 
-# region: stage 1 — DM matrices
 def stage_dm_matrices(
     results: dict,
     out_dir: Path,
@@ -96,9 +69,7 @@ def stage_dm_matrices(
         matrices[loss] = m
 
     return matrices
-# endregion
 
-# region: stage 2 — per-segment metrics
 def stage_per_segment(
     results: dict,
     out_dir: Path,
@@ -123,9 +94,7 @@ def stage_per_segment(
     LOG.info("  Wrote %s", spike_path)
 
     return df
-# endregion
 
-# region: stage 3 — residual diagnostics
 def stage_residuals(
     results: dict,
     out_dir: Path,
@@ -150,9 +119,7 @@ def stage_residuals(
     LOG.info("  Wrote %s", autocorr_path)
 
     return diag, autocorr
-# endregion
 
-# region: stage 4 — visualizations
 def stage_visualizations(
     results: dict,
     seg_df: pd.DataFrame,
@@ -203,9 +170,7 @@ def stage_visualizations(
         LOG.info("  %-30s -> %s", stem, pdf_path.name)
 
     return paths
-# endregion
 
-# region: stage 5 — spike-vs-calm LaTeX table
 def stage_spike_vs_calm_table(
     seg_df: pd.DataFrame,
     out_dir: Path,
@@ -214,13 +179,13 @@ def stage_spike_vs_calm_table(
 ) -> Path:
     """
     Write a LaTeX table comparing MAE and RMSE across models on calm
-    and spike weeks. Rows are models, columns are
+    and spike recalibration blocks. Rows are models, columns are
     MultiIndex(regime, metric). Rendered via `DataFrame.to_latex`.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
 
     wr = seg_df[
-        (seg_df["segment_type"] == "week_regime")
+        (seg_df["segment_type"] == "block_regime")
         & (seg_df["metric"].isin(["mae", "rmse"]))
     ]
     pivot = wr.pivot_table(
@@ -238,7 +203,7 @@ def stage_spike_vs_calm_table(
     )
     # Display labels for the LaTeX header.
     pivot.columns = pd.MultiIndex.from_product(
-        [["Calm weeks", "Spike weeks"], ["MAE", "RMSE"]],
+        [["Calm blocks", "Spike blocks"], ["MAE", "RMSE"]],
     )
     pivot.index.name = "Model"
 
@@ -248,8 +213,8 @@ def stage_spike_vs_calm_table(
         multicolumn_format="c",
         column_format="l" + "r" * pivot.shape[1],
         caption=(
-            "MAE and RMSE (\\euro/MWh) on calm vs. spike weeks. "
-            "Spike weeks are the top quartile of 168-hour recalibration "
+            "MAE and RMSE (\\euro/MWh) on calm vs. spike recalibration blocks. "
+            "Spike blocks are the top quartile of recalibration "
             "blocks by intra-block price volatility."
         ),
         label="tab:spike_vs_calm_metrics",
@@ -258,9 +223,7 @@ def stage_spike_vs_calm_table(
     out_path.write_text(latex_str)
     LOG.info("  Wrote %s", out_path)
     return out_path
-# endregion
 
-# region: reporting helpers
 def _log_matrix(name: str, m: pd.DataFrame) -> None:
     """Pretty-print a matrix at INFO level for the run log."""
     formatted = m.to_string(
@@ -279,10 +242,8 @@ def _summarise_significance(
     does this column significantly outperform?".
     """
     return (m < alpha).sum(axis=0)
-# endregion
 
 
-# region: main
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -388,22 +349,21 @@ def main() -> None:
         diag_df=diag_df,
         dm_matrices=matrices,
         spike_blocks=spike_blocks,
-        out_dir=PHASE5_FIGURES_DIR,
+        out_dir=FIGURES_DIR,
     )
 
     # Stage 5: spike-vs-calm LaTeX table.
-    LOG.info("Writing spike-vs-calm LaTeX table to %s/ ...", PHASE5_TABLES_DIR)
+    LOG.info("Writing spike-vs-calm LaTeX table to %s/ ...", TABLES_DIR)
     stage_spike_vs_calm_table(
         seg_df=seg_df,
-        out_dir=PHASE5_TABLES_DIR,
+        out_dir=TABLES_DIR,
     )
 
     LOG.info(
         "results visualization complete. "
         "CSV artifacts in %s/, LaTeX tables in %s/, figures in %s/",
-        ANALYSIS_DIR, PHASE5_TABLES_DIR, PHASE5_FIGURES_DIR,
+        ANALYSIS_DIR, TABLES_DIR, FIGURES_DIR,
     )
-# endregion
 
 
 if __name__ == "__main__":

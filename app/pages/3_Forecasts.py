@@ -31,6 +31,7 @@ from epf.evaluation.compare import (
     residual_autocorrelation,
     residual_diagnostics,
 )
+from epf.evaluation.palette import SERIES_COLORS
 from epf.evaluation.run_analysis import (
     align_results,
     build_palette,
@@ -45,10 +46,7 @@ st.title("📈 Forecasts")
 
 TZ = DK1_TIMEZONE  # ponytail: segment tz is DK1's CET; per-region tz is the upgrade path.
 DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-SERIES_COLORS = {
-    "y_true": "#000000", "y_pred": "#0072B2",
-    "y_naive": "#888888", "y_pred_base": "#D55E00",
-}
+
 
 
 def list_runs() -> list[Path]:
@@ -263,9 +261,9 @@ def render_compare(labelled: dict[str, Path], include_naive: bool) -> None:
         c2.caption("Mean residual by price quartile (bias)")
         c2.bar_chart(pq, stack=False, color=_colors(pq, palette))
 
-        wr = seg_pivot(seg, "week_regime").reindex(columns=list(aligned))
+        wr = seg_pivot(seg, "block_regime").reindex(columns=list(aligned))
         if not wr.empty:
-            st.caption("MAE on calm vs. spike weeks (top-quartile-volatility recalibration blocks).")
+            st.caption("MAE on calm vs. spike recalibration blocks (top quartile by intra-block volatility).")
             st.dataframe(wr.T.style.format("{:.2f}"), width="stretch")
 
     with t_time:
@@ -335,7 +333,7 @@ def stream_logs(placeholder):
 
 with tab_run:
     from epf.evaluation.orchestrate import (
-        DEFAULT_CONFIG_PATH, MODEL_REGISTRY, load_full_config, run_from_config,
+        DEFAULT_CONFIG_PATH, available_models, load_full_config, run_from_config,
     )
 
     region_cfgs = sorted((PROJECT_ROOT / "configs").glob("*_features.yaml"))
@@ -348,7 +346,7 @@ with tab_run:
         "Region config", region_cfgs,
         format_func=lambda p: p.stem.removesuffix("_features").upper(),
     )
-    model_name = c2.selectbox("Model", list(MODEL_REGISTRY))
+    model_name = c2.selectbox("Model", available_models())
     residual = st.checkbox(
         "Residual-AR correction",
         help="Wrap the model in the seasonal-lag AR layer (epf/models/residual.py). "

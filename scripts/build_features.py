@@ -22,7 +22,6 @@ from epf.features import (
     view_name,
 )
 
-# region: logging
 LOG = logging.getLogger("build_features")
 
 def _configure_logging(verbose: bool) -> None:
@@ -31,10 +30,8 @@ def _configure_logging(verbose: bool) -> None:
         format="%(asctime)s %(levelname)s %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-# endregion
 
 
-# region: CLI
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Build a region's engineered feature parquet."
@@ -91,4 +88,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-# endregion

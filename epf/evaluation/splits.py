@@ -1,14 +1,13 @@
+"""Walk-forward block iteration: when to fit, what to score."""
+
 from __future__ import annotations
 import logging
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 import pandas as pd
-import yaml
 
 LOG = logging.getLogger(__name__)
 
-# region: config
 @dataclass(frozen=True)
 class WalkForwardConfig:
     """
@@ -56,34 +55,10 @@ class WalkForwardConfig:
                 f"got {self.train_window_hours}."
             )
 
-    @classmethod
-    def from_yaml(cls, path: Path | str) -> "WalkForwardConfig":
-        """
-        Load and freeze a config file. Date strings are parsed as UTC.
-        """
-        with open(path, "r", encoding="utf-8") as fh:
-            raw: dict[str, Any] = yaml.safe_load(fh)
-
-        # Tolerate either flat keys or nested under 'walk_forward'.
-        if "walk_forward" in raw:
-            raw = raw["walk_forward"]
-
-        return cls(
-            train_start=pd.Timestamp(raw["train_start"], tz="UTC"),
-            test_start=pd.Timestamp(raw["test_start"], tz="UTC"),
-            test_end=pd.Timestamp(raw["test_end"], tz="UTC"),
-            recalibration_step_hours=int(raw["recalibration_step_hours"]),
-            min_train_hours=int(raw.get("min_train_hours", 8760)),
-            train_window_hours=(
-                int(raw["train_window_hours"])
-                if raw.get("train_window_hours") is not None
-                else None
-            ),
-        )
-# endregion
+    # YAML -> WalkForwardConfig lives in orchestrate.build_walk_forward_config,
+    # which loads the whole evaluation config once.
 
 
-# region: iterator
 def iterate_walk_forward(df: pd.DataFrame, cfg: WalkForwardConfig) -> Iterator[tuple[pd.DatetimeIndex, pd.DatetimeIndex]]:
     """Yield (train_idx, test_idx) per recalibration block: test is one contiguous
     step-sized block, train is everything strictly before it. Both are intersected
@@ -136,8 +111,7 @@ def iterate_walk_forward(df: pd.DataFrame, cfg: WalkForwardConfig) -> Iterator[t
                 len(train_idx), cfg.min_train_hours,
             )
 
-        # Hard invariant — the handoff §7.1, §10.5 acceptance criterion.
-        # Must hold for every yielded pair.
+        # Hard invariant: no train row may reach into the test block.
         if len(train_idx) > 0 and len(test_idx) > 0:
             if train_idx.max() >= test_idx.min():
                 raise AssertionError(
@@ -154,10 +128,8 @@ def iterate_walk_forward(df: pd.DataFrame, cfg: WalkForwardConfig) -> Iterator[t
         "[%s, %s] with step=%dh.",
         n_yielded, cfg.test_start, cfg.test_end, cfg.recalibration_step_hours,
     )
-# endregion
 
 
-# region: validation
 def _validate_inputs(df: pd.DataFrame, cfg: WalkForwardConfig) -> None:
     """Fail fast on malformed inputs."""
     if not isinstance(df.index, pd.DatetimeIndex):
@@ -180,4 +152,3 @@ def _validate_inputs(df: pd.DataFrame, cfg: WalkForwardConfig) -> None:
             f"Test window [{cfg.test_start}, {cfg.test_end}] not fully "
             f"contained in artifact range [{df.index.min()}, {df.index.max()}]."
         )
-# endregion

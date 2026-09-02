@@ -33,7 +33,6 @@ __all__ = [
 ]
 
 
-# region: labels & zones
 DOC_TYPE_LABELS = {
     "A44": "price",
     "A65": "load",
@@ -69,6 +68,11 @@ PSR_TYPE_LABELS = {
     "B20": "other",
 }
 
+# NOTE: SE4 is commented out below but still appears in INTERCONNECTORS (and so
+# in REAL_BORDERS) and in the DB region seed. ViewSpec.flow_neighbors defaults to
+# REAL_BORDERS, so a region config bordering SE4 would ask the view for a
+# net_flow_se4 column that can never be populated. Re-enable it here, or drop it
+# from INTERCONNECTORS, before modelling DK2 / DE_LU.
 ZONE_LABELS = {
     "10YDK-1--------W": "DK1",
     "10YDK-2--------M": "DK2",
@@ -103,10 +107,8 @@ INTERCONNECTORS = (
 
 # Both flow directions for every real link — the only meaningful cross-border pairs.
 REAL_BORDERS = tuple(pair for a, b in INTERCONNECTORS for pair in ((a, b), (b, a)))
-# endregion
 
 
-# region: ENTSO-E HTTP client
 ENTSOE_API_URL = "https://web-api.tp.entsoe.eu/api"
 REQUEST_TIMEOUT_SEC = 60
 
@@ -153,10 +155,8 @@ def _request_with_retry(params: dict, api_token: str) -> bytes:
     if not resp.ok:
         raise requests.HTTPError(f"ENTSO-E API returned {resp.status_code}: {resp.text[:500]}")
     return resp.content
-# endregion
 
 
-# region: XML -> DataFrame parser (bytes path only)
 def _detect_namespace(root: etree._Element) -> str:
     match = re.match(r"\{(.+?)\}", root.tag)
     return match.group(1) if match else ""
@@ -307,7 +307,6 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
     df.index.name = "timestamp_utc"
     df = df.sort_index()
     return df[~df.index.duplicated(keep="last")]
-# endregion
 
 
 @dataclass(frozen=True)
@@ -331,7 +330,6 @@ def _resolve_borders(config: ReportConfig) -> list[tuple[str, str]]:
     return [(a, b) for a, b in REAL_BORDERS if a in zones and b in zones]
 
 
-# region: per-report ENTSO-E query parameters (documentType + processType + domains)
 # Domain param names differ per document type — see the ENTSO-E API Guide §4.
 def _price_params(eic: str) -> dict:            # A44 day-ahead prices
     return {"documentType": "A44", "in_Domain": eic, "out_Domain": eic}
@@ -376,10 +374,8 @@ BORDER_REPORTS = {  # name -> (params builder, value column name)
     "scheduled_transmissions":        (_scheduled_params,     "flow_mw"),
     "forecasted_transfer_capacities": (_ntc_params,           "capacity_mw"),
 }
-# endregion
 
 
-# region: fetch + tag helpers
 def _download_period(params_base: dict, config: ReportConfig, ctx: str) -> pd.DataFrame:
     """Fetch one query over the configured window (chunked to <=1yr). Errors are
     logged per chunk and skipped (a zone may lack data for a period)."""
@@ -424,10 +420,8 @@ def _tag_cross_border(df: pd.DataFrame, from_label: str, to_label: str, value_co
     df.insert(1, "from_region", from_label)
     df.insert(2, "to_region", to_label)
     return df
-# endregion
 
 
-# region: public downloaders
 def download_zone_report(name: str, config: ReportConfig) -> pd.DataFrame:
     """Download one per-zone report for every zone; tidy long DataFrame with a `region` column."""
     build = ZONE_REPORTS[name]
@@ -466,5 +460,3 @@ def download_all_reports(config: ReportConfig) -> dict[str, pd.DataFrame]:
         print(f"\n=== {name} ===")
         frames[name] = download_border_report(name, config)
     return frames
-# endregion
-

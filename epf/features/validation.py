@@ -3,11 +3,10 @@ aborts the build so no model ever trains on a broken artifact (Lago et al. 2021)
 
 from __future__ import annotations
 
-
 from typing import Iterable
 import pandas as pd
 
-# region: public API
+
 def assert_index_is_unique(df: pd.DataFrame) -> None:
     """No duplicate timestamps. DST collapses must be handled upstream."""
     if not df.index.is_unique:
@@ -15,17 +14,6 @@ def assert_index_is_unique(df: pd.DataFrame) -> None:
         raise AssertionError(
             f"Non-unique timestamps in feature frame ({len(dupes)} dupes). "
             f"First few: {list(dupes[:5])}"
-        )
-
-
-def assert_index_is_continuous(df: pd.DataFrame, freq: str = "h") -> None:
-    """Every hour between min and max is present."""
-    expected = pd.date_range(df.index.min(), df.index.max(), freq=freq, tz=df.index.tz)
-    gaps = expected.difference(df.index)
-    if len(gaps) > 0:
-        raise AssertionError(
-            f"Feature frame has {len(gaps)} missing hours. "
-            f"First few gaps: {list(gaps[:5])}"
         )
 
 
@@ -43,11 +31,8 @@ def assert_no_leakage(df: pd.DataFrame, actuals_lagged_only: Iterable[str], targ
 
 
 def assert_no_feature_nans(df: pd.DataFrame, target_col: str) -> None:
-    """
-    After the warm-up trim, no feature column may contain NaNs. The
-    target column is exempt because the most recent rows may legitimately
-    lack a settled price (gate has not yet closed).
-    """
+    """The target is exempt: the most recent rows may legitimately lack a
+    settled price (the day-ahead gate has not closed yet)."""
     feature_cols = [c for c in df.columns if c != target_col]
     nan_counts = df[feature_cols].isna().sum()
     bad = nan_counts[nan_counts > 0]
@@ -58,23 +43,10 @@ def assert_no_feature_nans(df: pd.DataFrame, target_col: str) -> None:
         )
 
 
-def assert_row_count_matches_range(df: pd.DataFrame) -> None:
-    """Sanity: row count == hours between first and last index inclusive."""
-    expected = int(
-        (df.index.max() - df.index.min()) / pd.Timedelta("1h")
-    ) + 1
-    if len(df) != expected:
-        raise AssertionError(
-            f"Row-count mismatch: got {len(df)}, expected {expected} hours "
-            f"between {df.index.min()} and {df.index.max()}."
-        )
-
-
 def run_all_gates(df: pd.DataFrame, target_col: str, actuals_lagged_only: Iterable[str]) -> None:
-    """Run every gate in order; first failure raises. Continuity/row-count gates
-    are deliberately excluded — genuine ENTSO-E publication gaps would fail them
-    on valid data (drop, don't impute: Lago et al. 2021 §3.1)."""
+    """Run every gate in order; first failure raises. No continuity/row-count
+    gate: genuine ENTSO-E publication gaps would fail it on valid data
+    (drop, don't impute — Lago et al. 2021 §3.1)."""
     assert_index_is_unique(df)
     assert_no_leakage(df, actuals_lagged_only, target_col)
     assert_no_feature_nans(df, target_col)
-# endregion

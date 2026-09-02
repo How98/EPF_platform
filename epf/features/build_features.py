@@ -6,7 +6,6 @@ gates, and writes the parquet artifact. Lag/exogenous discipline: Lago et al. (2
 
 from __future__ import annotations
 
-# region: imports
 import fnmatch
 import logging
 from dataclasses import dataclass, replace
@@ -20,10 +19,8 @@ from epf.features.lags import build_lag_features
 from epf.features.validation import run_all_gates
 
 LOG = logging.getLogger(__name__)
-# endregion
 
 
-# region: config dataclasses
 @dataclass(frozen=True)
 class FillRule:
     """How to fill nulls for a group of columns."""
@@ -124,10 +121,8 @@ class FeatureConfig:
             calendar_passthrough=_t("calendar_passthrough"),
             fill_strategies=fills,
         )
-# endregion
 
 
-# region: public API
 def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: # type: ignore
     """Build the engineered feature frame end-to-end: tz-aware hourly index,
     no duplicates, no leakage, no feature NaNs after warm-up. `spec` is the
@@ -207,10 +202,8 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
 def load_feature_artifact(path: Path | str) -> pd.DataFrame:
     """Read a pre-built parquet artifact (every model adapter starts here)."""
     return pd.read_parquet(path, engine="pyarrow")
-# endregion
 
 
-# region: internals
 _COLUMN_LIST_FIELDS = (
     "future_known_load_forecasts", "future_known_res_forecasts",
     "future_known_cross_border", "future_known_weather",
@@ -336,4 +329,3 @@ def _apply_fill_strategies(
         # else: validated in FillRule.__post_init__
 
     return out
-# endregion

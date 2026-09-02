@@ -9,7 +9,6 @@ from epf.models.base import (ModelConfig, PreparedInputs, mi_select_features,
 from epf.models.lear import LEARForecaster
 
 
-# region: synthetic data
 def _mi_data(n=500, seed=0):
     """y depends on col 'signal' only; 'noise_*' are independent."""
     rng = np.random.default_rng(seed)
@@ -18,7 +17,6 @@ def _mi_data(n=500, seed=0):
     y = signal * 3.0 + rng.normal(scale=0.1, size=n)
     names = ["signal", "noise_a", "noise_b", "is_holiday", "month_5"]
     return X, y, names
-# endregion
 
 
 def test_mi_select_keeps_informative_and_protected():
@@ -123,3 +121,39 @@ def test_lear_p_greater_than_n_elastic_ok_lasso_raises():
         name="lear", params={"alpha_selection": {"l1_ratio": 1.0}}))
     with pytest.raises(ValueError, match="LARS-IC"):
         lasso.fit(X, y)
+
+
+def test_every_model_can_see_fuel_prices():
+    """All families ingest the SAME artifact, so all must be able to see the
+    fuel/carbon columns it carries. Two ways a family can lose them:
+      * a curated per-day input list (dnn_multi/ddnn) that never globs them in;
+      * an MI top-k filter that is free to drop them — and since the ranking is
+        recomputed per season, it could keep them in one season and drop them in
+        the next, which silently breaks cross-model comparison.
+    LEAR is exempt from the second: it runs unfiltered (LASSO self-selects).
+    """
+    import yaml
+    from epf import PROJECT_ROOT
+
+    curated_input_models = {"dnn_multi", "ddnn"}   # narrow, glob-curated inputs
+
+    for name in ("lear", "lightgbm", "xgboost", "dnn", "dnn_multi", "ddnn"):
+        path = PROJECT_ROOT / "configs" / f"{name}.yaml"
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+        filt = cfg.get("feature_filter") or {}
+        if filt.get("top_k"):
+            protected = [str(p) for p in filt.get("always_keep", [])]
+            assert any(p.startswith("fuel") for p in protected), (
+                f"{name}.yaml runs an MI top_k filter but does not protect "
+                f"fuel_*; the per-season ranking could drop it."
+            )
+
+        if name in curated_input_models:
+            handling = cfg.get("feature_handling") or {}
+            listed = [str(c) for c in (handling.get("per_day_columns") or [])]
+            listed += [str(c) for c in (handling.get("per_hour_columns") or [])]
+            assert any(c.startswith("fuel") for c in listed), (
+                f"{name}.yaml curates its inputs but never globs in fuel_*, "
+                f"so the model cannot see it at all."
+            )

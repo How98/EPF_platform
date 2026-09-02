@@ -1,19 +1,18 @@
 # =============================================================================
-# LightGBM model config for DK1 day-ahead price forecasting (Phase 4).
+# LightGBM model config for DK1 day-ahead price forecasting.
 #
 # Walk-forward iteration boundaries are defined in configs/evaluation.yaml
 # and shared across models. This file holds only LightGBM-specific knobs.
 #
 # =============================================================================
 
-# region: tuning schedule
+# tuning schedule
 # No fixed block schedule: the model retunes when the test block enters a
 # season (winter/spring/summer/autumn) with no entry in the best-params
 # store (configs/best_params.yaml); stored seasons are reused without any
 # search. Delete an entry in the app's Hyperparameters tab to force a retune.
 tuning:
   n_trials: 150
-  # n_trials: 5 #!debugg
   sampler: tpe                   # 'tpe' or 'random'
   sampler_seed: 42
   # Validation split for both tuning and final fit's early stopping
@@ -22,9 +21,8 @@ tuning:
     fraction: 0.10               # last 10% of training window
     # If method=tail_rows, ignore fraction and use:
     # rows: 168
-# endregion
 
-# region: search space (Marcjasz et al. 2023 §4.2)
+# search space (Marcjasz et al. 2023 §4.2)
 # Boundaries are inclusive. distribution: 'log_uniform', 'uniform',
 # 'int_uniform', 'int_log_uniform'.
 search_space:
@@ -64,9 +62,8 @@ search_space:
     distribution: log_uniform
     low: 0.001
     high: 10.0
-# endregion
 
-# region: fixed LightGBM parameters (not searched)
+# fixed LightGBM parameters (not searched)
 # These don't change across trials or recalibrations.
 fixed_params:
   objective: berhu               # self-calibrating reverse-Huber (custom); captures spike magnitude. 'regression_l1' = old MAE
@@ -80,9 +77,8 @@ fixed_params:
   deterministic: true            # reproducibility on CPU
   force_col_wise: true           # silences a benign LightGBM warning
   feature_pre_filter: false      # required when reusing Dataset across Optuna trials with varying min_data_in_leaf
-# endregion
 
-# region: feature handling inside prepare_inputs
+# feature handling inside prepare_inputs
 # Single source of truth: same artifact as LEAR. LightGBM-specific reshape
 feature_handling:
   categorical_columns:
@@ -92,9 +88,8 @@ feature_handling:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
 
-# region: MI feature pre-filter
+# MI feature pre-filter
 # Mutual-information top-k pre-filter for nonlinear models (Kapoor &
 # Wichitaksorn 2023: at ~550 columns, regularization alone is not enough
 # for nonlinear families; LEAR keeps all columns since LASSO self-selects).
@@ -110,8 +105,12 @@ feature_filter:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
+    - fuel_*                 # TTF gas + EUA carbon: canonical EPF drivers.
+                             # Protected because the MI ranking is recomputed
+                             # per season — unprotected they could be kept in
+                             # one season and dropped in the next, breaking
+                             # cross-model parity on the shared artifact.
 
-# region: reproducibility
+# reproducibility
 seed: 42
 # endregion

@@ -8,10 +8,11 @@ import io
 import duckdb
 import pandas as pd
 
-from epf import PROJECT_ROOT
+from epf import DB_PATH, RESULTS_DIR  # re-exported: the app imports both from here
 
-DB_PATH = PROJECT_ROOT / "data" / "database" / "energy.duckdb"
-RESULTS_DIR = PROJECT_ROOT / "results"
+__all__ = ["DB_PATH", "RESULTS_DIR", "db_exists", "connect", "run_query",
+           "table_columns", "value_columns", "dimension_columns", "distinct_values",
+           "time_bounds", "series_label", "capture_output", "live_log"]
 
 # Columns that identify a series rather than carry a measured value.
 DIMENSION_COLS = ("region", "from_region", "to_region", "point")

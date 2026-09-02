@@ -1,28 +1,25 @@
 # =============================================================================
-# DNN (Deep Feedforward Neural Network) config for DK1 day-ahead price
-# forecasting (Phase 4).
+# DNN (Deep Feedforward Neural Network) config for DK1 day-ahead price forecasting.
 #
 # Walk-forward iteration boundaries are defined in configs/evaluation.yaml
 # and shared across models. This file holds only DNN-specific knobs.
 #
 # =============================================================================
 
-# region: tuning schedule
+# tuning schedule
 # No fixed block schedule: retunes only when the test block enters a season
 # with no entry in the best-params store (configs/best_params.yaml); stored
 # seasons are reused without any search. Delete an entry in the app's
 # Hyperparameters tab to force a retune.
 tuning:
   n_trials: 100
-  # n_trials: 5 #!debugg
   sampler: tpe
   sampler_seed: 42
   validation:
     method: tail_fraction
     fraction: 0.10
-# endregion
 
-# region: search space
+# search space
 search_space:
   n_layers:
     distribution: int_uniform
@@ -59,27 +56,24 @@ search_space:
     # - sigmoid: vanishing gradients on deep nets, rarely picked
     # - prelu: requires extra learnable params, ~10% slower per epoch with no
     #   demonstrated EPF benefit
-# endregion
 
-# region: fixed training parameters (not searched)
+# fixed training parameters (not searched)
 training:
   max_epochs: 1500
-  early_stopping_patience: 40       # epochs without val MAE improvement
+  early_stopping_patience: 40       # epochs without val-loss improvement
   loss: berhu                       # 'berhu' (self-calibrating reverse-Huber, captures spikes), 'l1' (MAE) or 'mse'
   optimizer: adam
   gradient_clip_norm: 1.0           # guard against exploding gradients
   num_workers: 0                 
-# endregion
 
-# region: ensemble
+# ensemble
 # seeds is a LIST. For single-DNN: [42]. For 2-ensemble: [42, 1337].
 ensemble:
   # seeds: [42]
   # seeds: [42, 1337] # 2 ensamble models
   seeds: [42, 1337, 7, 2024] # 4 ensemble models; more models = better performance but longer training
-# endregion
 
-# region: feature handling inside prepare_inputs
+# feature handling inside prepare_inputs
 feature_handling:
   # Continuous columns get StandardScaler (per-fold).
   one_hot_columns:
@@ -90,9 +84,8 @@ feature_handling:
     - iso_week                      # int 1..53
     - is_dst                        # binary 0/1
     - is_holiday                    # binary 0/1
-# endregion
 
-# region: MI feature pre-filter
+# MI feature pre-filter
 # Mutual-information top-k pre-filter (Kapoor & Wichitaksorn 2023): DNNs
 # degrade with very wide inputs, unlike LASSO-protected LEAR. Ranked on
 # the training slice only (after one-hot encoding), recomputed at season
@@ -108,16 +101,19 @@ feature_filter:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
+    - fuel_*                 # TTF gas + EUA carbon: canonical EPF drivers.
+                             # Protected because the MI ranking is recomputed
+                             # per season — unprotected they could be kept in
+                             # one season and dropped in the next, breaking
+                             # cross-model parity on the shared artifact.
 
-# region: compute target
+# compute target
 # 'auto' -> CUDA if torch.cuda.is_available(), else CPU
 # 'cuda' -> force GPU (errors if unavailable)
 # 'cpu'  -> force CPU
 device: auto
-# endregion
 
-# region: reproducibility
+# reproducibility
 seed: 42
 deterministic: true                 # torch.use_deterministic_algorithms(True)
 # endregion

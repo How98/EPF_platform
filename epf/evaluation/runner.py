@@ -8,30 +8,62 @@ from typing import Any, Protocol
 import numpy as np
 import pandas as pd
 from .benchmarks import naive_last_week
-from .metrics import all_metrics
+from .metrics import all_metrics, crps_series
 from .splits import WalkForwardConfig, iterate_walk_forward
 
 LOG = logging.getLogger(__name__)
 
+# Predictive-quantile columns: 'y_q' + the level in per-mille, zero-padded
+# (0.01 -> y_q010, 0.5 -> y_q500, 0.99 -> y_q990).
+QUANTILE_PREFIX = "y_q"
 
-# region: protocol & result types
+
+def quantile_column(level: float) -> str:
+    return f"{QUANTILE_PREFIX}{round(level * 1000):03d}"
+
+
+def quantile_levels(df: pd.DataFrame) -> np.ndarray:
+    """Sorted quantile levels carried by a forecasts frame ([] if it has none)."""
+    levels = [
+        int(c[len(QUANTILE_PREFIX):]) / 1000.0
+        for c in df.columns
+        if c.startswith(QUANTILE_PREFIX) and c[len(QUANTILE_PREFIX):].isdigit()
+    ]
+    return np.array(sorted(levels), dtype=np.float64)
+
+
+def _distribution_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """A distributional model's extra forecast columns (quantile grid + the
+    distribution mean) and the quantile levels. Empty for point models."""
+    quantiles = getattr(model, "_last_quantiles", None) or {}
+    levels = np.array(sorted(float(k) for k in quantiles), dtype=np.float64)
+    cols = {quantile_column(level): quantiles[level] for level in levels}
+    mean_pred = getattr(model, "_last_mean_pred", None)
+    if mean_pred is not None:
+        cols["y_pred_mean"] = mean_pred
+    return cols, levels
+
+
+def _quantile_matrix(df: pd.DataFrame, levels: np.ndarray) -> np.ndarray | None:
+    """(n_obs, n_levels) matrix of quantile columns, or None if absent."""
+    if len(levels) == 0:
+        return None
+    cols = [quantile_column(l) for l in levels]
+    if not all(c in df.columns for c in cols):
+        return None
+    return df[cols].to_numpy(dtype=np.float64)
+
+
 class ModelProtocol(Protocol):
-    """
-    Minimal interface every model must satisfy.
-
-    The runner only ever calls`fit` and `predict`,
-    everything else (seed handling, recalibration
-    strategy, input reshaping) lives in the model adapter.
-    """
+    """The runner only ever calls `fit` and `predict`; seeding, tuning and input
+    reshaping all live inside the model."""
     def fit(self, X: pd.DataFrame, y: pd.Series) -> Any: ...
     def predict(self, X: pd.DataFrame) -> np.ndarray: ...
 
 
 @dataclass(frozen=True)
 class EvaluationResult:
-    """
-    Container for one model's full walk-forward run.
-    """
+    """One model's full walk-forward run."""
     forecasts: pd.DataFrame
     metrics: dict[str, float]
     per_block_metrics: pd.DataFrame
@@ -46,9 +78,7 @@ class EvaluationResult:
             f"RMSE={m.get('rmse', float('nan')):.3f}, "
             f"rMAE={m.get('rmae', float('nan')):.3f})"
         )
-# endregion
 
-# region: runner
 def run_evaluation(
     df: pd.DataFrame,
     model: ModelProtocol,
@@ -57,9 +87,7 @@ def run_evaluation(
     metadata_cols: tuple[str, ...] = ("weather_source",),
     random_seed: int | None = 42,
 ) -> EvaluationResult:
-    """
-    Drive a full walk-forward evaluation for `model`.
-    """
+    """Drive a full walk-forward evaluation for `model`."""
     _validate_inputs(df, cfg, target_col, metadata_cols)
     feature_cols = [
         c for c in df.columns
@@ -137,6 +165,15 @@ def run_evaluation(
         for seed, preds in member_preds.items():
             block_df[f"y_pred_seed_{seed}"] = preds
 
+        # Distributional models (ddnn) expose a predictive quantile grid and the
+        # distribution mean alongside the served point forecast (the median).
+        # Added in one concat — a 99-percentile grid inserted column-by-column
+        # fragments the block frame.
+        dist_cols, block_levels = _distribution_columns(model)
+        if dist_cols:
+            block_df = pd.concat(
+                [block_df, pd.DataFrame(dist_cols, index=block_df.index)], axis=1)
+
         # Residual-corrected models expose the uncorrected base prediction;
         # kept so the before/after Ljung-Box table can be computed per run.
         base_preds = getattr(model, "_last_base_pred", None)
@@ -146,10 +183,13 @@ def run_evaluation(
 
         # Per-block metrics - only computed if there is something to score
         if test_target_finite.any():
+            block_q = _quantile_matrix(block_df, block_levels)
             block_m = all_metrics(
                 y_test.to_numpy(),
                 np.asarray(y_pred, dtype=np.float64),
                 y_naive=y_naive_block,
+                q_preds=block_q,
+                q_levels=block_levels if block_q is not None else None,
             )
             per_block_rows.append({
                 "block_id":    block_id,
@@ -180,11 +220,23 @@ def run_evaluation(
 
     # Drop NaN-target rows for the GLOBAL metrics computation only;
     valid = forecasts["y_true"].notna()
+    levels = quantile_levels(forecasts)
+    q_global = _quantile_matrix(forecasts.loc[valid], levels)
     global_metrics = all_metrics(
         forecasts.loc[valid, "y_true"].to_numpy(),
         forecasts.loc[valid, "y_pred"].to_numpy(),
         y_naive=forecasts.loc[valid, "y_naive"].to_numpy(),
+        q_preds=q_global,
+        q_levels=levels if q_global is not None else None,
     )
+
+    # Per-observation CRPS, so a CRPS-based Diebold-Mariano (the paper's model
+    # comparison) is a one-liner off forecasts.parquet later on.
+    if q_global is not None:
+        crps_col = pd.Series(np.nan, index=forecasts.index, dtype=np.float64)
+        crps_col.loc[valid] = crps_series(
+            forecasts.loc[valid, "y_true"].to_numpy(), q_global, levels)
+        forecasts["crps"] = crps_col
 
     per_block_df = pd.DataFrame(per_block_rows).set_index("block_id", drop=False)
 
@@ -202,10 +254,8 @@ def run_evaluation(
         per_block_metrics=per_block_df,
         model_name=getattr(model, "name", "unknown"),
     )
-# endregion
 
 
-# region: validation
 def _validate_inputs(
     df: pd.DataFrame,
     cfg: WalkForwardConfig,
@@ -235,4 +285,3 @@ def _validate_inputs(
             "No feature columns left after excluding target and metadata. "
             "Did you accidentally pass a 1-column DataFrame?"
         )
-# endregion

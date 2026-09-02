@@ -1,23 +1,27 @@
+"""Shared model scaffolding: the forecaster contract, the config and prepared-input
+containers, the MI pre-filter, the Berhu loss, and the helpers every family needs
+(scaling, calendar encoding, device/seed resolution, the Optuna search loop).
 
+Kept importable without the `[ml]` extra: torch, optuna and sklearn are imported
+inside the functions that need them.
+"""
 
-# region: imports
 from __future__ import annotations
 
 import fnmatch
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
 
+from epf.models.param_store import load_best, save_best, season_of
+
 LOG = logging.getLogger(__name__)
-# endregion
 
 
-# region: config container
 @dataclass(frozen=True)
 class ModelConfig:
     """Immutable per-experiment config (frozen for reproducibility).
@@ -27,31 +31,21 @@ class ModelConfig:
     seed: int = 42
     target_col: str = "price_eur_mwh"
     region: str = ""  # bidding zone of the artifact; keys the best-params store
-    recalibration_freq: str = "W" # pandas offset alias (e.g. 'W' for weekly, 'MS' for monthly start)
-    train_window_years: int = 3
     params: Mapping[str, Any] = field(default_factory=dict)
-# endregion
 
 
-# region: prepared-input container
 @dataclass
 class PreparedInputs:
-    """
-    Output of `prepare_inputs`. Holds whatever shape each model family needs:
-    - LEAR / LightGBM: X is a 2D array (n_samples, n_features), y is a 1D
-      array (n_samples,).
-    - LSTM: X is a 3D array (n_samples, n_encoder_steps, n_features), y is a 3D array
-      (n_samples, n_decoder_steps, 1) — the final dimension is 1 for the univariate target.
-    """
+    """Output of `prepare_inputs`, in whatever shape the family needs:
+    per-row families give X (n_samples, n_features) and y (n_samples,);
+    per-day families give X (n_days, n_wide) and y (n_days, 24)."""
     X: Any
     y: Any
-    index: pd.MultiIndex
-    feature_names: list[str] | None = None # for LEAR / LightGBM; ignored for LSTM
+    index: pd.DatetimeIndex
+    feature_names: list[str] | None = None
     extras: dict[str, Any] = field(default_factory=dict)
-# endregion
 
 
-# region: MI feature pre-filter
 def mi_select_features(
     X: np.ndarray,
     y: np.ndarray,
@@ -103,10 +97,8 @@ def subset_prepared(prep: PreparedInputs, keep: list[str]) -> PreparedInputs:
     return PreparedInputs(
         X=X, y=prep.y, index=prep.index, feature_names=names, extras=extras,
     )
-# endregion
 
 
-# region: Berhu (reverse-Huber) loss — self-calibrating, no tunable threshold
 # Residuals up to the median absolute residual keep the L1 penalty (good median
 # calibration on ordinary hours); larger residuals — the price spikes — get a
 # quadratic penalty so the model stops shrinking their magnitude. The transition
@@ -162,18 +154,166 @@ def berhu_torch(pred, target):
         return abs_e.mean()
     quad = (e * e + delta * delta) / (2.0 * delta)
     return torch.where(abs_e <= delta, abs_e, quad).mean()
-# endregion
 
 
-# region: abstract base class
+@dataclass
+class InvariantScaler:
+    """arcsinh-median variance stabilizer (Uniejewski et al. 2018):
+    z = arcsinh((x - median)/MAD). Spike-robust, heavy-tail damping.
+    `mad_floor` guards zero-MAD pathologies on near-constant columns."""
+
+    median_: np.ndarray | None = None
+    mad_: np.ndarray | None = None
+    mad_floor: float = 1e-8
+
+    def fit(self, X: np.ndarray) -> "InvariantScaler":
+        self.median_ = np.nanmedian(X, axis=0)
+        # scipy/statsmodels convention: median(|x - median|) * 1.4826 == std on normal data
+        self.mad_ = np.nanmedian(np.abs(X - self.median_), axis=0) * 1.4826
+        self.mad_ = np.where(self.mad_ < self.mad_floor, 1.0, self.mad_)
+        return self
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        self._check_fitted()
+        return np.arcsinh((X - self.median_) / self.mad_)
+
+    def inverse_transform(self, Z: np.ndarray) -> np.ndarray:
+        self._check_fitted()
+        return np.sinh(Z) * self.mad_ + self.median_
+
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        return self.fit(X).transform(X)
+
+    def _check_fitted(self) -> None:
+        if self.median_ is None or self.mad_ is None:
+            raise RuntimeError("InvariantScaler used before fit")
+
+
+# Fixed domains so the dummy schema is identical across train/test slices —
+# plain get_dummies would drift on a slice that happens to miss a category.
+CALENDAR_CATEGORIES: dict[str, list[int]] = {
+    "day_of_week": list(range(7)),    # 0=Mon..6=Sun
+    "month":       list(range(1, 13)),
+}
+
+
+def one_hot_calendar(df: pd.DataFrame, one_hot_cols: tuple[str, ...]) -> pd.DataFrame:
+    """One-hot the integer calendar columns over their full fixed domain.
+    A column outside CALENDAR_CATEGORIES falls through on the values present."""
+    present = [c for c in one_hot_cols if c in df.columns]
+    if not present:
+        return df
+
+    df = df.copy()
+    for col in present:
+        if col in CALENDAR_CATEGORIES:
+            df[col] = pd.Categorical(
+                df[col], categories=CALENDAR_CATEGORIES[col], ordered=False
+            )
+    return pd.get_dummies(
+        df, columns=present, prefix=present, prefix_sep="_",
+        drop_first=False, dtype=np.int8,
+    )
+
+
+def split_continuous_vs_dummy(
+    feature_names: list[str],
+    one_hot_cols: tuple[str, ...],
+    passthrough: tuple[str, ...] = ("is_dst", "is_holiday"),
+) -> tuple[list[int], list[int]]:
+    """Column indices of continuous (scale-able) vs dummy columns. Dummies are
+    the one-hot expansions plus `passthrough`. Families differ here on purpose:
+    LEAR passes its whole `passthrough_calendar` (so hour_of_day / iso_week stay
+    unscaled), the DNNs pass only the binaries and scale the rest."""
+    one_hot_prefixes = tuple(f"{c}_" for c in one_hot_cols)
+    passthrough_set = set(passthrough)
+    cont, dummy = [], []
+    for i, name in enumerate(feature_names):
+        is_dummy = name.startswith(one_hot_prefixes) or name in passthrough_set
+        (dummy if is_dummy else cont).append(i)
+    return cont, dummy
+
+
+def resolve_device(device_setting: str):
+    """Translate config 'auto' / 'cuda' / 'cpu' into a torch.device."""
+    import torch
+
+    if device_setting == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device_setting == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("device='cuda' requested but CUDA unavailable.")
+        return torch.device("cuda")
+    if device_setting == "cpu":
+        return torch.device("cpu")
+    raise ValueError(f"Unknown device setting: {device_setting!r}")
+
+
+def seed_everything(seed: int, deterministic: bool) -> None:
+    """Seed python/numpy/torch for one training run."""
+    import random
+
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        # Slows some CUDA kernels; acceptable for reproducible thesis runs.
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def suggest_param(trial, name: str, spec: dict) -> Any:
+    """Translate one YAML search-space entry into an Optuna suggestion."""
+    dist = spec["distribution"]
+    if dist == "log_uniform":
+        return trial.suggest_float(name, spec["low"], spec["high"], log=True)
+    if dist == "uniform":
+        return trial.suggest_float(name, spec["low"], spec["high"])
+    if dist == "int_uniform":
+        return trial.suggest_int(name, int(spec["low"]), int(spec["high"]))
+    if dist == "int_log_uniform":
+        return trial.suggest_int(name, int(spec["low"]), int(spec["high"]), log=True)
+    if dist == "categorical":
+        return trial.suggest_categorical(name, spec["choices"])
+    raise ValueError(f"Unknown distribution {dist!r} for param {name!r}")
+
+
+def run_search(objective, tune_cfg: dict, log) -> dict[str, Any]:
+    """Optuna study over `objective`, returning the best params. Every family
+    minimises whatever loss it also early-stops on, so direction is fixed."""
+    import optuna
+    from optuna.samplers import RandomSampler, TPESampler
+
+    sampler_name = tune_cfg.get("sampler", "tpe")
+    seed = int(tune_cfg.get("sampler_seed", 42))
+    if sampler_name == "tpe":
+        sampler = TPESampler(seed=seed)
+    elif sampler_name == "random":
+        sampler = RandomSampler(seed=seed)
+    else:
+        raise ValueError(f"Unknown sampler {sampler_name!r}")
+
+    n_trials = int(tune_cfg.get("n_trials", 50))
+    study = optuna.create_study(direction="minimize", sampler=sampler)
+    study.optimize(
+        objective, n_trials=n_trials, show_progress_bar=False,
+        callbacks=[tuning_log_callback(log, n_trials)],
+    )
+    return dict(study.best_params)
+
+
 class BaseForecaster(ABC):
-    """Abstract contract every model family implements: prepare_inputs -> fit ->
-    predict, with recalibrate between blocks. Rules: prepare_inputs is the ONLY
-    place a model may reshape the shared artifact (identical features across
-    models); fit trains from cold, recalibrate updates a fitted model; no disk
-    I/O outside config-supplied paths — the harness owns forecast I/O.
-    Subclasses set `self._fitted = True` in fit/recalibrate and call
-    `self._require_fitted()` in predict."""
+    """Contract every model family implements: `prepare_inputs` -> `fit` -> `predict`.
+    Rules: `prepare_inputs` is the ONLY place a model may reshape the shared artifact
+    (so every family sees identical features); `fit` trains from cold on the block's
+    window; no disk I/O outside config-supplied paths — the harness owns forecast I/O.
+    Subclasses set `self._fitted = True` in fit and call `self._require_fitted()`
+    in predict."""
 
     name: str = "base"
 
@@ -183,9 +323,20 @@ class BaseForecaster(ABC):
         # MI pre-filter state (see _apply_feature_filter)
         self._selected_features: list[str] | None = None
         self._filter_season: str | None = None
+        # Best-params store state (see _resolve_season_params); unused by families
+        # that never search, e.g. LEAR.
+        self._fit_call_count: int = -1   # -1 == fit not called yet
+        self._best_params: dict[str, Any] | None = None
+        self._params_season: str | None = None
+        self._best_params_history: list[dict[str, Any]] = []
         self._set_seed(config.seed)
 
-    # region: required interface
+    @property
+    def _log(self) -> logging.Logger:
+        """Logger named for the SUBCLASS's module, so an inherited method logs
+        under e.g. `epf.models.ddnn` when ddnn is the one running."""
+        return logging.getLogger(type(self).__module__)
+
     @abstractmethod
     def prepare_inputs(
         self,
@@ -193,53 +344,58 @@ class BaseForecaster(ABC):
         config: ModelConfig,
     ) -> PreparedInputs:
         """Reshape the shared hourly feature DataFrame into this family's
-        PreparedInputs (see class docstring for shape conventions)."""
+        PreparedInputs (see PreparedInputs for the shape conventions)."""
         raise NotImplementedError
 
     @abstractmethod
-    def fit(
-        self,
-        X: Any,
-        y: Any,
-        config: ModelConfig,
-    ) -> "BaseForecaster":
-        """
-        Cold-start training over the current rolling window. Must set
-        `self._fitted = True` on success and return `self` for chaining.
-
-        Implementations must respect `config.seed` for any stochastic step.
-        """
+    def fit(self, X: pd.DataFrame, y: pd.Series) -> "BaseForecaster":
+        """Cold-start training over this block's window. Must set
+        `self._fitted = True` and return `self`."""
         raise NotImplementedError
 
     @abstractmethod
-    def predict(self, X: Any) -> np.ndarray:
-        """Point forecasts as a 1D array aligned with `PreparedInputs.index`
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        """Point forecasts as a 1D array aligned with the rows of `X`
         (flatten any (n_days, 24) output to n_days*24 in index order)."""
         raise NotImplementedError
 
-    @abstractmethod
-    def recalibrate(
-        self,
-        new_data: pd.DataFrame,
-        config: ModelConfig,
-    ) -> "BaseForecaster":
-        """Update the fitted model at a recalibration step (LEAR/LightGBM: cold
-        refit on the window; DNN: warm-start fine-tune). Returns `self`."""
-        raise NotImplementedError
-    # endregion
+    def _with_target(self, X: pd.DataFrame, y: pd.Series | None = None) -> pd.DataFrame:
+        """The single frame `prepare_inputs` consumes. At predict time there is no
+        target, so a NaN placeholder column stands in and gets dropped downstream."""
+        col = self.config.target_col
+        target = y.rename(col) if y is not None else pd.Series(np.nan, index=X.index, name=col)
+        return pd.concat([target, X], axis=1)
 
-    # region: optional hooks
-    def save(self, path: Path) -> None:
-        return None
+    def _resolve_season_params(self, X: pd.DataFrame) -> tuple[str, int]:
+        """Season of the upcoming test block (the train slice ends right before it)
+        and this fit's block index. Stored params win; only a season with no stored
+        entry leaves `self._best_params` None, which triggers one search."""
+        self._fit_call_count += 1
+        season = season_of(X.index.max() + pd.Timedelta(hours=1))
+        if season != self._params_season:
+            self._best_params = load_best(self.name, self.config.region, season)
+            self._params_season = season
+            if self._best_params is not None:
+                self._log.info(
+                    "%s block %d: stored params for %s/%s — skipping search",
+                    self.name, self._fit_call_count,
+                    self.config.region or "default", season,
+                )
+        return season, self._fit_call_count
 
-    def load(self, path: Path) -> "BaseForecaster":
-        """
-        Restore a previously saved model. Override per family.
-        """
-        return self
-    # endregion
+    def _save_tuned(self, params: dict[str, Any], block_idx: int, season: str) -> dict[str, Any]:
+        """Record a fresh Optuna result: keep it, trace it for metadata.yaml, persist it."""
+        self._best_params = params
+        self._best_params_history.append(
+            {"block_idx": int(block_idx), "season": season, "params": dict(params)}
+        )
+        save_best(self.name, self.config.region, season, params)
+        self._log.info(
+            "%s tuned params @ block %d stored for %s/%s: %s",
+            self.name, block_idx, self.config.region or "default", season, params,
+        )
+        return params
 
-    # region: shared utilities
     def _apply_feature_filter(
         self,
         prep: PreparedInputs,
@@ -269,7 +425,7 @@ class BaseForecaster(ABC):
                 seed=self.config.seed,
             )
             self._filter_season = season
-            LOG.info(
+            self._log.info(
                 "%s MI filter (season=%s): kept %d/%d features",
                 self.name, season,
                 len(self._selected_features), len(prep.feature_names),
@@ -286,20 +442,14 @@ class BaseForecaster(ABC):
         """Guard rail for `predict`. Call at the top of every override."""
         if not self._fitted:
             raise RuntimeError(
-                f"{self.__class__.__name__}.predict called before fit / "
-                "recalibrate. Ensure the model is fitted before predicting."
+                f"{self.__class__.__name__}.predict called before fit."
             )
 
     @staticmethod
     def _set_seed(seed: int) -> None:
-        """
-        Centralized seeding.
-        """
         import random
         random.seed(seed)
         np.random.seed(seed)
-    # endregion
-# endregion
 
 
 def tuning_log_callback(log, n_trials: int):
@@ -308,22 +458,26 @@ def tuning_log_callback(log, n_trials: int):
     never propagates to the root logger)."""
     def _cb(study, trial) -> None:
         value = float("nan") if trial.value is None else trial.value
-        log.info("  trial %d/%d: val MAE=%.4f (best=%.4f)",
+        # "loss", not "MAE": the objective is whatever the family selects on
+        # (Berhu for the GBDTs/DNNs, the distributional NLL for ddnn).
+        log.info("  trial %d/%d: val loss=%.4f (best=%.4f)",
                  trial.number + 1, n_trials, value, study.best_value)
     return _cb
 
 
-# region: registry (optional convenience)
 _REGISTRY: dict[str, type[BaseForecaster]] = {}
 
 
 def register(name: str):
     """Decorator (`@register("lear")`) so the orchestrator can resolve a model
-    family from a config string without hardcoded imports."""
-    def _decorator(cls: type[BaseForecaster]) -> type[BaseForecaster]:
-        if not issubclass(cls, BaseForecaster):
+    family from a config string without hardcoded imports. The enforced contract
+    is the runner's — fit/predict — not BaseForecaster inheritance, so the naive
+    benchmark registers alongside the real families."""
+    def _decorator(cls):
+        missing = [m for m in ("fit", "predict") if not callable(getattr(cls, m, None))]
+        if missing:
             raise TypeError(
-                f"{cls.__name__} must subclass BaseForecaster to be registered."
+                f"{cls.__name__} must define {missing} to be registered as a model."
             )
         if name in _REGISTRY:
             raise ValueError(f"Model family '{name}' already registered.")
@@ -334,11 +488,11 @@ def register(name: str):
 
 
 def get_forecaster(name: str, config: ModelConfig) -> BaseForecaster:
-    """Instantiate a registered forecaster by name."""
+    """Instantiate a registered forecaster by name. Every family takes the
+    ModelConfig, including the ones that ignore it (the naive)."""
     if name not in _REGISTRY:
         raise KeyError(
             f"Unknown model family '{name}'. "
             f"Registered: {sorted(_REGISTRY)}"
         )
     return _REGISTRY[name](config)
-# endregion

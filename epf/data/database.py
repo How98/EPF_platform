@@ -36,7 +36,6 @@ __all__ = [
 ]
 
 
-# region: schema
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS dim_region (
     region_code   VARCHAR PRIMARY KEY,
@@ -194,10 +193,8 @@ DATA_TABLES = [
     "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
     "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
 ] + list(WEATHER_TABLES.values()) + ["fuel_prices"]
-# endregion
 
 
-# region: lifecycle
 def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open (creating if needed) the DB, apply the schema, and seed dim_region."""
     con = duckdb.connect(str(db_path))
@@ -228,10 +225,8 @@ def delete_database(db_path: Path | str) -> None:
         if target.exists():
             target.unlink()
             print(f"Deleted {target}")
-# endregion
 
 
-# region: normalizers (download DataFrame -> table columns)
 _META = ["timestamp_utc", "region"]
 
 
@@ -299,10 +294,8 @@ REPORT_SPECS = {
     "scheduled_transmissions":        (lambda d: _norm_border(d, "flow_mw"),       ["timestamp_utc", "from_region", "to_region"]),
     "forecasted_transfer_capacities": (lambda d: _norm_border(d, "capacity_mw"),   ["timestamp_utc", "from_region", "to_region"]),
 }
-# endregion
 
 
-# region: insert helpers
 def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
                pk_cols: list[str]) -> int:
     """Insert a DataFrame; on PK conflict keep existing non-null values and only
@@ -329,10 +322,8 @@ def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
     con.unregister("_staging")
     after = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     return after - before
-# endregion
 
 
-# region: ingest (wired to the download modules)
 def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        config: ReportConfig | None = None,
                        reports: dict[str, pd.DataFrame] | None = None,
@@ -427,4 +418,3 @@ def build_database(db_path: Path | str, entsoe_config: ReportConfig,
     add_fuel_prices(con, weather_start, weather_end)
     table_counts(con)
     con.close()
-# endregion

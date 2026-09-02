@@ -67,3 +67,31 @@ def test_discover_runs_respects_depth(tmp_path):
         empty.to_parquet(d / "forecasts.parquet")
     found = {p.relative_to(tmp_path).as_posix() for p in discover_runs(tmp_path, max_depth=2)}
     assert found == {"top", "nested/run"}  # depth-3 "too/deep/run" excluded
+
+
+def test_palette_resolves_real_run_directory_names():
+    """Run labels reach the figures as `<family>[_ar]_<runid>`. Each must land on
+    its own family colour — `lear` must survive its own trailing 'ar'."""
+    from epf.evaluation.palette import MODEL_COLORS, color_for
+
+    expected = {
+        "lear_ar_20260722222925": "LEAR",
+        "xgboost_ar_20260722215246": "XGBoost",
+        "dnn_multi_ar_20260724141448": "DNN-multi",
+        "ddnn_20260805173649": "DDNN",
+        "lightgbm": "LightGBM",
+        "naive_last_week": "Naive",
+        "lear": "LEAR",
+    }
+    for label, family in expected.items():
+        assert color_for(label) == MODEL_COLORS[family], label
+
+
+def test_ordered_models_keeps_unknown_families():
+    """MODEL_COLORS is a palette, not a whitelist: an unlisted family must still
+    appear in the figures (it used to be silently dropped)."""
+    from epf.evaluation.palette import ordered_models
+
+    out = ordered_models(["DDNN", "MysteryNet", "Naive", "LEAR"])
+    assert out[0] == "Naive" and "MysteryNet" in out
+    assert set(out) == {"DDNN", "MysteryNet", "Naive", "LEAR"}

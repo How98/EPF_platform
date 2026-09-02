@@ -1,48 +1,39 @@
+"""The rMAE denominator: last week, same hour."""
+
 from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-NAIVE_LAG_HOURS: int = 168  # one week; canonical EPF naive 
+from epf.models.base import ModelConfig, register
+
+NAIVE_LAG_HOURS: int = 168  # one week; the canonical EPF naive benchmark
 
 
-
-# region: core function
 def naive_last_week(target: pd.Series, test_idx: pd.DatetimeIndex) -> pd.Series:
-    """
-    Produce naive last-week-this-hour forecasts for every timestamp in
-    `test_idx`.
-    """
+    """Naive last-week-this-hour forecast for every timestamp in `test_idx`."""
     _validate_inputs(target, test_idx)
 
     # Vectorised lookup: build the lookup index once, then reindex.
     lookup_idx = test_idx - pd.Timedelta(hours=NAIVE_LAG_HOURS)
     naive_values = target.reindex(lookup_idx).to_numpy()
 
-    return pd.Series(naive_values, index=test_idx, name=f"{target.name}_naive_lag{NAIVE_LAG_HOURS}h"
-            if target.name is not None
-            else f"naive_lag{NAIVE_LAG_HOURS}h",
-        )
-# endregion
+    return pd.Series(naive_values, index=test_idx)
 
 
-# region: ModelProtocol adapter
+@register("naive_last_week")
 class NaiveLastWeekModel:
-    """
-    Thin adapter wrapping `naive_last_week` in the `ModelProtocol`
-    interface expected by the runner. This allows us to treat the naive benchmark
-    as a first-class model, putting it on equal footing with more sophisticated
-    baselines and custom user models in the evaluation pipeline.
-    """
+    """The naive benchmark as a first-class model, so it runs through the same
+    harness as every other family. Not a BaseForecaster: it has no features to
+    prepare and nothing to tune."""
     name: str = "naive_last_week"
 
-    def __init__(self) -> None:
+    def __init__(self, config: ModelConfig | None = None) -> None:
+        self.config = config
         self._target: pd.Series | None = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "NaiveLastWeekModel":
-        """
-        Cache the training-window target. `X` is ignored — the naive
-        benchmark is purely autoregressive on the target.
-        """
+        """Cache the training-window target. `X` is ignored — the benchmark is
+        purely autoregressive on the target."""
         if not isinstance(y, pd.Series):
             raise TypeError(
                 f"NaiveLastWeekModel.fit expects y as pd.Series; "
@@ -52,13 +43,8 @@ class NaiveLastWeekModel:
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        """
-        Produce naive forecasts for the test index supplied via `X`.
-
-        The runner passes the test feature matrix; we use only its
-        index. Returning ndarray (not Series) matches the protocol
-        contract — index reattachment happens in the runner.
-        """
+        """Naive forecasts for the index of `X` (only its index is used).
+        Returns an ndarray; the runner reattaches the index."""
         if self._target is None:
             raise RuntimeError(
                 "NaiveLastWeekModel.predict called before fit()."
@@ -69,10 +55,8 @@ class NaiveLastWeekModel:
                 f"got {type(X.index).__name__}."
             )
         return naive_last_week(self._target, X.index).to_numpy()
-# endregion
 
 
-# region: validation
 def _validate_inputs(target: pd.Series, test_idx: pd.DatetimeIndex) -> None:
     """Fail fast with informative messages on malformed inputs."""
     if not isinstance(target.index, pd.DatetimeIndex):
@@ -94,4 +78,3 @@ def _validate_inputs(target: pd.Series, test_idx: pd.DatetimeIndex) -> None:
             f"naive benchmark requires data back to "
             f"{earliest_required} (test_idx.min() - {NAIVE_LAG_HOURS}h)."
         )
-# endregion

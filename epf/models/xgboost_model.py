@@ -9,7 +9,6 @@ chronological val split) are reused from lightgbm_model — same behaviour, no
 drift.
 """
 
-#region imports
 from __future__ import annotations
 import logging
 from typing import Any
@@ -17,22 +16,17 @@ import numpy as np
 import optuna
 import pandas as pd
 import xgboost as xgb
-from optuna.samplers import RandomSampler, TPESampler
 
 from epf.models.base import (BaseForecaster, ModelConfig, PreparedInputs,
                              berhu_error, berhu_grad_hess, register,
-                             tuning_log_callback)
-from epf.models.lightgbm_model import (_cast_categorical, _chronological_split,
-                                       _suggest_param)
-from epf.models.param_store import load_best, save_best, season_of
+                             run_search, suggest_param)
+from epf.models.lightgbm_model import _cast_categorical, _chronological_split
 
 LOG = logging.getLogger(__name__)
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
-#endregion
 
 
-# region: Berhu custom objective (self-calibrating reverse-Huber)
 def _xgb_berhu_objective(preds, dtrain):
     return berhu_grad_hess(preds, dtrain.get_label())
 
@@ -55,10 +49,8 @@ def _resolve_xgb_objective(params: dict, y_tr=None):
             p.setdefault("base_score", float(np.mean(y_tr)))
         return p, _xgb_berhu_objective, _xgb_berhu_metric
     return p, None, None
-# endregion
 
 
-# region: XGBoostForecaster
 @register("xgboost")
 class XGBoostForecaster(BaseForecaster):
     """
@@ -76,61 +68,25 @@ class XGBoostForecaster(BaseForecaster):
             config = ModelConfig(name=self.name)
         super().__init__(config)
 
-        # Per-block state (mirrors LightGBMForecaster)
-        self._fit_call_count: int = -1
-        self._best_params: dict[str, Any] | None = None
-        self._params_season: str | None = None
-        self._best_params_history: list[dict[str, Any]] = []
         self._booster: xgb.Booster | None = None
         self._categorical_cols: list[str] | None = None
         self._feature_schema: tuple[str, ...] | None = None
 
-    # region: ModelProtocol surface
-    def fit(  # type: ignore[override]
-        self,
-        X: pd.DataFrame,
-        y: pd.Series,
-    ) -> "XGBoostForecaster":
+    def fit(self, X: pd.DataFrame, y: pd.Series) -> "XGBoostForecaster":
         """Per-block entry point used by evaluation/runner.py."""
-        self._fit_call_count += 1
-        block_idx = self._fit_call_count
-
-        season = season_of(X.index.max() + pd.Timedelta(hours=1))
-        if season != self._params_season:
-            self._best_params = load_best(self.name, self.config.region, season)
-            self._params_season = season
-            if self._best_params is not None:
-                LOG.info(
-                    "XGBoost block %d: stored params for %s/%s — skipping search",
-                    block_idx, self.config.region or "default", season,
-                )
-
-        prepared = self.prepare_inputs(
-            feature_df=pd.concat([y.rename(self.config.target_col), X], axis=1),
-            config=self.config,
-        )
-        prepared = self._apply_feature_filter(prepared, season=season)
+        season, block_idx = self._resolve_season_params(X)
+        prepared = self._apply_feature_filter(
+            self.prepare_inputs(self._with_target(X, y), self.config), season=season)
         return self._fit_prepared(
             prepared, force_tune=self._best_params is None,
             block_idx=block_idx, season=season,
         )
 
-    def predict(  # type: ignore[override]
-        self,
-        X: pd.DataFrame,
-    ) -> np.ndarray:
-        target_placeholder = pd.Series(
-            np.nan, index=X.index, name=self.config.target_col
-        )
-        prepared = self.prepare_inputs(
-            feature_df=pd.concat([target_placeholder, X], axis=1),
-            config=self.config,
-        )
-        prepared = self._apply_feature_filter(prepared)
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        prepared = self._apply_feature_filter(
+            self.prepare_inputs(self._with_target(X), self.config))
         return self._predict_prepared(prepared)
-    # endregion
 
-    # region: BaseForecaster contract
     def prepare_inputs(
         self,
         feature_df: pd.DataFrame,
@@ -169,19 +125,6 @@ class XGBoostForecaster(BaseForecaster):
             extras={"categorical_cols": self._categorical_cols},
         )
 
-    def recalibrate(
-        self,
-        new_data: pd.DataFrame,
-        config: ModelConfig,
-    ) -> "XGBoostForecaster":
-        """ModelProtocol completeness; the evaluation runner does not call it."""
-        target_col = config.target_col
-        X = new_data.drop(columns=[target_col])
-        y = new_data[target_col]
-        return self.fit(X, y)
-    # endregion
-
-    # region: internals
     def _fit_prepared(
         self,
         prep: PreparedInputs,
@@ -219,16 +162,8 @@ class XGBoostForecaster(BaseForecaster):
                 "XGBoost tuning at block %d: season=%s, %d trials",
                 block_idx, season, int(tune_cfg.get("n_trials", 50)),
             )
-            self._best_params = self._run_optuna(X_tr, y_tr, X_val, y_val, params)
-            self._best_params_history.append(
-                {"block_idx": int(block_idx), "season": season,
-                 "params": dict(self._best_params)},
-            )
-            save_best(self.name, self.config.region, season, self._best_params)
-            LOG.info(
-                "XGBoost tuned params @ block_idx=%d stored for %s/%s: %s",
-                block_idx, self.config.region or "default", season, self._best_params,
-            )
+            self._save_tuned(
+                self._run_optuna(X_tr, y_tr, X_val, y_val, params), block_idx, season)
         else:
             LOG.debug(
                 "XGBoost block_idx=%d (reusing locked params, train=%d, val=%d)",
@@ -268,19 +203,8 @@ class XGBoostForecaster(BaseForecaster):
         params: dict,
     ) -> dict[str, Any]:
         """Optuna search returning the best hyperparameter config."""
-        tune_cfg = params["tuning"]
         search_space = params["search_space"]
         fixed = dict(params.get("fixed_params", {}))
-
-        sampler_name = tune_cfg.get("sampler", "tpe")
-        seed = int(tune_cfg.get("sampler_seed", 42))
-        sampler: optuna.samplers.BaseSampler
-        if sampler_name == "tpe":
-            sampler = TPESampler(seed=seed)
-        elif sampler_name == "random":
-            sampler = RandomSampler(seed=seed)
-        else:
-            raise ValueError(f"Unknown sampler {sampler_name!r}")
 
         # Build DMatrices once (Optuna trials reuse them)
         dtrain = xgb.DMatrix(X_tr, label=y_tr.to_numpy(), enable_categorical=True)
@@ -288,9 +212,9 @@ class XGBoostForecaster(BaseForecaster):
 
         n_estimators, early_stop, trainable_fixed = _split_train_kwargs(fixed)
 
-        def objective(trial: optuna.Trial) -> float:
+        def objective(trial) -> float:
             sampled = {
-                name: _suggest_param(trial, name, spec)
+                name: suggest_param(trial, name, spec)
                 for name, spec in search_space.items()
             }
             trial_params, obj, custom_metric = _resolve_xgb_objective(
@@ -309,15 +233,7 @@ class XGBoostForecaster(BaseForecaster):
             )
             return float(booster.best_score)  # best val Berhu (or MAE)
 
-        n_trials = int(tune_cfg.get("n_trials", 50))
-        study = optuna.create_study(direction="minimize", sampler=sampler)
-        study.optimize(
-            objective,
-            n_trials=n_trials,
-            show_progress_bar=False,
-            callbacks=[tuning_log_callback(LOG, n_trials)],
-        )
-        return dict(study.best_params)
+        return run_search(objective, params["tuning"], LOG)
 
     def _predict_prepared(self, prep: PreparedInputs) -> np.ndarray:
         self._require_fitted()
@@ -337,8 +253,6 @@ class XGBoostForecaster(BaseForecaster):
             dmat,
             iteration_range=(0, self._booster.best_iteration + 1),
         )
-    # endregion
-# endregion
 
 
 def _split_train_kwargs(all_params: dict) -> tuple[int, int, dict]:

@@ -30,7 +30,6 @@ __all__ = [
 ]
 
 
-# region: config
 # forecast → archived model runs (history from ~late 2022); actuals → ERA5 reanalysis.
 SOURCE_URLS = {
     "forecast": "https://historical-forecast-api.open-meteo.com/v1/forecast",
@@ -88,10 +87,8 @@ def load_weather_points(config_path: Path | str = DEFAULT_CONFIG_PATH) -> list[W
                 variables=tuple(p["variables"]),
             ))
     return points
-# endregion
 
 
-# region: download + format
 _session = requests.Session()
 _session.mount("https://", HTTPAdapter(max_retries=Retry(
     total=3, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504))))
@@ -199,4 +196,3 @@ def download_all_weather(start_date: str, end_date: str,
         wanted = set(regions)
         points = [p for p in points if p.region in wanted]
     return _download_points(points, start_date, end_date, delay, source=source)
-# endregion

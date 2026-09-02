@@ -7,20 +7,17 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Callable
 
 import pandas as pd
 import yaml
 
 from epf import PROJECT_ROOT
-from epf.models.base import ModelConfig, get_forecaster
+from epf.models.base import _REGISTRY, ModelConfig, get_forecaster
 from epf.models.residual import DEFAULT_LAGS, ResidualCorrector
-from epf.models.lear import LEARForecaster
-from epf.models.lightgbm_model import LightGBMForecaster
-from epf.models.xgboost_model import XGBoostForecaster
-from epf.models.dnn import DNNForecaster
-from epf.models.dnn_multi import DNNMultiForecaster
-from .benchmarks import NaiveLastWeekModel
+# Imported for their @register side effect — this is what populates the registry.
+from epf.models import (ddnn, dnn, dnn_multi, lear,  # noqa: F401
+                        lightgbm_model, xgboost_model)
+from . import benchmarks  # noqa: F401 — registers the naive
 from .reports import write_evaluation_result
 from .runner import EvaluationResult, ModelProtocol, run_evaluation
 from .splits import WalkForwardConfig
@@ -28,17 +25,14 @@ from .splits import WalkForwardConfig
 LOG = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "evaluation.yaml"
-MODEL_REGISTRY: dict[str, Callable[[], ModelProtocol]] = {
-    "naive_last_week": NaiveLastWeekModel,
-    "lear":      LEARForecaster,
-    "lightgbm":  LightGBMForecaster,
-    "xgboost":   XGBoostForecaster,
-    "dnn":       DNNForecaster,
-    "dnn_multi": DNNMultiForecaster,
-}
 
 
-# region: config loading
+def available_models() -> list[str]:
+    """Model family names the CLI and the app can run, from the one registry
+    that `@register` populates."""
+    return sorted(_REGISTRY)
+
+
 def load_full_config(path: Path, model_name: str | None = None) -> dict:
     """Load the evaluation YAML, merging in the per-model config if present.
     `model_name` overrides the YAML's model.name before the merge (UI use)."""
@@ -106,36 +100,32 @@ def build_walk_forward_config(wf_cfg: dict) -> WalkForwardConfig:
 
 def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
     name = model_cfg["name"]
-
-    # Special-case the naive: zero-arg adapter, no ModelConfig needed.
-    if name in MODEL_REGISTRY and name not in _registered_names():
-        model: ModelProtocol = MODEL_REGISTRY[name]()
-    else:
-        params = full_cfg.get(name, {})
-        seed = int(model_cfg.get("random_seed") or params.get("seed", 42))
-        cfg = ModelConfig(
-            name=name,
-            seed=seed,
-            target_col=full_cfg["artifact"]["target_col"],
-            region=str(full_cfg["artifact"].get("region", "")),
-            params=params,
-        )
-        model = get_forecaster(name, cfg)
+    params = full_cfg.get(name, {})
+    cfg = ModelConfig(
+        name=name,
+        seed=int(model_cfg.get("random_seed") or params.get("seed", 42)),
+        target_col=full_cfg["artifact"]["target_col"],
+        region=str(full_cfg["artifact"].get("region", "")),
+        params=params,
+    )
+    model: ModelProtocol = get_forecaster(name, cfg)
 
     if model_cfg.get("residual_correction", False):
+        # The corrector shifts the point forecast only; a distributional model's
+        # quantile grid would stay uncorrected, so CRPS/coverage would no longer
+        # describe the served forecast. Refuse rather than report inconsistent
+        # probabilistic metrics.
+        if hasattr(model, "_last_quantiles"):
+            raise ValueError(
+                f"residual_correction is not supported for the distributional "
+                f"model '{name}': the AR layer would correct the point forecast "
+                f"but not the predictive distribution."
+            )
         lags = tuple(model_cfg.get("residual_lags") or DEFAULT_LAGS)
         model = ResidualCorrector(model, lags=lags)
     return model
 
 
-def _registered_names() -> set[str]:
-    """Names known to epf.models.base._REGISTRY (LEAR/LightGBM/DNN)."""
-    from epf.models.base import _REGISTRY
-    return set(_REGISTRY.keys())
-# endregion
-
-
-# region: end-to-end run
 def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationResult, Path]:
     """Full run from a loaded config dict: artifact -> model -> harness -> disk.
     Returns the in-memory result and the run's output directory."""
@@ -174,4 +164,3 @@ def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationRes
         model=model,
     )
     return result, out_dir
-# endregion

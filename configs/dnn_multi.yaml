@@ -11,7 +11,7 @@
 # day = one 24-vector prediction.
 # =============================================================================
 
-# region: tuning schedule
+# tuning schedule
 # Retunes only when the test block enters a season with no entry in the
 # best-params store (configs/best_params.yaml, key: dnn_multi). Delete an entry
 # in the app's Hyperparameters tab to force a retune.
@@ -22,9 +22,8 @@ tuning:
   validation:
     method: tail_fraction
     fraction: 0.10          # tail 10% of DAYS held out for early stopping / Optuna
-# endregion
 
-# region: search space
+# search space
 search_space:
   n_layers:
     distribution: int_uniform
@@ -56,9 +55,8 @@ search_space:
   activation:
     distribution: categorical
     choices: [relu, elu, selu, tanh]
-# endregion
 
-# region: fixed training parameters (not searched)
+# fixed training parameters (not searched)
 training:
   max_epochs: 1500
   early_stopping_patience: 40
@@ -66,14 +64,12 @@ training:
   optimizer: adam
   gradient_clip_norm: 1.0
   num_workers: 0            # in-memory TensorDataset: >0 respawns workers per epoch
-# endregion
 
-# region: ensemble
+# ensemble
 ensemble:
   seeds: [42, 1337, 7, 2024]   # 4-model ensemble; fewer seeds = faster
-# endregion
 
-# region: feature handling (the built-in curated preprocessing layer)
+# feature handling (the built-in curated preprocessing layer)
 # per_hour_columns: fnmatch patterns picking the per-day DRIVERS to widen x24.
 #   A pattern prefixed '!' EXCLUDES (applied after includes): e.g. 'wx_fc_*' +
 #   '!wx_fc_*_lag_*' keeps at-hour weather forecasts, drops their lag copies.
@@ -105,12 +101,15 @@ feature_handling:
     - iso_week
     - is_dst
     - is_holiday
+    - fuel_*                 # TTF gas + EUA carbon (6 lagged cols). Per-DAY, not
+                             # per-hour: they are daily closes ffilled across the
+                             # day, so widening x24 would add ~140 near-identical
+                             # columns. Globs work here since 2026-08-05.
   one_hot_columns:
     - day_of_week
     - month
-# endregion
 
-# region: MI feature pre-filter (widened-column level)
+# MI feature pre-filter (widened-column level)
 # The globs above deliberately over-include (all weather + neighbor forecasts);
 # with ~2088 widened cols on only ~hundreds of day-samples that is p >> n, so an
 # MI top-k trim (ranked vs the per-day MEAN price, on the training slice only)
@@ -125,10 +124,9 @@ feature_filter:
     - iso_week
     - is_dst
     - is_holiday
-# endregion
+    - fuel_*                 # protected like the other families (see dnn.yaml)
 
-# region: compute target / reproducibility
+# compute target / reproducibility
 device: auto               # auto -> CUDA if available, else CPU
 seed: 42
 deterministic: true
-# endregion
