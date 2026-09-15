@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-02_
+_Last updated: 2026-09-15_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -22,6 +22,13 @@ real path; that must not happen again.
 For DB-reading tests there is a copy at `data/database_for_tests/energy.duckdb` — that one
 may be read. (`data/database/energy copy.duckdb` is the user's own backup inside the
 protected directory: hands off.)
+
+**Working copy (2026-09-15).** When a task needs to change data, it operates on a copy,
+never the original: `data/database_dev/energy.duckdb` (copied from the live DB on
+2026-09-15). Point the app and scripts at it with the `EPF_DB_PATH` env var
+(`EPF_DB_PATH=data/database_dev/energy.duckdb ./venv/bin/streamlit run app/Home.py`);
+unset, `epf.DB_PATH` is still `data/database/energy.duckdb`. Swapping copy and original
+is the user's call.
 
 **Git is manual.** The assistant never commits, stages or pushes; it stops and asks at
 each boundary.
@@ -59,7 +66,7 @@ No `sys.path` hacks — app pages and scripts import `epf.*` directly.
 epf/
 ├── __init__.py      PROJECT_ROOT, DB_PATH, RESULTS_DIR (project paths)
 ├── ui.py            Streamlit helpers (connect, run_query, introspection, live_log)
-├── data/            entsoe.py · weather.py · fuel.py · database.py
+├── data/            entsoe.py · weather.py · fuel.py · energinet.py · database.py
 ├── features/        feature_view.py · build_features.py · lags.py · calendar.py · validation.py
 ├── models/          base.py · lear.py · lightgbm_model.py · xgboost_model.py ·
 │                    dnn.py · dnn_multi.py · ddnn.py · residual.py · param_store.py
@@ -109,6 +116,24 @@ intermediate CSV/XML files.
   ICE quotes are paywalled; history from Nov 2021). Daily closes at UTC midnight,
   **end exclusive**.
 
+- **`energinet.py`** — Energi Data Service (Energinet) balancing-market downloader, no
+  key. `EDS_DATASETS` maps each dataset to its own table and an API→DB column map (EUR
+  only): `ImbalancePrice` → `imbalance_prices` and `MfrrEnergyActivationMarket` →
+  `mfrr_energy_activation` (15 min, from 2025-03-04); `mFRRCapacityMarket`,
+  `MfrrCapacityMarketExtra`, `AfrrReservesNordic` → `mfrr_capacity`,
+  `mfrr_capacity_extra`, `afrr_capacity` (hourly); `FcrDK1` → `fcr_capacity` (hourly,
+  fixed region DK1). Requests filter `PriceArea` to the chosen regions (default DK1/DK2 —
+  `AfrrReservesNordic` also carries FI/NO1/… which `dim_region` does not seed). **Rate
+  limit:** documented 1 req/s, but ~8 calls/minute already earn a 120–300 s HTTP 429 ban,
+  so calls are paced `REQUEST_INTERVAL_SEC` = 15 s and a 429 sleeps out the announced ban.
+  **Windows:** the API reads `start`/`end` in Danish local time by default (a "UTC day"
+  came back shifted to 22:00→21:45 UTC in the live smoke test); requests pass
+  `timezone=UTC` so windows are UTC, end exclusive, like every other downloader.
+  ENTSO-E also gained `balancing_energy_prices` (A84/A16 activated balancing energy prices,
+  15 min, aFRR/mFRR × up/down) — for DK1 it duplicates the mFRR marginal prices in
+  `imbalance_prices`, but it is the region-generic source for other zones (DE_LU needs its
+  control-area EIC mapped first; see the `ponytail:` note in `entsoe.py`).
+
 - **`database.py`** — owns the DuckDB schema and all DB operations. Lifecycle:
   `create_database`, `empty_database`, `delete_database`, `seed_regions`. Ingest:
   `add_entsoe_reports`, `add_weather`, `add_fuel_prices`, `build_database`, `table_counts`.
@@ -128,6 +153,9 @@ intermediate CSV/XML files.
   `add_weather(con, start, end, source=...)` routes to the matching table.
 - `fuel_prices` is EU-wide, keyed `(timestamp_utc, series)` — no region column.
   `add_fuel_prices` runs `CREATE TABLE IF NOT EXISTS` first, so old DBs need no migration.
+- New tables need no migration: `add_entsoe_reports`, `add_energinet`, `empty_database`
+  and `table_counts` all run the idempotent `SCHEMA_SQL` first, so an older DB gains any
+  missing table the first time it is used.
 - Schema changes that only rename/add tables can be applied without re-downloading via
   `python -m scripts.migrate_weather_split --db <path>` (idempotent, app closed).
 
@@ -143,7 +171,11 @@ exists) holds ALL region specifics — nothing region-bound is hardcoded in code
   flow/sched/NTC neighbours; flow neighbours default to the real interconnectors in
   `entsoe.REAL_BORDERS`). `build_feature_view(spec, db_path)` creates
   `vw_<region>_hourly_features` (VIEW by default, `materialize=True` for a TABLE); empty
-  sections are omitted from the SQL entirely. Column names are region-neutral: target
+  sections are omitted from the SQL entirely. **Every source is averaged to the UTC
+  hour** (decision 2026-09-15, §12): the day-ahead price went quarter-hourly on
+  2025-10-01, and many exogenous series were quarter-hourly before that. The target hour
+  must be complete — 4 quarters, or a single native-hourly `:00` row — else it is dropped
+  (drop, don't impute); features average whatever quarters exist. Column names are region-neutral: target
   `price_eur_mwh`, `load_actual_mw`, and zone-suffixed features
   (`load_forecast_mw_<z>`, `gen_<z>_<type>`, `net_flow_<z>`, `rf_<res>_mw_<z>`).
 
@@ -305,7 +337,24 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   objective and on an input set without protected `fuel_*`. They are *reused until
   deleted*. Delete them in the Hyperparameters tab before a headline run so the search
   reflects the current loss and inputs.
+- **Correction (2026-09-15):** the `lightgbm/default/winter` and `xgboost/default/winter`
+  entries (`learning_rate: 0.1817…`) were never real tuning — `tests/test_xgboost.py` and
+  `tests/test_berhu.py` wrote them into the real store on every suite run (seeded 3-trial
+  search on synthetic January data). `tests/conftest.py` now redirects the store to
+  `tmp_path` for every test, and the two entries were removed.
 - No headline (tuned, full-window) run has been done for any family yet.
+
+**Hourly-mean artifact (2026-09-15):** `data/features/features_dk1_hourly_hmean.parquet`
+— **26,646 rows × 556 cols**, same window, built from the DB copy with the hourly-mean
+view. The old `features_dk1_hourly.parquet` (`:00` snapshots) is left untouched. Verified
+against it: the target is identical before 2025-10-01 (max |diff| 0.0); on the 3,818
+common hours after, the `:00` snapshot differed from the hourly mean by **9.94 €/MWh MAE**
+(max 227.65). Feature changes before the switch come from quarter-hourly neighbours
+(DE_LU/NL) — typically small (NL load forecast p50 161 MW on ~11 GW), larger for solar
+(the `:00` instant sits on a ramp). The biggest jumps (up to 7.2 GW) are **source
+glitches** in ENTSO-E (e.g. NL load forecast 2022-03-09 12:30–13:00 reads 17–29 GW vs
+~10.5 GW); the mean dampens them but does not remove them — a candidate for an outlier
+gate later. Use the new artifact for headline runs once the swap is confirmed.
 
 ---
 
@@ -386,6 +435,21 @@ Only meaningful after 11.2. Delete the stale `lightgbm`/`xgboost` best-params en
 first (see §10). Then run each family over the same test window and compare via the
 Forecasts page's cross-model mode / `scripts.run_results_analysis`.
 
+### 11.3b Imbalance-market battery project (`docs/imbalance-battery-project.md`)
+
+- **Phase 0 ✅ (2026-09-15)** — target = hourly mean, all series (§6, §12).
+- **Phase 1 ✅ code (2026-09-15)** — `energinet.py` + A84 `balancing_energy_prices`, Data
+  Manager section, offline tests. Smoke-tested live on one day into the DB copy. The full
+  history download (2025-03-04 → now) is a user Data Manager action on the copy.
+- **Phase 2 next** — 15-minute feature view + artifact + T−h leakage profile. **Open
+  decision:** operating lead time `h`. Measure the publication delay of `imbalance_prices`
+  first (on 2026-09-15 18:16 UTC the 17:30 quarter's price was published and the 17:45
+  quarter had `SatisfiedDemand` but no price yet), then pick `h`.
+- **Sample (decided):** 15-minute `ImbalancePrice` from **2025-03-19** (single pricing
+  rule; ~18 months), with the **2026-03-04** dominating-direction change as a regime flag.
+  The discontinued hourly `RegulatingBalancePowerdata` (1999 →) was considered and not
+  ingested: different settlement design, not poolable with the 15-minute target.
+
 ### 11.4 Later candidates (not committed to)
 
 - Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline — copy
@@ -399,6 +463,17 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-15 — 15-minute MTU target decision + imbalance-project ingest.** DK1 day-ahead
+moved PT60M → PT15M on 2025-10-01 (confirmed in the DB: ~2,200 non-`:00` DK1 price rows a
+month from then on); the view had kept only the `:00` quarter. User's decision, option
+(a) of the plan: **the thesis target stays hourly, redefined as the mean of the quarters,
+and every quarter-hourly feature is averaged the same way** — keeps the thesis comparable
+to the hourly EPF literature, and target and inputs mean the same thing. Rejected: native
+15-minute (24 → 96 outputs, every run invalidated) and a split sample. Also decided: the
+imbalance sample starts 2025-03-19 (above); Phase 1 ingests all four dataset groups
+(imbalance, mFRR activation, reserve capacity, ENTSO-E A84); ingest stays region-keyed and
+config-driven because further regions will be analysed later.
 
 **2026-08-05 — distributional DNN (`ddnn`).** Marcjasz, Narajewski, Weron & Ziel (2023),
 *Distributional neural networks for electricity price forecasting*, Energy Economics 126,

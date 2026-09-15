@@ -2,7 +2,8 @@
 
 import pandas as pd
 
-from epf.data.entsoe import REAL_BORDERS, _period_chunks, parse_xml_bytes
+from epf.data.database import add_entsoe_reports, create_database
+from epf.data.entsoe import REAL_BORDERS, _period_chunks, _tag_zone, parse_xml_bytes
 
 PRICE_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 <Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
@@ -36,6 +37,50 @@ LOAD_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
   </TimeSeries>
 </GL_MarketDocument>
 """
+
+
+# Trimmed from a real DK1 A84 response (2026-09-01): mFRR up (A01) and down (A02).
+BALANCING_XML = b"""<?xml version="1.0" encoding="utf-8"?>
+<Balancing_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-6:balancingdocument:4:1">
+  <type>A84</type>
+  <process.processType>A16</process.processType>
+  <TimeSeries>
+    <businessType>A97</businessType>
+    <mktPSRType.psrType>A03</mktPSRType.psrType>
+    <flowDirection.direction>A01</flowDirection.direction>
+    <Period>
+      <timeInterval><start>2026-09-01T00:00Z</start><end>2026-09-01T00:30Z</end></timeInterval>
+      <resolution>PT15M</resolution>
+      <Point><position>1</position><activation_Price.amount>135.96</activation_Price.amount></Point>
+      <Point><position>2</position><activation_Price.amount>140.82</activation_Price.amount></Point>
+    </Period>
+  </TimeSeries>
+  <TimeSeries>
+    <businessType>A97</businessType>
+    <mktPSRType.psrType>A03</mktPSRType.psrType>
+    <flowDirection.direction>A02</flowDirection.direction>
+    <Period>
+      <timeInterval><start>2026-09-01T00:00Z</start><end>2026-09-01T00:30Z</end></timeInterval>
+      <resolution>PT15M</resolution>
+      <Point><position>1</position><activation_Price.amount>127.3</activation_Price.amount></Point>
+      <Point><position>2</position><activation_Price.amount>126.6</activation_Price.amount></Point>
+    </Period>
+  </TimeSeries>
+</Balancing_MarketDocument>
+"""
+
+
+def test_balancing_prices_parse_and_ingest(tmp_path):
+    """A84 -> one column per reserve/direction -> balancing_energy_prices (tmp_path DB)."""
+    df = parse_xml_bytes(BALANCING_XML)
+    assert df.shape == (2, 2)
+
+    con = create_database(tmp_path / "test.duckdb")
+    add_entsoe_reports(con, reports={"balancing_energy_prices": _tag_zone(df, "DK1")})
+    rows = con.execute("SELECT mfrr_up_eur_mwh, mfrr_down_eur_mwh, afrr_up_eur_mwh "
+                       "FROM balancing_energy_prices ORDER BY timestamp_utc").fetchall()
+    con.close()
+    assert rows == [(135.96, 127.3, None), (140.82, 126.6, None)]
 
 
 def test_parse_price_document():

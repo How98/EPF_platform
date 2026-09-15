@@ -45,7 +45,12 @@ DOC_TYPE_LABELS = {
     "A25": "alloc_result",
     "A72": "reservoir",
     "A70": "load_forecast_margin",
+    "A84": "balancing_price",
 }
+
+# A84 balancing TimeSeries: reserve product (businessType) and flowDirection.
+RESERVE_LABELS = {"A95": "fcr", "A96": "afrr", "A97": "mfrr", "A98": "rr"}
+DIRECTION_LABELS = {"A01": "up", "A02": "down"}
 
 PSR_TYPE_LABELS = {
     "B01": "biomass",
@@ -203,11 +208,13 @@ class TimeSeriesMetadata:
     in_domain: Optional[str]
     out_domain: Optional[str]
     business_type: Optional[str]
+    flow_direction: Optional[str] = None
 
 
 def _extract_ts_metadata(ts: etree._Element, ns: str, doc_type: str) -> TimeSeriesMetadata:
     process_type = _find_text(ts, ns, "process.processType")
     business_type = _find_text(ts, ns, "businessType")
+    flow_direction = _find_text(ts, ns, "flowDirection.direction")
 
     psr_el = ts.find(_tag(ns, "MktPSRType"))
     psr_type = _find_text(psr_el, ns, "psrType") if psr_el is not None else None
@@ -220,6 +227,7 @@ def _extract_ts_metadata(ts: etree._Element, ns: str, doc_type: str) -> TimeSeri
     return TimeSeriesMetadata(
         doc_type=doc_type, process_type=process_type, psr_type=psr_type,
         in_domain=in_domain, out_domain=out_domain, business_type=business_type,
+        flow_direction=flow_direction,
     )
 
 
@@ -228,6 +236,11 @@ def _build_column_name(meta: TimeSeriesMetadata, value_field: str) -> str:
 
     if meta.psr_type:
         parts.append(PSR_TYPE_LABELS.get(meta.psr_type, meta.psr_type))
+
+    if meta.business_type in RESERVE_LABELS:
+        parts.append(RESERVE_LABELS[meta.business_type])
+    if meta.flow_direction:
+        parts.append(DIRECTION_LABELS.get(meta.flow_direction, meta.flow_direction))
 
     if meta.in_domain and meta.out_domain and meta.in_domain != meta.out_domain:
         in_label = ZONE_LABELS.get(meta.in_domain, meta.in_domain)
@@ -268,8 +281,9 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
 
             timestamps = _resolve_timestamps(start_str, resolution, len(points))
 
-            # GL/Transmission docs use "quantity"; A44 prices use "price.amount".
-            for value_field in ("quantity", "price.amount"):
+            # GL/Transmission docs use "quantity"; A44 prices use "price.amount";
+            # A84 balancing prices use "activation_Price.amount".
+            for value_field in ("quantity", "price.amount", "activation_Price.amount"):
                 values = []
                 for pt in points:
                     val = _find_text(pt, ns, value_field)
@@ -349,6 +363,12 @@ def _solar_wind_params(eic: str) -> dict:       # A69/A01 wind & solar forecast
 def _reservoir_params(eic: str) -> dict:        # A72 water reservoir filling
     return {"documentType": "A72", "in_Domain": eic}
 
+def _balancing_price_params(eic: str) -> dict:  # A84/A16 activated balancing energy prices
+    # ponytail: queries the control area with the bidding-zone EIC — verified for DK1.
+    # DE_LU's control area is its LFC block (10YCB-GERMANY--8) and returns nothing here;
+    # add a zone -> control-area EIC map when a DE_LU imbalance config exists.
+    return {"documentType": "A84", "processType": "A16", "controlArea_Domain": eic}
+
 def _physical_flow_params(out_eic: str, in_eic: str) -> dict:   # A11 physical flow
     return {"documentType": "A11", "out_Domain": out_eic, "in_Domain": in_eic}
 
@@ -367,6 +387,7 @@ ZONE_REPORTS = {
     "generation_by_type":      _gen_by_type_params,
     "day_ahead_solar_wind":    _solar_wind_params,
     "water_reservoirs":        _reservoir_params,
+    "balancing_energy_prices": _balancing_price_params,
 }
 
 BORDER_REPORTS = {  # name -> (params builder, value column name)

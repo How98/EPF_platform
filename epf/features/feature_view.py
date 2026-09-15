@@ -8,6 +8,11 @@ both tables side by side: `wx_fc_<var>_<zone>_<point>` (weather_forecast,
 admissible day-ahead) and `wx_act_<var>_<zone>_<point>` (weather_actuals,
 realized — consumed lagged-only downstream; the leakage gate enforces it).
 
+Every source is averaged to the UTC hour (decision 2026-09-15): since the
+2025-10-01 15-minute MTU go-live the day-ahead price, and many exogenous series
+before it, arrive quarter-hourly, and the hourly value is the mean of the
+quarters — not the :00 quarter. Native hourly rows average to themselves.
+
 Building the view writes to the DB file: run with the app closed (DuckDB is
 single-writer), and only as a user-invoked step against the real DB.
 """
@@ -36,7 +41,9 @@ GEN_COLS_COALESCE_ZERO = frozenset({
 })
 
 RES_COLUMNS = ("solar", "wind_offshore", "wind_onshore")
-_MINUTE0 = "EXTRACT(MINUTE FROM timestamp_utc) = 0"  # hourly rows only
+# UTC hour bucket via epoch arithmetic: date_trunc on a TIMESTAMPTZ truncates in
+# the session time zone, this is UTC by construction.
+_HOUR = "to_timestamp(floor(epoch(timestamp_utc) / 3600) * 3600)"
 
 
 def _safe(zone: str) -> str:
@@ -132,43 +139,48 @@ def _build_sql(spec: ViewSpec, materialize: bool,
         joins.append(f"    LEFT JOIN {name} USING (timestamp_utc)")
         selects.append(f"        {name}.* EXCLUDE (timestamp_utc)")
 
+    # Every CTE groups quarter-hourly rows into their UTC hour (GROUP BY 1 = _HOUR)
+    # and averages. AVG ignores NULLs, so a pivot CASE picks only its own rows.
+
     # day-ahead load forecasts pivoted wide
     if spec.load_forecast_zones:
         cols = ",\n            ".join(
-            f"MAX(CASE WHEN region = '{z}' THEN load_mw END) AS load_forecast_mw_{_safe(z)}"
+            f"AVG(CASE WHEN region = '{z}' THEN load_mw END) AS load_forecast_mw_{_safe(z)}"
             for z in spec.load_forecast_zones)
-        section("load_fc", f"""        SELECT timestamp_utc,
+        section("load_fc", f"""        SELECT {_HOUR} AS timestamp_utc,
             {cols}
         FROM day_ahead_load_forecast
-        WHERE region IN ({_in_list(spec.load_forecast_zones)}) AND {_MINUTE0}
-        GROUP BY timestamp_utc""")
+        WHERE region IN ({_in_list(spec.load_forecast_zones)})
+        GROUP BY 1""")
 
     # target-region actual load
-    section("load_act", f"""        SELECT timestamp_utc, load_mw AS load_actual_mw
-        FROM total_load WHERE region = '{t}' AND {_MINUTE0}""")
+    section("load_act", f"""        SELECT {_HOUR} AS timestamp_utc, AVG(load_mw) AS load_actual_mw
+        FROM total_load WHERE region = '{t}'
+        GROUP BY 1""")
 
     # generation actuals per configured zone
     for zone, cols in spec.generation.items():
         gen_cols = ",\n            ".join(
-            (f"COALESCE({c}, 0) AS gen_{_safe(zone)}_{c}" if c in GEN_COLS_COALESCE_ZERO
-             else f"{c} AS gen_{_safe(zone)}_{c}")
+            (f"AVG(COALESCE({c}, 0)) AS gen_{_safe(zone)}_{c}" if c in GEN_COLS_COALESCE_ZERO
+             else f"AVG({c}) AS gen_{_safe(zone)}_{c}")
             for c in cols)
-        section(f"gen_{_safe(zone)}", f"""        SELECT timestamp_utc,
+        section(f"gen_{_safe(zone)}", f"""        SELECT {_HOUR} AS timestamp_utc,
             {gen_cols}
-        FROM generation_by_type WHERE region = '{zone}' AND {_MINUTE0}""")
+        FROM generation_by_type WHERE region = '{zone}'
+        GROUP BY 1""")
 
     # net physical flow vs each neighbor (imports into the target are positive)
     if spec.flow_neighbors:
         cols = ",\n            ".join(
-            f"COALESCE(MAX(CASE WHEN from_region = '{n}' AND to_region = '{t}' THEN flow_mw END), 0)"
-            f" - COALESCE(MAX(CASE WHEN from_region = '{t}' AND to_region = '{n}' THEN flow_mw END), 0)"
+            f"COALESCE(AVG(CASE WHEN from_region = '{n}' AND to_region = '{t}' THEN flow_mw END), 0)"
+            f" - COALESCE(AVG(CASE WHEN from_region = '{t}' AND to_region = '{n}' THEN flow_mw END), 0)"
             f" AS net_flow_{_safe(n)}"
             for n in spec.flow_neighbors)
-        section("flows", f"""        SELECT timestamp_utc,
+        section("flows", f"""        SELECT {_HOUR} AS timestamp_utc,
             {cols}
         FROM physical_flows
-        WHERE '{t}' IN (from_region, to_region) AND {_MINUTE0}
-        GROUP BY timestamp_utc""")
+        WHERE '{t}' IN (from_region, to_region)
+        GROUP BY 1""")
 
     # scheduled exchanges / NTC into the target, forward-filled 24h
     for name, table, value, neighbors, prefix in (
@@ -178,13 +190,13 @@ def _build_sql(spec: ViewSpec, materialize: bool,
         if not neighbors:
             continue
         raw_cols = ",\n            ".join(
-            f"MAX(CASE WHEN from_region = '{n}' THEN {value} END) AS {prefix}_{_safe(n)}"
+            f"AVG(CASE WHEN from_region = '{n}' THEN {value} END) AS {prefix}_{_safe(n)}"
             for n in neighbors)
         ctes.append(f"""{name}_raw AS (
-        SELECT timestamp_utc,
+        SELECT {_HOUR} AS timestamp_utc,
             {raw_cols}
-        FROM {table} WHERE to_region = '{t}' AND {_MINUTE0}
-        GROUP BY timestamp_utc
+        FROM {table} WHERE to_region = '{t}'
+        GROUP BY 1
     )""")
         ffill_cols = ",\n            ".join(
             _ffill24(f"{prefix}_{_safe(n)}") for n in neighbors)
@@ -208,34 +220,34 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     # day-ahead RES forecasts pivoted wide (solar null means zero)
     if spec.res_forecast_zones:
         cols = ",\n            ".join(
-            (f"COALESCE(MAX(CASE WHEN region = '{z}' THEN {c} END), 0)" if c == "solar"
-             else f"MAX(CASE WHEN region = '{z}' THEN {c} END)")
+            (f"COALESCE(AVG(CASE WHEN region = '{z}' THEN {c} END), 0)" if c == "solar"
+             else f"AVG(CASE WHEN region = '{z}' THEN {c} END)")
             + f" AS rf_{c}_mw_{_safe(z)}"
             for z in spec.res_forecast_zones for c in RES_COLUMNS)
-        section("res", f"""        SELECT timestamp_utc,
+        section("res", f"""        SELECT {_HOUR} AS timestamp_utc,
             {cols}
         FROM day_ahead_solar_wind
-        WHERE region IN ({_in_list(spec.res_forecast_zones)}) AND {_MINUTE0}
-        GROUP BY timestamp_utc""")
+        WHERE region IN ({_in_list(spec.res_forecast_zones)})
+        GROUP BY 1""")
 
     # weather: one column per sampling point and variable, both tables side
     # by side — wx_fc_* (forecast, admissible day-ahead) and wx_act_*
-    # (realized, lagged-only downstream). MAX is exact: the tables are keyed
-    # (timestamp, region, point), so each CASE matches at most one row.
+    # (realized, lagged-only downstream). The tables are keyed (timestamp,
+    # region, point) and hourly, so each CASE averages its single row.
     if spec.weather_zones:
         wx_keys = [f"{var}_{_safe(z)}_{_safe(p)}"
                    for z, p, pvars in wx_points for var in pvars]
         for prefix, cte, table in (("wx_fc", "wxf", "weather_forecast"),
                                    ("wx_act", "wxa", "weather_actuals")):
             cols = ",\n            ".join(
-                f"MAX(CASE WHEN region = '{z}' AND point = '{p}' THEN {var} END)"
+                f"AVG(CASE WHEN region = '{z}' AND point = '{p}' THEN {var} END)"
                 f" AS {prefix}_{var}_{_safe(z)}_{_safe(p)}"
                 for z, p, pvars in wx_points for var in pvars)
-            body = f"""        SELECT timestamp_utc,
+            body = f"""        SELECT {_HOUR} AS timestamp_utc,
             {cols}
         FROM {table}
-        WHERE region IN ({_in_list(spec.weather_zones)}) AND {_MINUTE0}
-        GROUP BY timestamp_utc"""
+        WHERE region IN ({_in_list(spec.weather_zones)})
+        GROUP BY 1"""
             if prefix == "wx_fc" and spec.wx_fc_fallback_actuals:
                 # pre-forecast-era fallback: pair each wx_fc column with its
                 # wx_act sibling (wxa joins below; SQL resolves it fine)
@@ -251,11 +263,18 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     cte_sql = ",\n    ".join(ctes)
     select_sql = ",\n".join(selects)
     join_sql = "\n".join(joins)
+    # Target hours are complete or absent (drop, don't impute): a quarter-hourly
+    # hour needs all 4 prices; a lone :00 row is a native hourly price.
+    # ponytail: a post-2025-10 hour holding only its :00 quarter passes as hourly;
+    # key completeness on the MTU switch date if that ever shows up in the data.
     return f"""{ddl} {view_name(t)} AS
     WITH
     spine AS (
-        SELECT timestamp_utc, price_eur_mwh
-        FROM day_ahead_prices WHERE region = '{t}' AND {_MINUTE0}
+        SELECT {_HOUR} AS timestamp_utc, AVG(price_eur_mwh) AS price_eur_mwh
+        FROM day_ahead_prices WHERE region = '{t}'
+        GROUP BY 1
+        HAVING COUNT(price_eur_mwh) = 4
+            OR (COUNT(*) = 1 AND MIN(EXTRACT(MINUTE FROM timestamp_utc)) = 0)
     ),
     {cte_sql}
     SELECT

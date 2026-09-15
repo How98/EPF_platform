@@ -11,8 +11,9 @@ import streamlit as st
 from epf.ui import DB_PATH, db_exists, run_query, table_columns, capture_output, live_log
 from epf.data.database import (
     create_database, delete_database, empty_database,
-    add_entsoe_reports, add_weather, add_fuel_prices, DATA_TABLES,
+    add_entsoe_reports, add_weather, add_fuel_prices, add_energinet, DATA_TABLES,
 )
+from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, REQUEST_INTERVAL_SEC
 from epf.data.fuel import FUEL_SERIES
 from epf.data.entsoe import (
     ReportConfig, load_api_token, ZONE_REPORTS, BORDER_REPORTS, ZONE_LABELS,
@@ -165,8 +166,8 @@ except Exception:
 # ── Download everything ────────────────────────────────────────────────────
 st.header("Download everything")
 st.caption("One window → all ENTSO-E reports (all zones) + both weather sources + "
-           "all fuel series. Upsert is idempotent, so re-running to fill the gaps "
-           "above is safe.")
+           "all fuel series + all Energinet balancing datasets (DK1/DK2). Upsert is "
+           "idempotent, so re-running to fill the gaps above is safe.")
 a_start, a_end = date_window("all")
 if st.button("Download all", type="primary", disabled=a_end <= a_start):
     st.caption("Live log:")
@@ -186,6 +187,8 @@ if st.button("Download all", type="primary", disabled=a_end <= a_start):
                 add_weather(con, a_start.isoformat(), w_end_incl, source=src)
             print("\n=== fuel & carbon ===")
             add_fuel_prices(con, a_start.isoformat(), a_end.isoformat())
+            print("\n=== Energinet balancing ===")
+            add_energinet(con, a_start.isoformat(), a_end.isoformat())
     st.success("Done. Refresh the page to update the coverage table above.")
 
 # ── ENTSO-E download ───────────────────────────────────────────────────────
@@ -267,4 +270,29 @@ if st.button("Download fuel prices", type="primary",
         with live_log(log), duckdb.connect(str(DB_PATH)) as con:
             add_fuel_prices(con, f_start.isoformat(), f_end.isoformat(),
                             series=fuel_pick)
+    st.success("Done.")
+
+# ── Energinet balancing markets ────────────────────────────────────────────
+st.header("Download balancing markets (Energinet)")
+st.caption("No API key needed. Energi Data Service bans bursts, so requests are paced "
+           f"{REQUEST_INTERVAL_SEC}s apart — a year of every dataset takes several minutes. "
+           "Each dataset has its own table; 15-minute and hourly data never share one. "
+           "Imbalance prices and mFRR activation start 2025-03-04.")
+
+eds_pick = st.multiselect(
+    "Datasets", list(EDS_DATASETS), default=list(EDS_DATASETS), key="eds_datasets",
+    format_func=lambda k: f"{k} → {EDS_DATASETS[k].table}",
+)
+eds_regions = st.multiselect("Price areas", EDS_REGIONS, default=list(EDS_REGIONS),
+                             key="eds_regions")
+n_start, n_end = date_window("energinet")
+
+if st.button("Download Energinet", type="primary",
+             disabled=n_end <= n_start or not (eds_pick and eds_regions)):
+    st.caption("Live log:")
+    log = st.empty()
+    with st.spinner("Downloading Energinet datasets… (paced, progress streams below)"):
+        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+            add_energinet(con, n_start.isoformat(), n_end.isoformat(),
+                          datasets=eds_pick, regions=tuple(eds_regions))
     st.success("Done.")

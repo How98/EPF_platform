@@ -121,6 +121,32 @@ def test_wx_fc_fallback_actuals(db, wx_config):
     assert row1["wx_act_temperature_2m_dk1_p1"] == 99.0  # act columns untouched
 
 
+def test_quarter_hours_average_to_the_hour(db, wx_config):
+    """15-minute MTU: quarters average to their UTC hour; a quarter-hourly hour
+    missing a price is dropped from the spine (drop, don't impute)."""
+    q3 = [f"2024-01-01 03:{m:02d}:00+00" for m in (0, 15, 30, 45)]
+    q4 = [f"2024-01-01 04:{m:02d}:00+00" for m in (0, 15, 30)]   # one quarter short
+    con = duckdb.connect(str(db))
+    con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK1', ?)",
+                    list(zip(q3, [100.0, 90.0, 80.0, 70.0])) + [(t, 50.0) for t in q4])
+    con.executemany(
+        "INSERT INTO generation_by_type (timestamp_utc, region, solar, wind_onshore) "
+        "VALUES (?, 'DK1', ?, ?)", [(q3[0], None, 400.0), (q3[1], 20.0, 600.0)])
+    con.executemany("INSERT INTO physical_flows VALUES (?, 'DK2', 'DK1', ?)",
+                    [(q3[0], 100.0), (q3[1], 50.0)])
+    con.close()
+
+    assert build_feature_view(SPEC, db_path=db, weather_config=wx_config) == 4
+    df = load_feature_frame(T0, q4[-1], SPEC, db_path=db, add_calendar=False)
+    row = df.loc[pd.Timestamp(q3[0])]
+    assert row["price_eur_mwh"] == 85.0
+    assert row["gen_dk1_solar"] == 10.0           # null quarter still counts as zero
+    assert row["gen_dk1_wind_onshore"] == 500.0
+    assert row["net_flow_dk2"] == 75.0
+    assert pd.Timestamp(q4[0]) not in df.index
+    assert (df.index.minute == 0).all()
+
+
 def test_load_feature_frame_adds_calendar(db, wx_config):
     build_feature_view(SPEC, db_path=db, weather_config=wx_config)
     df = load_feature_frame(T0, T2, SPEC, db_path=db)

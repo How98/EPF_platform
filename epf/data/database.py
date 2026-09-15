@@ -6,6 +6,7 @@ Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import duckdb
@@ -21,6 +22,7 @@ from epf.data.entsoe import (
 )
 from epf.data.weather import WEATHER_COLUMNS, download_all_weather
 from epf.data.fuel import FUEL_COLUMNS, download_fuel_prices
+from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, download_energinet
 
 __all__ = [
     "create_database",
@@ -30,6 +32,7 @@ __all__ = [
     "add_entsoe_reports",
     "add_weather",
     "add_fuel_prices",
+    "add_energinet",
     "build_database",
     "table_counts",
     "DATA_TABLES",
@@ -129,6 +132,17 @@ CREATE TABLE IF NOT EXISTS water_reservoirs (
     PRIMARY KEY (timestamp_utc, region)
 );
 
+-- A84 activated balancing energy prices (15 min), up/down per reserve product.
+CREATE TABLE IF NOT EXISTS balancing_energy_prices (
+    timestamp_utc     TIMESTAMPTZ NOT NULL,
+    region            VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    afrr_up_eur_mwh   DOUBLE,
+    afrr_down_eur_mwh DOUBLE,
+    mfrr_up_eur_mwh   DOUBLE,
+    mfrr_down_eur_mwh DOUBLE,
+    PRIMARY KEY (timestamp_utc, region)
+);
+
 """
 
 # Same schema twice: weather_forecast = archived model runs, weather_actuals = ERA5.
@@ -168,6 +182,22 @@ CREATE TABLE IF NOT EXISTS fuel_prices (
 
 SCHEMA_SQL += FUEL_TABLE_SQL
 
+
+def _energinet_table_sql(table: str, columns) -> str:
+    cols = "".join(f"    {c:<26} DOUBLE,\n" for c in columns)
+    return f"""
+CREATE TABLE IF NOT EXISTS {table} (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+{cols}    PRIMARY KEY (timestamp_utc, region)
+);"""
+
+
+# Energinet balancing datasets: one table each, generated from the column maps in
+# epf.data.energinet, so 15-minute and hourly datasets never share a table.
+SCHEMA_SQL += "".join(_energinet_table_sql(ds.table, ds.columns.values())
+                      for ds in EDS_DATASETS.values())
+
 REGION_SEED = [
     ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
     ("DK2",   "10YDK-2--------M", "DK", "Denmark East"),
@@ -191,8 +221,10 @@ GENERATION_COLUMNS = [
 DATA_TABLES = [
     "day_ahead_prices", "day_ahead_load_forecast", "total_load",
     "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
+    "balancing_energy_prices",
     "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
-] + list(WEATHER_TABLES.values()) + ["fuel_prices"]
+] + list(WEATHER_TABLES.values()) + ["fuel_prices"] + [
+    ds.table for ds in EDS_DATASETS.values()]
 
 
 def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
@@ -213,6 +245,7 @@ def seed_regions(con: duckdb.DuckDBPyConnection) -> None:
 
 def empty_database(con: duckdb.DuckDBPyConnection) -> None:
     """Delete all downloaded rows but keep the schema and the region seed."""
+    con.execute(SCHEMA_SQL)  # DBs that predate newer tables (all CREATE IF NOT EXISTS)
     for table in DATA_TABLES:
         con.execute(f"DELETE FROM {table};")
     print(f"Emptied {len(DATA_TABLES)} data table(s).")
@@ -277,6 +310,20 @@ def _norm_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
     return df[["timestamp_utc", "region", "solar", "wind_offshore", "wind_onshore"]]
 
 
+BALANCING_COLUMNS = ["afrr_up_eur_mwh", "afrr_down_eur_mwh", "mfrr_up_eur_mwh", "mfrr_down_eur_mwh"]
+
+
+def _norm_balancing(df: pd.DataFrame) -> pd.DataFrame:
+    """A84 columns like 'balancing_price_mfrr_up_activation_Price.amount' ->
+    <reserve>_<direction>_eur_mwh. FCR/RR series, where a zone publishes them, are dropped."""
+    df = df.rename(columns={c: f"{m[1]}_{m[2]}_eur_mwh" for c in df.columns
+                            if (m := re.search(r"_(afrr|mfrr)_(up|down)_", c))})
+    for col in BALANCING_COLUMNS:
+        if col not in df.columns:
+            df[col] = None
+    return df[_META + BALANCING_COLUMNS]
+
+
 def _norm_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     """Border reports already arrive tidy; just select the expected columns."""
     return df[["timestamp_utc", "from_region", "to_region", value_col]]
@@ -290,6 +337,7 @@ REPORT_SPECS = {
     "generation_by_type":             (_norm_generation,                           ["timestamp_utc", "region"]),
     "day_ahead_solar_wind":           (_norm_solar_wind,                           ["timestamp_utc", "region"]),
     "water_reservoirs":               (lambda d: _norm_single(d, "stored_mwh"),    ["timestamp_utc", "region"]),
+    "balancing_energy_prices":        (_norm_balancing,                            ["timestamp_utc", "region"]),
     "physical_flows":                 (lambda d: _norm_border(d, "flow_mw"),       ["timestamp_utc", "from_region", "to_region"]),
     "scheduled_transmissions":        (lambda d: _norm_border(d, "flow_mw"),       ["timestamp_utc", "from_region", "to_region"]),
     "forecasted_transfer_capacities": (lambda d: _norm_border(d, "capacity_mw"),   ["timestamp_utc", "from_region", "to_region"]),
@@ -330,6 +378,7 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        only: list[str] | None = None) -> None:
     """Download ENTSO-E reports and insert them. `only` restricts to specific
     report names; `reports` supplies pre-downloaded frames instead of the API."""
+    con.execute(SCHEMA_SQL)  # DBs that predate newer report tables
     if reports is None:
         if config is None:
             raise ValueError("Provide either a ReportConfig or a pre-downloaded reports dict.")
@@ -392,8 +441,29 @@ def add_fuel_prices(con: duckdb.DuckDBPyConnection,
     print(f"  {'fuel_prices':32s} +{added:,} rows")
 
 
+def add_energinet(con: duckdb.DuckDBPyConnection,
+                  start_date: str | None = None, end_date: str | None = None,
+                  frames: dict[str, pd.DataFrame] | None = None,
+                  datasets: list[str] | None = None,
+                  regions: tuple[str, ...] = EDS_REGIONS) -> None:
+    """Download Energinet balancing datasets (or use pre-downloaded `frames`,
+    {dataset name: tidy DataFrame}) and insert each into its own table.
+    `end_date` is exclusive."""
+    con.execute(SCHEMA_SQL)  # DBs that predate the Energinet tables
+    if frames is None:
+        if start_date is None or end_date is None:
+            raise ValueError("Provide start_date/end_date or pre-downloaded frames.")
+        frames = download_energinet(start_date, end_date, datasets=datasets, regions=regions)
+
+    for name, df in frames.items():
+        table = EDS_DATASETS[name].table
+        added = _insert_df(con, table, df, ["timestamp_utc", "region"])
+        print(f"  {table:32s} +{added:,} rows")
+
+
 def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     """Row count per table (dim_region + data tables), and print a summary."""
+    con.execute(SCHEMA_SQL)  # DBs that predate newer tables
     counts = {}
     print("\n── Database summary ──")
     for table in ["dim_region"] + DATA_TABLES:

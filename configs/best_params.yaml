@@ -11,7 +11,7 @@ ddnn:
         n_layers: 2
         n_neurons: 105
         weight_decay: 1.0e-08
-      tuned_at: '2026-08-05T17:03:12+00:00'
+      tuned_at: '2026-09-15T18:40:23+00:00'
     summer:
       params:
         activation: tanh
@@ -23,7 +23,7 @@ ddnn:
         n_layers: 2
         n_neurons: 155
         weight_decay: 1.0e-08
-      tuned_at: '2026-08-05T17:30:35+00:00'
+      tuned_at: '2026-09-15T19:08:11+00:00'
     winter:
       params:
         activation: elu
@@ -35,16 +35,4 @@ ddnn:
         n_layers: 2
         n_neurons: 803
         weight_decay: 1.0e-08
-      tuned_at: '2026-08-05T16:38:05+00:00'
-lightgbm:
-  default:
-    winter:
-      params:
-        learning_rate: 0.1817571103910839
-      tuned_at: '2026-09-02T16:17:30+00:00'
-xgboost:
-  default:
-    winter:
-      params:
-        learning_rate: 0.1817571103910839
-      tuned_at: '2026-09-02T16:17:29+00:00'
+      tuned_at: '2026-09-15T18:14:33+00:00'
