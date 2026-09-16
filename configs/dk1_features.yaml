@@ -56,7 +56,11 @@ view:
 # above); needs ENTSO-E + weather-actuals downloads from 2020 in the DB.
 # Rows before actual data coverage die at the no-NaN gate.
 start: "2021-01-01T00:00:00Z"
-end:   "2026-07-01T23:00:00Z"
+# end unset = open-ended. The daily rebuild must always reach the newest rows,
+# including the unpriced future hours the view's spine carries; a pinned date
+# truncates them and the operational forecast silently has nothing to predict.
+# Pin a date only to reproduce a historical artifact.
+end:
 
 # lag specification (hours)
 price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
@@ -67,9 +71,12 @@ exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
 
 # exogenous to lag. Load/RES forecasts: target + strongest neighbors
 # DE_LU, NO2 only (other zones stay at-hour — weaker coupling, lagging them
-# adds noise). Weather: every point of every weather zone, both sources;
-# wx_act_* gets NO at-hour passthrough (absent from future_known_weather and
-# guarded in actuals_lagged_only), so its lags are its only entry point.
+# adds noise). Weather: the forecast source only.
+# wx_act_* (ERA5, via Open-Meteo's archive API) is deliberately NOT lagged here:
+# ERA5 publishes ~5 days behind real time, so its lags are NULL for the most
+# recent days and the no-NaN gate would delete exactly the rows an operational
+# day-ahead forecast needs. It stays in actuals_lagged_only as a leakage guard,
+# and still feeds the view's wx_fc_fallback_actuals COALESCE for the pre-2022 era.
 exog_columns_to_lag:
   - load_forecast_mw_dk1
   - rf_solar_mw_dk1
@@ -81,7 +88,6 @@ exog_columns_to_lag:
   - rf_wind_onshore_mw_de_lu
   - load_forecast_mw_no2
   - "wx_fc_*"
-  - "wx_act_*"
   # EU-wide fuel & carbon prices (fuel_ttf_gas_eur, fuel_eua_co2_eur) — the
   # marginal-cost drivers of the price. Lagged-only (no future-known entry):
   # a trading day's close settles after the day-ahead gate. lag_24 is a

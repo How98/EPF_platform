@@ -15,9 +15,11 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from epf import PROJECT_ROOT
+from epf import PARAM_STORE_PATH
 
-STORE_PATH = PROJECT_ROOT / "configs" / "best_params.yaml"
+# Env-overridable (EPF_PARAM_STORE): in a deployment this must sit on the mounted
+# volume, or a tuned season is lost on the next redeploy. Tests monkeypatch it.
+STORE_PATH = PARAM_STORE_PATH
 
 _SEASON_BY_MONTH = {
     12: "winter", 1: "winter", 2: "winter",

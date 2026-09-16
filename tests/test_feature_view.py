@@ -121,6 +121,32 @@ def test_wx_fc_fallback_actuals(db, wx_config):
     assert row1["wx_act_temperature_2m_dk1_p1"] == 99.0  # act columns untouched
 
 
+def test_idle_dispatchable_coalesces_to_zero_but_wind_stays_unknown(db, wx_config):
+    """ENTSO-E reports NULL for a plant that simply is not running. Once trailing
+    forward-fill was removed, treating that as missing truncated the artifact by days,
+    so the dispatchable fleet coalesces NULL -> 0 (user decision 2026-09-16).
+    Non-dispatchable types keep NULL meaning 'unknown' and still drop the row."""
+    import dataclasses
+
+    con = duckdb.connect(str(db))
+    con.executemany(
+        "INSERT INTO generation_by_type (timestamp_utc, region, fossil_gas, wind_onshore) "
+        "VALUES (?, 'DK1', ?, ?)", [(T2, None, None)])
+    con.close()
+
+    spec = dataclasses.replace(SPEC, generation={"DK1": ("fossil_gas", "wind_onshore")})
+    build_feature_view(spec, db_path=db, weather_config=wx_config)
+
+    con = duckdb.connect(str(db), read_only=True)
+    df = con.execute(
+        f"SELECT * FROM {view_name('DK1')} ORDER BY timestamp_utc").df()
+    con.close()
+    row_t2 = df.iloc[2]
+
+    assert row_t2["gen_dk1_fossil_gas"] == 0.0        # idle dispatchable -> zero
+    assert pd.isna(row_t2["gen_dk1_wind_onshore"])    # not dispatchable -> unknown
+
+
 def test_quarter_hours_average_to_the_hour(db, wx_config):
     """15-minute MTU: quarters average to their UTC hour; a quarter-hourly hour
     missing a price is dropped from the spine (drop, don't impute)."""
@@ -173,7 +199,10 @@ def test_dk1_config_parses():
     # weather enters via globs: forecast at-hour + lagged, actuals lagged-only
     assert "wx_fc_*" in cfg.future_known_weather
     assert "wx_act_*" not in cfg.future_known_weather
-    assert {"wx_fc_*", "wx_act_*"} <= set(cfg.exog_columns_to_lag)
+    assert "wx_fc_*" in cfg.exog_columns_to_lag
+    # ERA5 actuals are lagged-only as a guard but never enter the feature set:
+    # a ~5-day publication delay would NaN out the newest rows (see the config).
+    assert "wx_act_*" not in cfg.exog_columns_to_lag
     assert "wx_act_*" in cfg.actuals_lagged_only
     # fuel prices: lagged-only (in exog + leakage guard, never future-known)
     assert "fuel_*" in cfg.exog_columns_to_lag

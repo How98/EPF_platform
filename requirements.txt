@@ -1,0 +1,33 @@
+# Deployment dependencies (Railpack installs from this file; a pyproject.toml
+# without a lock file does NOT trigger a dependency install on its own).
+# pyproject.toml stays the source of truth locally: pip install -e ".[ml,dev]".
+#
+# CPU-only torch. The default PyPI wheel drags in ~4.7 GB of CUDA (nvidia 2.9 GB
+# + torch 1.2 GB + triton 641 MB) that a CPU container can never use. The "+cpu"
+# local version is published only on the index below, so pip resolves it there.
+# Verified: torch 2.11.0+cpu has a cp314 wheel, matching the pinned Python.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# core — data pipeline, feature build, the data pages
+duckdb
+pandas
+numpy
+pyarrow
+requests
+lxml
+PyYAML
+python-dotenv
+streamlit
+holidays
+
+# models + evaluation — used by the daily forecast subprocess, and by the
+# Forecasts page's analysis tab (matplotlib/scipy/statsmodels back the figures
+# and the Diebold-Mariano test).
+scikit-learn
+lightgbm
+xgboost
+torch==2.11.0+cpu
+optuna
+statsmodels
+scipy
+matplotlib

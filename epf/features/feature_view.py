@@ -35,9 +35,17 @@ from epf.features.calendar import build_calendar_features
 __all__ = ["ViewSpec", "view_name", "build_feature_view", "load_feature_frame"]
 
 # Generation columns that report null when the value is semantically zero
-# (solar at night, idle peakers/pumps, offline plants).
+# (solar at night, idle peakers/pumps, offline plants). Extended 2026-09-16 (user
+# decision) to the whole dispatchable fleet: ENTSO-E publishes NULL for a unit that
+# simply is not running, and once trailing forward-fill was removed a single idle
+# plant NULLed its column and truncated the artifact by days —
+# gen_dk1_fossil_hard_coal, dark since 2026-09-09, capped the build at 2026-09-10.
+# Wind and other_renewable deliberately stay out: they are not dispatchable, so a
+# NULL there is likelier a reporting gap than a true zero and should still drop the row.
 GEN_COLS_COALESCE_ZERO = frozenset({
     "solar", "fossil_oil", "nuclear", "hydro_pumped", "hydro_river", "waste",
+    "fossil_gas", "fossil_hard_coal", "fossil_brown_coal", "biomass", "geothermal",
+    "hydro_reservoir",
 })
 
 RES_COLUMNS = ("solar", "wind_offshore", "wind_onshore")
@@ -260,6 +268,13 @@ def _build_sql(spec: ViewSpec, materialize: bool,
                 section(cte, body)
 
     ddl = "CREATE OR REPLACE TABLE" if materialize else "CREATE OR REPLACE VIEW"
+    # Candidate future hours come from the day-ahead load forecast of ANY configured
+    # zone, not just the target: publication times differ per TSO (DK1 has been seen
+    # trailing its own published price while DK2/DE_LU were current), and keying on a
+    # single series means one late TSO silently costs the day's forecast. Offering an
+    # hour is not claiming it is usable — the artifact's no-NaN gate still drops any
+    # row whose features are incomplete.
+    future_zones = _in_list(spec.load_forecast_zones or (t,))
     cte_sql = ",\n    ".join(ctes)
     select_sql = ",\n".join(selects)
     join_sql = "\n".join(joins)
@@ -269,12 +284,26 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     # key completeness on the MTU switch date if that ever shows up in the data.
     return f"""{ddl} {view_name(t)} AS
     WITH
-    spine AS (
+    priced AS (
         SELECT {_HOUR} AS timestamp_utc, AVG(price_eur_mwh) AS price_eur_mwh
         FROM day_ahead_prices WHERE region = '{t}'
         GROUP BY 1
         HAVING COUNT(price_eur_mwh) = 4
             OR (COUNT(*) = 1 AND MIN(EXTRACT(MINUTE FROM timestamp_utc)) = 0)
+    ),
+    spine AS (
+        SELECT timestamp_utc, price_eur_mwh FROM priced
+        UNION ALL
+        -- Operational rows: hours the day-ahead load forecast already covers but
+        -- whose price is not published yet. Without them the artifact stops at the
+        -- last settled hour and there is nothing for a day-ahead forecast to predict
+        -- on. The target stays NULL: exempt from the no-NaN gate (validation.py),
+        -- dropped from training by the runner, and scored only once the price lands.
+        SELECT timestamp_utc, NULL AS price_eur_mwh
+        FROM (SELECT DISTINCT {_HOUR} AS timestamp_utc
+              FROM day_ahead_load_forecast WHERE region IN ({future_zones}))
+        WHERE timestamp_utc > COALESCE(
+            (SELECT MAX(timestamp_utc) FROM priced), TIMESTAMPTZ '-infinity')
     ),
     {cte_sql}
     SELECT
@@ -307,16 +336,21 @@ def build_feature_view(spec: ViewSpec, db_path: Path | str = DB_PATH,
     return n_rows
 
 
-def load_feature_frame(start: str | pd.Timestamp, end: str | pd.Timestamp,
+def load_feature_frame(start: str | pd.Timestamp, end: str | pd.Timestamp | None,
                        spec: ViewSpec, db_path: Path | str = DB_PATH,
                        *, add_calendar: bool = True) -> pd.DataFrame:
-    """Load a [start, end] slice of the region's view as a DataFrame. Calendar
+    """Load a [start, end] slice of the region's view as a DataFrame. `end=None`
+    is open-ended: a daily rebuild must pick up the newest rows, and a pinned end
+    silently truncates the unpriced future hours the spine now carries. Calendar
     columns are appended in pandas so python-holidays needs no DuckDB UDF."""
     query = (f"SELECT * FROM {view_name(spec.region)} "
              "WHERE timestamp_utc BETWEEN ? AND ? ORDER BY timestamp_utc")
+    # ponytail: far-future sentinel keeps one query shape; swap for a second
+    # statement only if a row ever legitimately sits past 2100.
+    end_ts = (pd.Timestamp("2100-01-01", tz="UTC") if end is None
+              else pd.Timestamp(end, tz="UTC"))
     with duckdb.connect(str(db_path), read_only=True) as con:
-        df = con.execute(query, [pd.Timestamp(start, tz="UTC"),
-                                 pd.Timestamp(end, tz="UTC")]).df()
+        df = con.execute(query, [pd.Timestamp(start, tz="UTC"), end_ts]).df()
 
     df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)
     df = df.set_index("timestamp_utc").sort_index()

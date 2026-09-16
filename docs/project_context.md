@@ -189,6 +189,12 @@ exists) holds ALL region specifics — nothing region-bound is hardcoded in code
   standard EPF backtest practice, mild look-ahead vs a live run). 64 fc + 64 act columns
   for the DK1 zone set (DK1 11, DK2 8, DE_LU 15, NO2 10, NL 11, SE3 9; GB/SE4 have no
   features so no weather).
+  **Changed 2026-09-16 (§11.5):** `wx_act_*` is no longer lagged into the artifact —
+  ERA5 publishes ~5 days behind (the DB copy was 15 days stale), so its lags were NULL
+  for exactly the newest rows and the no-NaN gate deleted the hours an operational
+  forecast needs. It stays in `actuals_lagged_only` as a leakage guard and still feeds
+  the `wx_fc_fallback_actuals` COALESCE for the pre-2022 era. A DK1 rebuild is now
+  **364 columns** (was 556); only `wx_fc_*` (64) enters the feature set.
 
 - **Fuel prices** join as a daily→hourly forward-fill, consumed **lagged-only** (day D's
   close settles after the day-ahead gate, so at-hour would leak): the artifact carries
@@ -460,9 +466,112 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
 
 ---
 
+### 11.5 Railway deployment (in progress, 2026-09-16)
+
+Public **read-only** dashboard + a **scheduled daily job** (download → rebuild artifact
+→ forecast) on Railway Hobby. User's decision; the battery/imbalance work stays out.
+
+**Shape is forced by three verified constraints**, none visible in the code:
+1. Railway volumes **cannot be shared between services** (one volume per service).
+2. DuckDB **refuses a second process** on the DB file — tested: a second open is blocked
+   *even read-only*. A second connection inside the same process is fine.
+3. Streamlit runs a page script **only when a browser connects**, so a page-started
+   scheduler thread never runs on a visitor-less container.
+
+So: `run.py` starts the scheduler thread, then hands off to Streamlit via
+`streamlit.web.bootstrap.run` **in the same process**. Downloads + artifact rebuild run
+in-process (they need the DB); each model runs as a **subprocess**
+(`scripts/operational_forecast.py`, parquet-only), keeping torch's ~800 MB out of the
+web process — ~290 MB baseline, ≈$3/mo of RAM instead of ≈$8 at Railway's $10/GB/month.
+
+**Added:** `run.py`, `scripts/daily_update.py`, `scripts/operational_forecast.py`,
+`configs/operational.yaml`, `requirements.txt` (CPU-only torch — the default wheel drags
+in ~4.7 GB of unusable CUDA), `.python-version` (3.14), `railway.json`,
+`tests/test_operational_spine.py`.
+**Changed:** every writable path is now env-overridable onto one volume (`EPF_DB_PATH`,
+`EPF_RESULTS_DIR`, `EPF_FEATURES_DIR`, `EPF_OPERATIONAL_DIR`, `EPF_PARAM_STORE`);
+`EPF_READONLY=1` hides the Data Manager and the in-app forecast runner.
+
+**The spine now carries unpriced hours.** `feature_view.py` was price-keyed, so an hour
+with no published price produced no row at all and a day-ahead forecast had nothing to
+predict on. It is now `priced UNION ALL <future hours>`, keyed off the day-ahead load
+forecast of **any configured zone** — DK1's own publication was observed *trailing* its
+own settled price while DK2/DE_LU were current, so keying on one series loses the day.
+Historical rows are byte-identical. `end:` in `dk1_features.yaml` is now open-ended; a
+pinned end silently truncated the new rows.
+
+**Verified:** suite 89 passed; on the DB copy the view went 58,412 → 58,431 rows reaching
+2026-09-17 18:00 with 19 unpriced hours (17 reached the artifact before the fill fix
+below, 0 after — see the data-quality block); an end-to-end `lear_ar` run produced
+predictions for every forward hour (rMAE 0.640 over the 44 settled hours);
+`run.py` serves `/_stcore/health` → 200. No walk-forward change was needed —
+`runner.py` already fits/predicts through an all-NaN test block (it only raises if *no*
+block is scorable, hence the operational window is "trailing settled days + unpriced tail").
+
+**Data-quality guarantee (resolved 2026-09-16 — user asked for all three strategies).**
+ffill was fabricating the future: tomorrow's rows passed the no-NaN gate holding a flat
+`load_forecast_mw_dk1 = 2296.0`, i.e. the load *shape* replaced by a constant.
+
+- **(b) the fix.** `_apply_fill_strategies` bridges interior gaps but now **masks any
+  fill past a column's last real observation**. Historical rows are byte-identical (their
+  last observation lies far ahead of them); a stale feed drops its rows instead of
+  inventing them — drop, don't impute. See [[no-trailing-ffill-invariant]] in memory.
+- **(a) the guard.** `daily_update.report_freshness()` names the columns that cap the
+  artifact: `min over used columns of (last real observation + offset)`, offset 0 for an
+  at-hour future-known column and `min(lags)` for a lagged one. Verified to predict the
+  observed tail exactly. When the artifact carries no forward hours the daily job
+  **skips the model runs**, so a backtest is never published under today's `run_id`.
+  (Its first version scanned only the day-ahead tables and was misleading — it listed ten
+  "behind" feeds while the real constraint was a generation column.)
+- **(c) the posture.** Strict ordering in `run_once`: download → rebuild → forecast, and a
+  download failure aborts before any model runs.
+
+Measured on the DB copy after the change: forward hours 17 → **0**, artifact tail
+2026-09-17 14:00 → **2026-09-10 12:00 UTC**, guard fired and named the true constraint.
+
+**Idle plants read as missing data (resolved 2026-09-16, user decision).** ENTSO-E
+reports NULL for a plant that is merely **offline**, which after the fill fix truncated
+the artifact: `gen_dk1_fossil_hard_coal`, dark since 2026-09-09, capped the build at
+09-10. `feature_view.GEN_COLS_COALESCE_ZERO` already coalesced that case to zero for
+solar / fossil_oil / nuclear / hydro_pumped / hydro_river / waste; it now also covers the
+dispatchable fleet — `fossil_gas`, `fossil_hard_coal`, `fossil_brown_coal`, `biomass`,
+`geothermal`, `hydro_reservoir`. Wind and `other_renewable` stay out on purpose: not
+dispatchable, so a NULL there is likelier a reporting gap than a true zero and should
+still drop the row. Pinned by
+`test_idle_dispatchable_coalesces_to_zero_but_wind_stays_unknown`.
+Measured: artifact 27,473 → **27,699 rows**, tail 2026-09-10 12:00 → **2026-09-14 14:00
+UTC**, NaN-drop 44.6% → 44.1%. (`gen_dk1_other_renewable` has been NULL since
+2026-02-22 but is harmless — not in `gen_columns_to_lag`.)
+
+**The binding constraint is now `net_flow_*` (+24 h).** `physical_flows` in the DB copy
+stops at 2026-09-13 16:00, so the artifact cannot reach tomorrow and the guard correctly
+withholds the forecast. That is *download* staleness, not a publication limit: a real
+`scripts.daily_update` run refreshes flows and the tail should follow to ~now + 24 h.
+**Unverified** — confirming it needs one live download (ENTSO-E token, a few minutes).
+The forecast path itself is already proven end-to-end: a `lear_ar` run produced
+predictions for all 17 forward hours (rMAE 0.640 over the 44 settled hours) before the
+fill fix removed the fabricated inputs those rows had been standing on.
+
+**Remaining to deploy:** push; create the service; attach a volume at `/data`; set the
+env vars incl. `ENTSOE_API_TOKEN` and `EPF_READONLY=1`; upload the DuckDB file
+(`railway ssh`/SCP); confirm the daily job at `EPF_DAILY_UTC_HOUR` (default 13:00 UTC).
+The DB is **1.3 GB against Hobby's 5 GB volume ceiling** and now grows daily.
+
+---
+
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-16 — deployment decisions.** Railway Hobby, read-only public app + scheduled
+daily job (option A). The **thesis is delivered and the thesis artifact is no longer
+preserved** (user's call), which is what allowed dropping `wx_act_*` from the features
+outright instead of maintaining a separate operational config. Daily models: **LEAR +
+residual-AR** (cheap, no torch) and **ddnn** (the AR layer stays refused for it, §7).
+Spine union over configured zones, open-ended artifact end, and daily forecasts written
+to `operational/` with the forecast date as `run_id` (idempotent per day, pruned after
+`EPF_OPERATIONAL_KEEP_DAYS`) rather than into `results/`, which would bury the
+evaluation runs under a folder a day.
 
 **2026-09-15 — 15-minute MTU target decision + imbalance-project ingest.** DK1 day-ahead
 moved PT60M → PT15M on 2025-10-01 (confirmed in the DB: ~2,200 non-`:00` DK1 price rows a

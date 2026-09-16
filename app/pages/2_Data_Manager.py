@@ -8,6 +8,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
+from epf import READONLY
 from epf.ui import DB_PATH, db_exists, run_query, table_columns, capture_output, live_log
 from epf.data.database import (
     create_database, delete_database, empty_database,
@@ -22,6 +23,14 @@ from epf.data.weather import load_weather_points
 
 st.set_page_config(page_title="Data Manager", page_icon="⬇️", layout="wide")
 st.title("⬇️ Data Manager")
+
+if READONLY:
+    # A public deployment has no authentication, and this page can empty or delete
+    # the database and spend the ENTSO-E token. The scheduled daily update keeps
+    # the data current instead (run.py -> scripts.daily_update).
+    st.info("Data management is disabled in this deployment. The database is "
+            "refreshed automatically by the scheduled daily update.")
+    st.stop()
 
 ALL_REPORTS = list(ZONE_REPORTS) + list(BORDER_REPORTS)
 ZONES = list(ZONE_LABELS.values())

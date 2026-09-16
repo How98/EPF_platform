@@ -50,7 +50,7 @@ class FeatureConfig:
     target_col: str
 
     start: str
-    end: str
+    end: str | None          # None = open-ended (daily rebuilds; see load_feature_frame)
     output_path: Path
 
     price_lags_h: tuple[int, ...]
@@ -101,7 +101,7 @@ class FeatureConfig:
             region=region,
             target_col=raw.get("target_col", "price_eur_mwh"),
             start=raw["start"],
-            end=raw["end"],
+            end=raw.get("end"),
             output_path=Path(raw.get("output_path")
                              or f"data/features/features_{region.lower()}_hourly.parquet"),
             price_lags_h=_t("price_lags_h"),
@@ -131,7 +131,7 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
     # layer for unit testing.
     from epf.features.feature_view import load_feature_frame
 
-    LOG.info("Loading view rows %s..%s", cfg.start, cfg.end)
+    LOG.info("Loading view rows %s..%s", cfg.start, cfg.end or "max")
     base = load_feature_frame(cfg.start, cfg.end, spec).sort_index()
     LOG.info("Loaded %d rows x %d cols from view", len(base), base.shape[1])
 
@@ -325,7 +325,22 @@ def _apply_fill_strategies(
         if rule.method == "zero":
             out[cols] = out[cols].fillna(0)
         elif rule.method == "ffill":
-            out[cols] = out[cols].ffill(limit=rule.max_consecutive_hours)
+            # Bridge interior gaps only — never extend past a column's last real
+            # observation. Forward-filling into the future fabricates data: with the
+            # day-ahead publication still missing, tomorrow's rows passed the no-NaN
+            # gate carrying a flat copy of the last settled value (measured on DK1:
+            # load_forecast_mw_dk1 held a single constant across every hour of the
+            # next day, i.e. the load *shape* replaced by a line). Masking the
+            # trailing fill drops those rows instead, which is this pipeline's
+            # standing rule: drop, don't impute. Historical rows are untouched —
+            # their column's last observation lies far ahead of them.
+            last_real = out[cols].apply(lambda s: s.last_valid_index())
+            trailing = pd.DataFrame(
+                {c: (out.index > last_real[c]) if pd.notna(last_real[c]) else True
+                 for c in cols},
+                index=out.index,
+            )
+            out[cols] = out[cols].ffill(limit=rule.max_consecutive_hours).mask(trailing)
         # else: validated in FillRule.__post_init__
 
     return out

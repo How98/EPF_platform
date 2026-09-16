@@ -21,7 +21,7 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from epf import PROJECT_ROOT
+from epf import FEATURES_DIR, PROJECT_ROOT, READONLY
 from epf.ui import RESULTS_DIR, live_log
 from epf.evaluation import viz  # noqa: F401 — applies the thesis matplotlib style on import
 from epf.evaluation.compare import (
@@ -331,7 +331,46 @@ def stream_logs(placeholder):
             root.setLevel(old_level)
 
 
+# ── Best hyperparameters per model · region · season ───────────────────────
+# Written before the run tab on purpose: the READONLY guard below calls st.stop(),
+# which halts the whole script run, so anything written after it would never
+# render. Tabs display in the order st.tabs() declared them, not write order.
+with tab_params:
+    from epf.models.param_store import STORE_PATH, delete_entry, load_store
+
+    st.caption(
+        f"Best hyperparameters found by Optuna, stored in `{STORE_PATH.name}` per "
+        "model · region · season. A run reuses its season's stored entry without "
+        "searching; only seasons missing here trigger a search (max 4 per year). "
+        "Delete an entry to force a fresh search on the next run."
+    )
+    store = load_store()
+    if not store:
+        st.info("Nothing stored yet — run a tunable model (lightgbm, dnn) and the "
+                "search results will land here.")
+    for m_name, regions in sorted(store.items()):
+        for m_region, seasons in sorted(regions.items()):
+            for m_season, entry in sorted(seasons.items()):
+                label = f"{m_name} · {m_region} · {m_season}"
+                with st.expander(f"{label} — tuned {entry.get('tuned_at', '?')}"):
+                    st.json(entry.get("params", {}))
+                    if st.button("Delete", key=f"del {label}"):
+                        delete_entry(m_name, m_region, m_season)
+                        st.rerun()
+
+
 with tab_run:
+    if READONLY:
+        # The import below pulls torch/LightGBM/XGBoost (~800 MB resident) into
+        # the web process. The scheduled daily update runs models in a subprocess
+        # instead, so the server never carries that memory.
+        st.info(
+            "Running a forecast from the browser is disabled in this deployment. "
+            "The scheduled daily update publishes forecasts automatically — see "
+            "the **Analyse a run** tab."
+        )
+        st.stop()
+
     from epf.evaluation.orchestrate import (
         DEFAULT_CONFIG_PATH, available_models, load_full_config, run_from_config,
     )
@@ -355,7 +394,7 @@ with tab_run:
     )
 
     region = region_cfg.stem.removesuffix("_features")
-    artifact_path = PROJECT_ROOT / "data" / "features" / f"features_{region}_hourly.parquet"
+    artifact_path = FEATURES_DIR / f"features_{region}_hourly.parquet"
     if not artifact_path.exists():
         st.error(f"Artifact `{artifact_path.name}` not built yet — run "
                  f"`python -m scripts.build_features --config {region_cfg.name}` first (app closed).")
@@ -399,26 +438,3 @@ with tab_run:
         for col, (k, v) in zip(cols, metrics.items()):
             col.metric(k.upper(), f"{v:.3f}")
 
-# ── Best hyperparameters per model · region · season ───────────────────────
-with tab_params:
-    from epf.models.param_store import STORE_PATH, delete_entry, load_store
-
-    st.caption(
-        f"Best hyperparameters found by Optuna, stored in `{STORE_PATH.name}` per "
-        "model · region · season. A run reuses its season's stored entry without "
-        "searching; only seasons missing here trigger a search (max 4 per year). "
-        "Delete an entry to force a fresh search on the next run."
-    )
-    store = load_store()
-    if not store:
-        st.info("Nothing stored yet — run a tunable model (lightgbm, dnn) and the "
-                "search results will land here.")
-    for m_name, regions in sorted(store.items()):
-        for m_region, seasons in sorted(regions.items()):
-            for m_season, entry in sorted(seasons.items()):
-                label = f"{m_name} · {m_region} · {m_season}"
-                with st.expander(f"{label} — tuned {entry.get('tuned_at', '?')}"):
-                    st.json(entry.get("params", {}))
-                    if st.button("Delete", key=f"del {label}"):
-                        delete_entry(m_name, m_region, m_season)
-                        st.rerun()
