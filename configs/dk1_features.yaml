@@ -63,10 +63,22 @@ start: "2021-01-01T00:00:00Z"
 end:
 
 # lag specification (hours)
+# A realized series cannot be lagged 24h in an operational day-ahead run: for
+# tomorrow's hour T, T-24h lands on TODAY, which is still publishing when the
+# job fires. 48h is the first lag whose values are all settled. Applies to the
+# actuals below (and to flow_lags_h / wx_act, same reason); price is exempt —
+# tomorrow's T-24h is today's price, cleared at yesterday's auction.
 price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
-load_lags_h:  [24, 48, 168]          # daily + weekly seasonality
-gen_lags_h:   [24, 168]              # daily + weekly seasonality
-flow_lags_h:  [24]                   # net flows are realized; daily lag suffices
+load_lags_h:  [48, 168]              # load ACTUALS: 24h is unpublished at run time
+gen_lags_h:   [48, 168]              # generation ACTUALS: same
+# Net flows are realized, and ENTSO-E publishes physical flows ~36-48h late
+# (measured 2026-09-20: dense only through 09-18 23:00). lag_24 therefore has no
+# value at tomorrow's hours and the no-NaN gate deletes exactly the rows an
+# operational run needs — it only ever worked in backtests, where history is
+# complete. 72h is the first lag that survives the observed delay plus a weekend.
+# Keep it a single lag: adding 48 back would reintroduce a column that is NaN at
+# the trailing edge, which costs the forward hours all over again.
+flow_lags_h:  [72]
 exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
 
 # exogenous to lag. Load/RES forecasts: target + strongest neighbors
@@ -236,4 +248,11 @@ fill_strategies:
   # daily fuel close -> forward-fill across the day's hours (and over weekends,
   # <168h) before lagging. Leading NaNs (pre-history) stay NaN -> those rows
   # drop at the no-NaN gate: EUA/CO2 only starts ~2021-10, so it caps the start.
-  "fuel_*":              {method: ffill, max_consecutive_hours: 168}
+  # trailing_hours: the ONLY series allowed to fill past its last real value. A
+  # settlement price is a step function — Friday's close is the prevailing price
+  # all weekend — so the carry reads the series, it does not invent a tail. 96h
+  # covers the worst recurring case: a Monday run, before Monday's close lands,
+  # reaching Tuesday's hours off Friday's settle (Mon 23:00 - Fri 00:00 = 95h).
+  # ponytail: 96 covers weekends only; a holiday Monday needs 120. Raise it when
+  # the freshness report names fuel_* again over a long closure.
+  "fuel_*":              {method: ffill, max_consecutive_hours: 168, trailing_hours: 96}

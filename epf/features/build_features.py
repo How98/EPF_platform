@@ -26,6 +26,12 @@ class FillRule:
     """How to fill nulls for a group of columns."""
     method: str                  # "ffill" or "zero"
     max_consecutive_hours: int   # cap on ffill run length
+    # Hours the fill may run PAST the last real observation. 0 (the default, and
+    # the rule for every measured series) means never: see the trailing mask in
+    # _apply_fill_strategies. Only a step-constant series may opt out — a daily
+    # settlement price holds until the next settle, so carrying it is reading the
+    # series correctly, not inventing a tail.
+    trailing_hours: int = 0
 
     def __post_init__(self) -> None:
         if self.method not in {"ffill", "zero"}:
@@ -35,6 +41,9 @@ class FillRule:
                 f"max_consecutive_hours must be non-negative; got "
                 f"{self.max_consecutive_hours}"
             )
+        if self.trailing_hours < 0:
+            raise ValueError(
+                f"trailing_hours must be non-negative; got {self.trailing_hours}")
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,7 @@ class FeatureConfig:
             pattern: FillRule(
                 method=spec["method"],
                 max_consecutive_hours=int(spec["max_consecutive_hours"]),
+                trailing_hours=int(spec.get("trailing_hours", 0)),
             )
             for pattern, spec in fills_raw.items()
         }
@@ -293,6 +303,18 @@ def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
         )
 
 
+def trailing_carry_hours(col: str, strategies: Mapping[str, FillRule]) -> int:
+    """Hours `col` may be carried past its last real value (first match wins).
+
+    The freshness guard needs this: a column's reach is its last real value plus
+    its lag, and a carried series reaches that much further again.
+    """
+    for pattern, rule in strategies.items():
+        if fnmatch.fnmatchcase(col, pattern):
+            return rule.trailing_hours
+    return 0
+
+
 def _apply_fill_strategies(
     df: pd.DataFrame,
     strategies: Mapping[str, FillRule],
@@ -334,9 +356,14 @@ def _apply_fill_strategies(
             # trailing fill drops those rows instead, which is this pipeline's
             # standing rule: drop, don't impute. Historical rows are untouched —
             # their column's last observation lies far ahead of them.
+            #
+            # rule.trailing_hours reopens exactly this door for a step-constant
+            # series (fuel: a daily close that holds until the next one), bounded
+            # so the carry can still go stale and drop out.
             last_real = out[cols].apply(lambda s: s.last_valid_index())
+            carry = pd.Timedelta(hours=rule.trailing_hours)
             trailing = pd.DataFrame(
-                {c: (out.index > last_real[c]) if pd.notna(last_real[c]) else True
+                {c: (out.index > last_real[c] + carry) if pd.notna(last_real[c]) else True
                  for c in cols},
                 index=out.index,
             )

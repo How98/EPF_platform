@@ -126,7 +126,7 @@ _session.mount("https://", HTTPAdapter(max_retries=Retry(
 def load_api_token(env_path: Path | None = None) -> str:
     load_dotenv(env_path)  # None: walks up from CWD looking for .env
     token = os.environ.get("ENTSOE_API_TOKEN", "").strip()
-    if not token or token == "your-token-here":
+    if not token:
         raise RuntimeError("ENTSOE_API_TOKEN is not set.")
     return token
 

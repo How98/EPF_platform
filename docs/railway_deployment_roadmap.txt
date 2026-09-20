@@ -1,0 +1,194 @@
+===============================================================================
+RAILWAY DEPLOYMENT ROADMAP  -  epf day-ahead price forecasting
+Written 2026-09-16. Target: Railway Hobby ($5/mo incl. $5 usage credit).
+===============================================================================
+
+WHAT IS BEING DEPLOYED
+----------------------
+One Railway service running ONE process (run.py), which is both:
+  - a public READ-ONLY Streamlit dashboard (Home, Data Explorer, Forecasts)
+  - a background scheduler thread that runs the daily chain:
+        download -> rebuild artifact -> forecast -> publish
+Models train in a SUBPROCESS (artifact-only), so torch never loads into the
+web process. Baseline ~290 MB RSS instead of ~800 MB.
+
+Why one service / one process (do not "improve" this later):
+  1. Railway volumes cannot be shared between services (one volume per service).
+  2. DuckDB refuses a second PROCESS on the database file - verified: a second
+     open is blocked even read-only. A second connection in the SAME process
+     is fine.
+  3. Streamlit only executes a page script when a browser connects, so a
+     scheduler started from a page would never run on a visitor-less container.
+
+
+-------------------------------------------------------------------------------
+PHASE 0 - BEFORE YOU PUSH (do this locally, it is the most likely blocker)
+-------------------------------------------------------------------------------
+[ ] 0.1  Fill the data gaps. Right now physical_flows stops at 2026-09-13, so
+         the artifact tail caps at 2026-09-14 and NO forward forecast can be
+         produced. Use the Data Manager, or run:
+             ./venv/bin/python -m scripts.daily_update
+         (downloads a trailing window, rebuilds, forecasts)
+
+[ ] 0.2  Confirm the chain actually produces forward hours locally:
+             ./venv/bin/python -m scripts.daily_update --skip-download
+         PASS  = "Artifact ...: N rows, >0 forward hours"
+         FAIL  = "No forward hours - skipping the model runs" followed by the
+                 freshness report naming the stalest column. Fix that feed and
+                 repeat. Do not deploy until this passes - the deployment will
+                 behave identically and simply refuse to publish.
+
+[ ] 0.3  Decide which models run daily (default lear+AR and ddnn):
+             EPF_DAILY_MODELS=lear,ddnn
+             EPF_DAILY_RESIDUAL_MODELS=lear
+         ddnn roughly doubles RAM and CPU cost. Start with lear only if you
+         want the cheapest first deployment.
+
+[ ] 0.4  IMPORTANT - best_params.yaml. ddnn reuses stored Optuna params per
+         season. If the store is empty on the volume, the first ddnn run of an
+         unseen season launches a 100-trial search ON RAILWAY (slow, costly).
+         Plan to upload configs/best_params.yaml with the DB in phase 3.
+
+[ ] 0.5  Run the suite once more:  ./venv/bin/pytest     (expect 90 passed)
+
+
+-------------------------------------------------------------------------------
+PHASE 1 - GIT
+-------------------------------------------------------------------------------
+[ ] 1.1  Review the diff. Files added:
+             run.py, railway.json, requirements.txt, .python-version,
+             configs/operational.yaml,
+             scripts/daily_update.py, scripts/operational_forecast.py,
+             tests/test_operational_spine.py
+         Files changed:
+             epf/__init__.py, epf/features/feature_view.py,
+             epf/features/build_features.py, epf/models/param_store.py,
+             configs/dk1_features.yaml, app/pages/2_Data_Manager.py,
+             app/pages/3_Forecasts.py, .gitignore, docs/project_context.md,
+             tests/test_feature_view.py, tests/test_build_features.py
+
+[ ] 1.2  Commit and push to GitHub (branch prod_preparation, or merge to main).
+         NOTE: data/features/features_dk1_hourly.parquet is TRACKED (27 MB) and
+         the repo history holds ~268 MB (an old 61 MB ENTSOE.db.xz plus five
+         parquet revisions). Clones are slow but it works. Optional cleanup.
+
+
+-------------------------------------------------------------------------------
+PHASE 2 - CREATE THE RAILWAY SERVICE
+-------------------------------------------------------------------------------
+[ ] 2.1  railway.com -> New Project -> Deploy from GitHub repo -> pick the repo.
+[ ] 2.2  Builder: Railpack (default). It installs from requirements.txt and
+         reads .python-version (3.14).
+[ ] 2.3  Start command: already set in railway.json ->  python run.py
+         Railway runs it by itself on every deploy - you do NOT run it by hand.
+         Verify, without starting anything:
+           a) Service -> Settings -> Deploy -> Custom Start Command shows
+              "python run.py" (marked as coming from railway.json).
+           b) Deployments -> latest -> Deploy Logs show:
+                "Daily update scheduled for 13:00 UTC."
+                "Uvicorn server started on 0.0.0.0:8080"
+           c) Optional, inside `railway ssh`:
+                python -c "import urllib.request as u; print(u.urlopen('http://localhost:8080/_stcore/health').read())"
+              PASS = b'ok'
+         Typing "python run.py" inside `railway ssh` starts a SECOND copy and
+         prints "Port 8080 is not available" - that means the first copy is
+         already serving. Not an error in the deployment.
+         A bare "streamlit run" would bind port 8501 instead of $PORT and the
+         domain would not reach it.
+[ ] 2.4  Do NOT generate the public domain until EPF_READONLY=1 is set (phase 4).
+         Without it, anyone with the URL gets the Data Manager (DB writes,
+         downloads) and the in-app forecast runner (CPU you pay for).
+         Want to look at the UI earlier? Set EPF_READONLY=1 first (Variables
+         tab), let it redeploy, then Settings -> Networking -> Generate Domain,
+         target port 8080. Home will warn "No database yet" until phase 3.
+
+
+-------------------------------------------------------------------------------
+PHASE 3 - VOLUME AND DATA
+-------------------------------------------------------------------------------
+[ ] 3.1  Add a volume, mount path:  /data
+         Hobby ceiling is 5 GB. Your DB is ~1.3 GB today and grows daily.
+[ ] 3.2  Upload the database:
+             railway ssh            (then scp/sftp), or
+             railway volume browse
+         Target:  /data/energy.duckdb
+[ ] 3.3  Upload configs/best_params.yaml  ->  /data/best_params.yaml   (see 0.4)
+[ ] 3.4  OPTIONAL - upload a few existing runs from results/ to /data/results
+         so the Forecasts "Analyse a run" tab is not empty on day one.
+         (results/ is gitignored, so nothing ships in the image.)
+[ ] 3.5  Redeploys with a volume attached always incur brief downtime. Expected.
+
+
+-------------------------------------------------------------------------------
+PHASE 4 - ENVIRONMENT VARIABLES
+-------------------------------------------------------------------------------
+Required:
+[ ] ENTSOE_API_TOKEN      = <your token>      (.env is gitignored, so set it here)
+[ ] EPF_READONLY          = 1                 hides Data Manager + in-app runner
+[ ] EPF_DB_PATH           = /data/energy.duckdb
+[ ] EPF_RESULTS_DIR       = /data/results
+[ ] EPF_FEATURES_DIR      = /data/features
+[ ] EPF_OPERATIONAL_DIR   = /data/operational
+[ ] EPF_PARAM_STORE       = /data/best_params.yaml
+
+Optional (defaults in brackets):
+    EPF_DAILY_UTC_HOUR        [13]        daily run hour, UTC. Day-ahead results
+                                          publish ~12:42 CET (10:42/11:42 UTC).
+    EPF_DAILY_MODELS          [lear,ddnn]
+    EPF_DAILY_RESIDUAL_MODELS [lear]
+    EPF_DAILY_DAYS_BACK       [7]         trailing re-download window, days
+    EPF_OPERATIONAL_KEEP_DAYS [30]        retention for /data/operational
+    EPF_RUN_ON_BOOT           [unset]     run the chain immediately at start -
+                                          useful ONCE to verify, then remove
+    EPF_DISABLE_SCHEDULER     [unset]     serve only, never run the daily job
+
+NOTE: PYTHONPATH is NOT needed. run.py sits at the repo root, so "python run.py"
+puts /app on sys.path automatically.
+
+
+-------------------------------------------------------------------------------
+PHASE 5 - FIRST RUN AND VERIFICATION
+-------------------------------------------------------------------------------
+[ ] 5.1  Deploy. Watch logs for:
+             "Daily update scheduled for 13:00 UTC."
+             "Uvicorn server started on 0.0.0.0:<PORT>"
+[ ] 5.2  Generate the public domain. Open it. Expect:
+             - Home shows row counts from /data/energy.duckdb
+             - Data Explorer browses tables
+             - Data Manager shows "disabled in this deployment"
+             - Forecasts "Run a forecast" tab shows the disabled notice
+[ ] 5.3  Force one daily run: set EPF_RUN_ON_BOOT=1, redeploy, watch the logs:
+             download -> "View rows" -> "Artifact ...: N rows, M forward hours"
+             -> per-model "Forecasting: lear" -> "Daily update complete"
+         Then REMOVE EPF_RUN_ON_BOOT.
+[ ] 5.4  Confirm /data/operational/<model>_<YYYYMMDD>/ exists and the Forecasts
+         page lists it.
+[ ] 5.5  Leave it a day and confirm the 13:00 UTC run fires on its own.
+
+
+-------------------------------------------------------------------------------
+PHASE 6 - WHAT TO WATCH
+-------------------------------------------------------------------------------
+- VOLUME CEILING. 1.3 GB now, 5 GB max on Hobby, growing daily. Check monthly.
+- COST. Hobby is $5/mo including $5 of usage. RAM bills at $10/GB/month, so the
+  ~290 MB baseline is ~$3/mo; ddnn subprocess spikes add CPU on top. If you go
+  over, the ddnn model is the first thing to drop.
+- THE GUARD. If a feed goes stale the job logs
+      "No forward hours - skipping the model runs"
+  plus the stalest columns, and publishes NOTHING that day. That is deliberate:
+  it will not publish a forecast built on fabricated inputs. Fix the feed.
+- DuckDB stays single-writer. Never add a second service or worker touching it.
+
+
+-------------------------------------------------------------------------------
+KNOWN GAPS / NOT DONE
+-------------------------------------------------------------------------------
+- Not verified end-to-end on Railway yet: whether physical_flows publishes
+  close enough to real time for net_flow_*(+24h) to reach tomorrow. Locally it
+  is download staleness, not a publication limit. Phase 0.2 proves it.
+- No authentication beyond EPF_READONLY hiding the write paths. The URL is
+  public to anyone who has it.
+- The battery / imbalance (Energinet) work is deliberately NOT refreshed by the
+  daily job and is out of scope for this deployment.
+- results/ and operational/ are gitignored; they live only on the volume.
+===============================================================================
