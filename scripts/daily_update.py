@@ -41,7 +41,8 @@ from epf.features import (
 # Private, but reused deliberately: the freshness guard must apply exactly the
 # same glob expansion and lag spec as the build, or its report would drift from
 # what the artifact actually consumes.
-from epf.features.build_features import _assemble_lag_spec, _expand_column_globs
+from epf.features.build_features import (_assemble_lag_spec, _expand_column_globs,
+                                          trailing_carry_hours)
 
 LOG = logging.getLogger("daily_update")
 
@@ -72,10 +73,14 @@ def refresh_database(days_back: int = 7) -> None:
                 period_start=start.isoformat(), period_end=end.isoformat()))
 
         # Open-Meteo's end date is INCLUSIVE; every other window here is exclusive.
-        wx_end = (end - dt.timedelta(days=1)).isoformat()
+        wx_end = end - dt.timedelta(days=1)
         for source in ("forecast", "actuals"):
-            LOG.info("Weather: %s", source)
-            add_weather(con, start.isoformat(), wx_end, source=source)
+            # The ERA5 archive endpoint 400s on an end_date past today ("out of
+            # allowed range") and that aborted the whole refresh; the forecast
+            # endpoint needs tomorrow. Clamp actuals, leave forecast alone.
+            src_end = min(wx_end, today) if source == "actuals" else wx_end
+            LOG.info("Weather: %s (through %s)", source, src_end)
+            add_weather(con, start.isoformat(), src_end.isoformat(), source=source)
 
         LOG.info("Fuel & carbon")
         add_fuel_prices(con, start.isoformat(), end.isoformat())
@@ -105,14 +110,18 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
                      top: int = 5) -> list[tuple[str, object, object]]:
     """Name the columns that cap how far the artifact can reach, earliest first.
 
-    The freshness guard. Trailing forward-fill is suppressed (build_features), so
-    the newest row the artifact can carry is
+    The freshness guard. Trailing forward-fill is suppressed (build_features)
+    except for a column that opts into a bounded carry, so the newest row the
+    artifact can carry is
 
-        min over used columns of (last real observation + offset)
+        min over used columns of (last real observation + offset + carry)
 
     where offset is 0 for an at-hour future-known column and min(lags) for a
-    lagged one — every lag must be present, so the smallest binds. Verified
-    against a real rebuild: this predicts the observed artifact tail exactly.
+    lagged one — every lag must be present, so the smallest binds — and carry is
+    the column's trailing_hours (0 for everything but fuel_*). Verified against a
+    real rebuild: this predicts the observed artifact tail exactly. Leave the
+    carry out and the report names fuel_* every day of the week while the real
+    constraint sits further down the list.
 
     Scanning only the day-ahead tables was actively misleading — it listed ten
     "behind" feeds while the real constraint was a generation column
@@ -135,6 +144,8 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
             offsets[col] = 0
         for col, lags in _assemble_lag_spec(cfg).items():
             offsets[col] = min(offsets.get(col, min(lags)), min(lags))
+        for col in offsets:
+            offsets[col] += trailing_carry_hours(col, cfg.fill_strategies)
 
         cols = [c for c in offsets if c in view_cols]
         selects = ", ".join(

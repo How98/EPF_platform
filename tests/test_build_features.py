@@ -77,6 +77,30 @@ def test_ffill_bridges_gaps_but_never_runs_past_the_last_real_value():
     assert got.iloc[3:].isna().all()                     # trailing hours NOT invented
 
 
+def test_trailing_hours_carries_a_step_constant_series_but_stays_bounded():
+    """fuel_* opts into a bounded carry; the carry still expires.
+
+    A daily settlement price holds until the next settle, so hours after Friday's
+    close are not fabricated — but the carry is capped so a feed that dies stops
+    producing rows instead of holding a stale price forever.
+    """
+    idx = pd.date_range("2024-01-01", periods=6, freq="h", tz="UTC")
+    df = pd.DataFrame({"fuel_ttf_gas_eur": [10.0, None, None, None, None, None]},
+                      index=idx)
+
+    out = _apply_fill_strategies(df, {"fuel_*": FillRule(
+        method="ffill", max_consecutive_hours=168, trailing_hours=3)})
+    got = out["fuel_ttf_gas_eur"]
+
+    assert got.iloc[:4].tolist() == [10.0] * 4   # carried 3h past the last real value
+    assert got.iloc[4:].isna().all()             # and no further
+
+    # The default is unchanged: every other series still stops at its last value.
+    same = _apply_fill_strategies(
+        df, {"fuel_*": FillRule(method="ffill", max_consecutive_hours=168)})
+    assert same["fuel_ttf_gas_eur"].iloc[1:].isna().all()
+
+
 def test_ffill_cap_still_applies_to_interior_gaps():
     idx = pd.date_range("2024-01-01", periods=5, freq="h", tz="UTC")
     df = pd.DataFrame(
