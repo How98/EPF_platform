@@ -81,8 +81,11 @@ def palette_for(names) -> dict[str, str]:
 
 
 # Per-series colours for single-run charts (not models — forecast components).
+# Only the dashboard reads these, and its background follows the viewer's theme:
+# black vanished on dark. Bluish green passes contrast on both Streamlit surfaces
+# (#FFFFFF / #0E1117) and stays CVD-separable from y_pred's blue.
 SERIES_COLORS: dict[str, str] = {
-    "y_true": "#000000",
+    "y_true": _WONG[1],
     "y_pred": _WONG[5],
     "y_naive": NAIVE_COLOR,
     "y_pred_base": _WONG[4],

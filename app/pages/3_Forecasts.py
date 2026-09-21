@@ -48,6 +48,20 @@ st.title("📈 Forecasts")
 TZ = DK1_TIMEZONE  # ponytail: segment tz is DK1's CET; per-region tz is the upgrade path.
 DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
+# Matplotlib figures that read on the light AND the dark theme without knowing
+# which one the viewer has: st.context.theme is unreliable on a session's first
+# run (streamlit#11920), i.e. on exactly the first page a visitor sees. So a
+# transparent background plus the one grey with the best worst-case contrast on
+# both surfaces (#7A7A7A: 4.3:1 on #FFFFFF, 4.4:1 on #0E1117).
+# ponytail: rcParams are process-global; fine while this page is the only plotter
+# in the server process.
+INK = "#7A7A7A"
+plt.rcParams.update({
+    "figure.facecolor": "none", "axes.facecolor": "none", "savefig.transparent": True,
+    "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": INK,
+    "xtick.color": INK, "ytick.color": INK, "grid.color": INK,
+})
+
 
 
 def list_runs() -> list[Path]:
@@ -94,13 +108,14 @@ def render_single(label: str, path: Path) -> None:
 
         st.caption("Calibration — predicted vs actual (points on the diagonal are perfect).")
         r = f[["y_true", "y_pred"]].dropna()
-        fig, ax = plt.subplots(figsize=(4.6, 4.6))
+        fig, ax = plt.subplots(figsize=(3.4, 3.4))
         ax.scatter(r["y_true"], r["y_pred"], s=4, alpha=0.15, color=color, linewidths=0)
         lim = [float(r.min().min()), float(r.max().max())]
-        ax.plot(lim, lim, color="black", lw=0.8)
+        ax.plot(lim, lim, color=INK, lw=0.8)
         ax.set_xlabel("Actual (€/MWh)"); ax.set_ylabel("Predicted (€/MWh)")
         ax.set_aspect("equal", "box")
-        st.pyplot(fig); plt.close(fig)
+        # Fixed width: "stretch" blew a square up to the full wide-layout page.
+        st.pyplot(fig, width=380); plt.close(fig)
 
     with t_time:
         pb = res.per_block_metrics.copy()
@@ -148,9 +163,9 @@ def render_single(label: str, path: Path) -> None:
         resid = (f["y_true"] - f["y_pred"]).dropna().to_numpy()
         fig, ax = plt.subplots(figsize=(5.2, 3.4))
         lo, hi = np.quantile(resid, [0.005, 0.995])
-        ax.hist(resid, bins=60, range=(lo, hi), color=color, edgecolor="white", linewidth=0.3)
-        ax.axvline(0, color="black", lw=0.8)
-        ax.axvline(float(resid.mean()), color="black", lw=1.0, ls="--")
+        ax.hist(resid, bins=60, range=(lo, hi), color=color, rwidth=0.85)
+        ax.axvline(0, color=INK, lw=0.8)
+        ax.axvline(float(resid.mean()), color=INK, lw=1.0, ls="--")
         ax.set_xlabel("Residual  y_true − y_pred  (€/MWh)"); ax.set_ylabel("Count")
         ax.set_title("Residual distribution (dashed = mean bias)")
         c1.pyplot(fig); plt.close(fig)
@@ -181,8 +196,8 @@ def render_single(label: str, path: Path) -> None:
         y = f["y_true"].dropna()
         c1, c2 = st.columns(2)
         fig, ax = plt.subplots(figsize=(5.2, 3.4))
-        ax.hist(y.to_numpy(), bins=60, color="#0072B2", edgecolor="white", linewidth=0.3)
-        ax.axvline(0, color="black", lw=0.7)
+        ax.hist(y.to_numpy(), bins=60, color="#0072B2", rwidth=0.85)
+        ax.axvline(0, color=INK, lw=0.7)
         ax.set_xlabel("Price (€/MWh)"); ax.set_ylabel("Count")
         ax.set_title("Price distribution")
         c1.pyplot(fig); plt.close(fig)
