@@ -10,6 +10,10 @@
 
 # core — data pipeline, feature build, the data pages
 duckdb
+# DuckDB imports pytz to hand TIMESTAMPTZ values to Python (fetchone/fetchall);
+# pandas 3 no longer pulls it in, so without this line the freshness report
+# crashes on Railway while working locally (where multiurl installs it).
+pytz
 pandas
 numpy
 pyarrow

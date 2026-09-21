@@ -12,6 +12,7 @@ requires-python = ">=3.12"
 # base install must be able to build a feature artifact.
 dependencies = [
     "duckdb",
+    "pytz",       # DuckDB needs it for TIMESTAMPTZ -> Python; pandas 3 dropped it
     "pandas",
     "numpy",
     "pyarrow",
