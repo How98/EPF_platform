@@ -552,16 +552,47 @@ The forecast path itself is already proven end-to-end: a `lear_ar` run produced
 predictions for all 17 forward hours (rMAE 0.640 over the 44 settled hours) before the
 fill fix removed the fabricated inputs those rows had been standing on.
 
-**Remaining to deploy:** push; create the service; attach a volume at `/data`; set the
-env vars incl. `ENTSOE_API_TOKEN` and `EPF_READONLY=1`; upload the DuckDB file
-(`railway ssh`/SCP); confirm the daily job at `EPF_DAILY_UTC_HOUR` (default 13:00 UTC).
-The DB is **1.3 GB against Hobby's 5 GB volume ceiling** and now grows daily.
+**Deployed state (2026-09-21):** service `EPF_platform`, deploying from branch `prod`.
+The volume is mounted at **`/app/data`** (not `/data` — an upload to `/data` lands on
+container disk and is wiped on the next deploy; `echo $RAILWAY_VOLUME_MOUNT_PATH` inside
+`railway ssh` is the definitive check). Paths: `EPF_DB_PATH=/app/data/energy.duckdb`,
+`EPF_{FEATURES,RESULTS,OPERATIONAL}_DIR=/app/data/{features,results,operational}`,
+`EPF_PARAM_STORE=/app/data/best_params.yaml`. DB uploaded with
+`railway volume files upload` to a `.part` name, sha256-verified, then `mv`'d into place.
+`EPF_DAILY_MODELS=lear` until ddnn has an **autumn** entry in the param store (Sep–Nov
+is autumn; a missing season starts a 100-trial Optuna search on Railway).
+
+**Remaining:** a working `ENTSOE_API_TOKEN` (the old key's account was terminated);
+push the option-A feature change (§12, 2026-09-21); `EPF_DAILY_UTC_HOUR` must be a
+**pre-auction** hour — the old 13:00 UTC default falls after price publication, so it
+can never produce forward hours; confirm the first live forecast. The DB is **1.3 GB
+against Hobby's 5 GB volume ceiling** and grows daily.
 
 ---
 
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-21 — operational admissibility.** The first live runs produced **0 forward
+hours at every hour of the day**: several inputs existed only in backtests, where
+history is complete. The test that decided each fix: *is the value published before
+the job runs, pre-auction, on day d, for tomorrow's hour?* Changes (user's calls):
+realized series lagged ≥ 48h — `load_lags_h`/`gen_lags_h` `[48, 168]` (t−24h for
+tomorrow lands on today, still publishing), `flow_lags_h` `[72]` (ENTSO-E physical
+flows run ~36–48h late); `fuel_*` given a bounded trailing carry (`trailing_hours: 96`)
+— a settlement price is step-constant, the only exemption from the no-trailing-fill
+rule. **Option A: TSO wind/solar forecasts removed from the at-hour features.** TSOs
+may publish d+1 until 18:00 CET on d−1, after the gate; measured 09:30 UTC, ENTSO-E held
+no DK1 wind/solar forecast for tomorrow at all. They stay lagged in their own
+`res_columns_to_lag` pool at `[48, 168]`, and `rf_*` sits in `actuals_lagged_only`, so
+the leakage guard fails the build if they return at-hour. **Measured cost** (LEAR,
+standard window 2024-07-01 → 2025-01-08, identical rows): MAE 19.31 → **20.75 €/MWh**
+(+7.4%), rMAE 0.444 → 0.475, worse in every month, DM on daily losses p = 2.5e-10. The
+old figure was never achievable live. Rejected: option C (keep the features, run the
+site as a dashboard only) and carrying the last published RES forecast forward (wind is
+not step-constant — that would fabricate inputs). Also fixed: the ERA5 archive endpoint
+400s on an `end_date` past today, which aborted the whole daily refresh.
 
 **2026-09-16 — deployment decisions.** Railway Hobby, read-only public app + scheduled
 daily job (option A). The **thesis is delivered and the thesis artifact is no longer

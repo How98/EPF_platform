@@ -208,6 +208,13 @@ def test_dk1_config_parses():
     assert "fuel_*" in cfg.exog_columns_to_lag
     assert "fuel_*" in cfg.actuals_lagged_only
     assert "fuel_*" not in cfg.future_known_cross_border
+    # TSO wind/solar forecasts publish after the gate (until 18:00 CET on d-1),
+    # so an operational run never has tomorrow's: never at-hour, lagged from 48h,
+    # and guarded so putting them back at-hour fails the build.
+    assert cfg.future_known_res_forecasts == ()
+    assert min(cfg.res_lags_h) >= 48
+    assert "rf_*" in cfg.actuals_lagged_only
+    assert not any(c.startswith("rf_") for c in cfg.exog_columns_to_lag)
 
 
 def test_flow_neighbors_default_derivation(tmp_path):

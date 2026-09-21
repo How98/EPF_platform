@@ -78,6 +78,8 @@ class FeatureConfig:
     flow_columns_to_lag: tuple[str, ...]
     exogenous_lags_h: tuple[int, ...]
     exog_columns_to_lag: tuple[str, ...]
+    res_lags_h: tuple[int, ...]
+    res_columns_to_lag: tuple[str, ...]
 
     calendar_passthrough: tuple[str, ...]
 
@@ -128,6 +130,8 @@ class FeatureConfig:
             flow_columns_to_lag=_t("flow_columns_to_lag"),
             exogenous_lags_h=_t("exogenous_lags_h"),
             exog_columns_to_lag=_t("exog_columns_to_lag"),
+            res_lags_h=_t("res_lags_h"),
+            res_columns_to_lag=_t("res_columns_to_lag"),
             calendar_passthrough=_t("calendar_passthrough"),
             fill_strategies=fills,
         )
@@ -218,7 +222,7 @@ _COLUMN_LIST_FIELDS = (
     "future_known_load_forecasts", "future_known_res_forecasts",
     "future_known_cross_border", "future_known_weather",
     "actuals_lagged_only", "load_columns_to_lag", "gen_columns_to_lag",
-    "flow_columns_to_lag", "exog_columns_to_lag",
+    "flow_columns_to_lag", "exog_columns_to_lag", "res_columns_to_lag",
 )
 
 
@@ -267,6 +271,11 @@ def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
     for col in cfg.exog_columns_to_lag:
         spec[col] = cfg.exogenous_lags_h
 
+    # RES forecasts: their own pool because they publish later than the rest of
+    # the exogenous block (see res_lags_h in the config), so its lags start later.
+    for col in cfg.res_columns_to_lag:
+        spec[col] = cfg.res_lags_h
+
     return spec
 
 
@@ -277,6 +286,7 @@ def _max_lag_hours(cfg: FeatureConfig) -> int:
         cfg.gen_lags_h,
         cfg.flow_lags_h,
         cfg.exogenous_lags_h,
+        cfg.res_lags_h,
     )
     return max((max(p) for p in pools if p), default=0)
 
@@ -294,6 +304,7 @@ def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
         + list(cfg.gen_columns_to_lag)
         + list(cfg.flow_columns_to_lag)
         + list(cfg.exog_columns_to_lag)
+        + list(cfg.res_columns_to_lag)
     )
     missing = sorted(set(needed) - set(base.columns))
     if missing:

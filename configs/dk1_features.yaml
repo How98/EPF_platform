@@ -80,10 +80,18 @@ gen_lags_h:   [48, 168]              # generation ACTUALS: same
 # the trailing edge, which costs the forward hours all over again.
 flow_lags_h:  [72]
 exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
+# TSO wind/solar forecasts get their own, later-starting pool. The rules give a
+# TSO until 18:00 CET on d-1 to publish them (Transparency Regulation, EU
+# 543/2013) — six hours AFTER the day-ahead gate — and Energinet uses the slack:
+# measured 2026-09-21 09:30 UTC, ENTSO-E held no DK1 wind/solar forecast for
+# 09-22 at all, and the offshore forecast for 09-21 itself stopped at 19:30 UTC.
+# So lag_24 (tomorrow's hour -> today's forecast) is still incomplete when the
+# job runs; lag_48 reads a day whose forecast is finished.
+res_lags_h: [48, 168]
 
-# exogenous to lag. Load/RES forecasts: target + strongest neighbors
-# DE_LU, NO2 only (other zones stay at-hour — weaker coupling, lagging them
-# adds noise). Weather: the forecast source only.
+# exogenous to lag. Load forecasts: target + strongest neighbors DE_LU, NO2
+# only (other zones stay at-hour — weaker coupling, lagging them adds noise).
+# Weather: the forecast source only. RES forecasts: res_columns_to_lag below.
 # wx_act_* (ERA5, via Open-Meteo's archive API) is deliberately NOT lagged here:
 # ERA5 publishes ~5 days behind real time, so its lags are NULL for the most
 # recent days and the no-NaN gate would delete exactly the rows an operational
@@ -91,13 +99,7 @@ exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
 # and still feeds the view's wx_fc_fallback_actuals COALESCE for the pre-2022 era.
 exog_columns_to_lag:
   - load_forecast_mw_dk1
-  - rf_solar_mw_dk1
-  - rf_wind_offshore_mw_dk1
-  - rf_wind_onshore_mw_dk1
   - load_forecast_mw_de_lu
-  - rf_solar_mw_de_lu
-  - rf_wind_offshore_mw_de_lu
-  - rf_wind_onshore_mw_de_lu
   - load_forecast_mw_no2
   - "wx_fc_*"
   # EU-wide fuel & carbon prices (fuel_ttf_gas_eur, fuel_eua_co2_eur) — the
@@ -117,21 +119,24 @@ future_known_load_forecasts:
   - load_forecast_mw_nl
   - load_forecast_mw_se3
 
-# RES forecasts for available zones (NL wind and SE3 offshore structurally
-# null/zero in the publication; NO2 publishes no RES forecast).
-future_known_res_forecasts:
+# TSO wind/solar forecasts are NOT future-known for an operational run: they
+# publish after the gate (see res_lags_h), so every tomorrow row lacked them and
+# the no-NaN gate dropped the whole day — at every hour of the day. Tomorrow's
+# wind and solar enter through the weather forecast (wx_fc_*: wind speed,
+# irradiance) instead. Removed 2026-09-21 (Guillermo's call, option A); they
+# stay lagged via res_columns_to_lag, and "rf_*" in actuals_lagged_only makes
+# the leakage guard fail the build if they are ever put back at-hour.
+future_known_res_forecasts: []
+
+# DK1 + DE_LU RES forecasts, lagged (res_lags_h). Same six columns that were
+# lagged before; the DK2/NL/SE3 ones were only ever at-hour, so they leave.
+res_columns_to_lag:
   - rf_solar_mw_dk1
   - rf_wind_offshore_mw_dk1
   - rf_wind_onshore_mw_dk1
-  - rf_solar_mw_dk2
-  - rf_wind_offshore_mw_dk2
-  - rf_wind_onshore_mw_dk2
   - rf_solar_mw_de_lu
   - rf_wind_offshore_mw_de_lu
   - rf_wind_onshore_mw_de_lu
-  - rf_solar_mw_nl
-  - rf_solar_mw_se3
-  - rf_wind_onshore_mw_se3
 
 # Scheduled flows / NTC excluded from features: publication gaps wipe out
 # training data via the no-NaN gate (see docs/project_context.md).
@@ -149,6 +154,8 @@ actuals_lagged_only:
   - load_actual_mw
   # realized weather (every point, every weather zone)
   - "wx_act_*"
+  # TSO wind/solar forecasts: published after the gate, so lagged-only too
+  - "rf_*"
   # DK1 generation actuals
   - gen_dk1_biomass
   - gen_dk1_fossil_gas
