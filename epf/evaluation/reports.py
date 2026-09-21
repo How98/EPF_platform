@@ -95,8 +95,10 @@ def load_evaluation_result(run_dir: Path | str) -> EvaluationResult:
         if not p.exists():
             raise FileNotFoundError(f"Required artifact missing: {p}")
 
-    # Forecasts — parquet round-trip
-    forecasts = pd.read_parquet(forecasts_path, engine="pyarrow")
+    # Forecasts — parquet round-trip. Unpriced hours (the forward tail of a run
+    # that forecast past the last published price) are dropped: every consumer of
+    # a loaded run scores it, and a NaN y_true breaks the quantile/DM maths.
+    forecasts = pd.read_parquet(forecasts_path, engine="pyarrow").dropna(subset=["y_true"])
 
     # Per-block metrics — CSV round-trip; coerce timestamp cols
     per_block = pd.read_csv(per_block_path)

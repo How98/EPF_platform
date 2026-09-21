@@ -7,7 +7,7 @@ import pytest
 
 import epf.models.param_store as param_store
 from epf.evaluation.orchestrate import instantiate_model
-from epf.evaluation.reports import write_evaluation_result
+from epf.evaluation.reports import load_evaluation_result, write_evaluation_result
 from epf.evaluation.runner import run_evaluation
 from epf.evaluation.splits import WalkForwardConfig
 from epf.models.base import ModelConfig
@@ -85,6 +85,26 @@ def test_runner_and_reports_with_residual_correction(tmp_path):
     lb = pd.read_csv(out_dir / "ljung_box.csv")
     assert set(lb["residuals_of"]) == {"y_pred_base", "y_pred"}
     assert {"lag", "lb_stat", "lb_pvalue"} <= set(lb.columns)
+
+
+def test_loaded_run_drops_unpriced_tail(tmp_path):
+    # An operational run forecasts past the last price; the analysis loader must
+    # hand back only scored hours (a NaN y_true crashed the Analyse tab's pd.cut).
+    df = _synthetic_artifact()
+    df.iloc[-24:, df.columns.get_loc("price_eur_mwh")] = np.nan
+    cfg = WalkForwardConfig(
+        train_start=df.index[0],
+        test_start=df.index[-72],
+        test_end=df.index[-1],
+        recalibration_step_hours=24,
+        min_train_hours=168,
+    )
+    result = run_evaluation(df, _MeanModel(), cfg)
+    assert result.forecasts["y_true"].isna().sum() == 24  # written with the tail
+
+    loaded = load_evaluation_result(write_evaluation_result(result, cfg, output_root=tmp_path))
+    assert len(loaded.forecasts) == 48
+    assert loaded.forecasts["y_true"].notna().all()
 
 
 def test_season_of_boundaries():

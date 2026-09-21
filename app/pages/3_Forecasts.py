@@ -1,4 +1,5 @@
-"""Visual analysis of model forecast runs (results/*/), plus running new ones.
+"""The latest daily forecast (operational/*/), visual analysis of model forecast
+runs (results/*/), plus running new ones.
 
 The "Analyse a run" tab has two modes that share one loader:
   • pick a single run  -> deep-dive diagnostics (error over time / by hour-day /
@@ -21,7 +22,7 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from epf import FEATURES_DIR, PROJECT_ROOT, READONLY
+from epf import FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT, READONLY
 from epf.ui import RESULTS_DIR, live_log
 from epf.evaluation import viz  # noqa: F401 — applies the thesis matplotlib style on import
 from epf.evaluation.compare import (
@@ -281,14 +282,48 @@ def render_compare(labelled: dict[str, Path], include_naive: bool) -> None:
             st.info("No per-block metrics available for the selected runs.")
 
 
-# ── Analyse a run ───────────────────────────────────────────────────────────
-tab_view, tab_run, tab_params = st.tabs(
-    ["Analyse a run", "Run a forecast", "Hyperparameters"])
+tab_latest, tab_view, tab_run, tab_params = st.tabs(
+    ["Latest forecast", "Analyse a run", "Run a forecast", "Hyperparameters"])
 
+# ── Latest daily forecast (operational/) ────────────────────────────────────
+with tab_latest:
+    # Daily runs are named <model>_<YYYYMMDD> (the forecast date). Sort on that
+    # suffix, not mtime: re-running a day rewrites files in place, which leaves the
+    # directory's mtime behind.
+    daily = sorted(discover_runs(OPERATIONAL_DIR) if OPERATIONAL_DIR.exists() else [],
+                   key=lambda p: p.name.rsplit("_", 1)[-1], reverse=True)
+    if not daily:
+        st.info("No daily forecast has been published yet.")
+    else:
+        run = st.selectbox(
+            "Forecast", daily,
+            format_func=lambda p: "{} · {}".format(*p.name.rsplit("_", 1)))
+        f = pd.read_parquet(run / "forecasts.parquet", columns=["y_true", "y_pred"])
+        f.index = f.index.tz_convert(TZ).tz_localize(None)  # naive local: charts don't re-shift it
+        ahead = f[f["y_true"].isna()]
+        settled = f.dropna(subset=["y_true"])
+
+        c1, c2 = st.columns(2)
+        c1.metric("Hours forecast ahead", len(ahead))
+        mae = (settled["y_true"] - settled["y_pred"]).abs().mean()
+        c2.metric("MAE on the settled hours (€/MWh)", f"{mae:.1f}" if len(settled) else "—")
+
+        st.caption("Day-ahead price, Copenhagen time. Where the actual line stops, the "
+                   "auction has not cleared yet; the forecast beyond it is the prediction. "
+                   "Every forecast was made without seeing that hour's price.")
+        st.line_chart(f.rename(columns={"y_true": "Actual", "y_pred": "Forecast"}),
+                      color=[SERIES_COLORS["y_true"], SERIES_COLORS["y_pred"]],
+                      y_label="€/MWh")
+        if len(ahead):
+            st.dataframe(ahead[["y_pred"]].rename(columns={"y_pred": "Forecast (€/MWh)"})
+                         .rename_axis("Hour").style.format("{:.2f}"), width="stretch")
+
+# ── Analyse a run ───────────────────────────────────────────────────────────
 with tab_view:
     runs = list_runs()
     if not runs:
-        st.warning(f"No forecast runs found under `{RESULTS_DIR}`.")
+        st.warning("No evaluation runs found"
+                   + ("." if READONLY else f" under `{RESULTS_DIR}`."))
     else:
         rel = {str(p.relative_to(RESULTS_DIR)): p for p in runs}
         primary_key = st.selectbox("Run", list(rel), format_func=lambda s: s)
@@ -339,10 +374,12 @@ with tab_params:
     from epf.models.param_store import STORE_PATH, delete_entry, load_store
 
     st.caption(
-        f"Best hyperparameters found by Optuna, stored in `{STORE_PATH.name}` per "
-        "model · region · season. A run reuses its season's stored entry without "
-        "searching; only seasons missing here trigger a search (max 4 per year). "
-        "Delete an entry to force a fresh search on the next run."
+        "Best hyperparameters found by Optuna per model · region · season. A run "
+        "reuses its season's stored entry without searching; only seasons missing "
+        "here trigger a search (max 4 per year)."
+        + ("" if READONLY else
+           f" Stored in `{STORE_PATH.name}`. Delete an entry to force a fresh "
+           "search on the next run.")
     )
     store = load_store()
     if not store:
@@ -354,7 +391,8 @@ with tab_params:
                 label = f"{m_name} · {m_region} · {m_season}"
                 with st.expander(f"{label} — tuned {entry.get('tuned_at', '?')}"):
                     st.json(entry.get("params", {}))
-                    if st.button("Delete", key=f"del {label}"):
+                    # Read-only: a public delete would force a paid Optuna search.
+                    if not READONLY and st.button("Delete", key=f"del {label}"):
                         delete_entry(m_name, m_region, m_season)
                         st.rerun()
 
@@ -367,7 +405,7 @@ with tab_run:
         st.info(
             "Running a forecast from the browser is disabled in this deployment. "
             "The scheduled daily update publishes forecasts automatically — see "
-            "the **Analyse a run** tab."
+            "the **Latest forecast** tab."
         )
         st.stop()
 

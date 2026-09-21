@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from epf import READONLY
 from epf.ui import DB_PATH, db_exists, run_query
 from epf.data.database import DATA_TABLES
 
@@ -16,15 +17,17 @@ Use the pages in the sidebar:
 
 - **Data Explorer** — browse every table in the database with filters and charts.
 - **Data Manager** — create the database and download ENTSO-E reports / weather into it.
-- **Forecasts** — visual analysis of model forecast runs (and, later, running new forecasts).
+- **Forecasts** — the latest daily day-ahead price forecast, and visual analysis of model runs.
 """
 )
 
 st.subheader("Database status")
+if not READONLY:
+    # Dev-only: EPF_DB_PATH may point at a working copy, so say which file this is.
+    st.caption(f"Database: `{DB_PATH}`")
 if not db_exists():
-    st.warning(f"No database yet at `{DB_PATH}`. Go to **Data Manager** to create and populate it.")
+    st.warning("No database yet. Go to **Data Manager** to create and populate it.")
 else:
-    st.success(f"Database: `{DB_PATH}`")
     rows = []
     for t in ["dim_region"] + DATA_TABLES:
         try:

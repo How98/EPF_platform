@@ -21,7 +21,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from epf import PROJECT_ROOT
+from epf import PROJECT_ROOT, READONLY
 
 LOG = logging.getLogger("run")
 
@@ -81,6 +81,9 @@ def main() -> None:
         "server.headless": True,
         "server.fileWatcherType": "none",
         "browser.gatherUsageStats": False,
+        # A public deployment shows visitors a generic error, not a traceback full
+        # of server paths; the full traceback still goes to the deploy logs.
+        "client.showErrorDetails": "none" if READONLY else "full",
     }
     from streamlit.web import bootstrap
 
