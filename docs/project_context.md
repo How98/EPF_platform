@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-15_
+_Last updated: 2026-09-22_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -573,6 +573,27 @@ against Hobby's 5 GB volume ceiling** and grows daily.
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-22 — ENTSO-E A03 parser bug (data correctness).** ENTSO-E serves every
+report with curveType A03: a point that repeats the previous value is omitted and each
+value holds until the next listed position. `parse_xml_bytes` assigned timestamps by
+list order, so after any omission every later value in the Period landed early and the
+Period's tail vanished (DK1 2022-06-07: prices from 11:00 UTC one hour early, 21:00
+missing). Fixed: timestamps from `<position>`, A03 held to the Period end — which
+ENTSO-E clips to what is published, so nothing is extended past real data. Measured on
+the dev copy before repair: DK1 prices 10,096 wrong + 9,561 missing rows; 8.7% of
+artifact-era target hours wrong/missing (13 €/MWh off), 4.2% in the thesis test window.
+**Thesis results were computed on the corrupted data.** The fill-missing upsert cannot
+repair it, so `add_entsoe_reports(..., overwrite=True)` (Data Manager: "Overwrite
+existing values (repair)") was added and the dev copy re-ingested 2019-12-31 → now
+(~3 h, 0 failed chunks; verified 0 wrong / 0 missing DK1 prices). Artifact 27,947 →
+**43,057 rows**, NaN drop 43.8% → **14.0%**; the live run reaches the full delivery day
+(24 forward hours, was 2–3). The original `data/database/` and the Railway volume are
+**not** repaired yet. Several 2026-09-16/21 observations were symptoms of this bug, not
+publication facts — flows "~36–48h late" (they are near real time), the offshore RES
+forecast "stopping at 19:30 UTC", idle plants "reading as NULL" — so the decisions
+built on them (`flow_lags_h: [72]`, option A, the coalesce-to-zero list) deserve a
+re-measure.
 
 **2026-09-21 — operational admissibility.** The first live runs produced **0 forward
 hours at every hour of the day**: several inputs existed only in backtests, where

@@ -210,6 +210,12 @@ else:
 reports = st.multiselect("Reports", ALL_REPORTS, default=["day_ahead_prices"])
 zones = st.multiselect("Zones", ZONES, default=ZONES)
 e_start, e_end = date_window("entsoe")
+overwrite = st.checkbox(
+    "Overwrite existing values (repair)",
+    help="By default a download only fills empty values and keeps what is stored. "
+         "Tick this to replace stored values with the downloaded ones — needed once "
+         "for data ingested before the 2026-09-22 parser fix, which shifted values "
+         "after any repeated point.")
 
 if st.button("Download ENTSO-E", type="primary",
              disabled=not (token and reports and zones and e_end > e_start)):
@@ -223,7 +229,7 @@ if st.button("Download ENTSO-E", type="primary",
     log = st.empty()
     with st.spinner("Downloading… (per-report / per-chunk progress streams below)"):
         with live_log(log), duckdb.connect(str(DB_PATH)) as con:
-            add_entsoe_reports(con, cfg, only=reports)
+            add_entsoe_reports(con, cfg, only=reports, overwrite=overwrite)
     st.success("Done.")
 
 # ── Weather download ───────────────────────────────────────────────────────

@@ -188,8 +188,8 @@ def _find_text(el: etree._Element, ns: str, path: str) -> Optional[str]:
     return current.text
 
 
-def _resolve_timestamps(start_str: str, resolution: str, n_points: int) -> pd.DatetimeIndex:
-    start = pd.Timestamp(start_str)
+def _resolve_timestamps(start_str: str, end_str: str, resolution: str) -> pd.DatetimeIndex:
+    """Every slot of a Period: [start, end) at its resolution. Position p is slot p-1."""
     freq_map = {
         "PT15M": "15min", "PT30M": "30min", "PT60M": "h",
         "P1D": "D", "P7D": "7D", "P1M": "MS", "P1Y": "YS",
@@ -197,7 +197,8 @@ def _resolve_timestamps(start_str: str, resolution: str, n_points: int) -> pd.Da
     freq = freq_map.get(resolution)
     if freq is None:
         raise ValueError(f"Unsupported resolution: {resolution}")
-    return pd.date_range(start=start, periods=n_points, freq=freq)
+    return pd.date_range(pd.Timestamp(start_str), pd.Timestamp(end_str), freq=freq,
+                         inclusive="left")
 
 
 @dataclass
@@ -267,40 +268,42 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
 
     for ts in root.iter(_tag(ns, "TimeSeries")):
         meta = _extract_ts_metadata(ts, ns, doc_type)
+        # A03 ("variable sized block") OMITS a point whose value repeats the one
+        # before it: each value holds until the next listed position, the last one
+        # until the period ends. ENTSO-E serves every report this way. Reading the
+        # points in list order instead shifted every value after an omission to an
+        # earlier timestamp and dropped the period's tail (verified: DK1 prices on
+        # 2022-06-07 from 11:00 UTC on were one hour early, 21:00 missing).
+        compressed = _find_text(ts, ns, "curveType") == "A03"
 
         for period in ts.iter(_tag(ns, "Period")):
             ti = period.find(_tag(ns, "timeInterval"))
             if ti is None:
                 continue
-            start_str = ti.findtext(_tag(ns, "start"), default="")
-            resolution = period.findtext(_tag(ns, "resolution"), default="")
+            grid = _resolve_timestamps(ti.findtext(_tag(ns, "start"), default=""),
+                                       ti.findtext(_tag(ns, "end"), default=""),
+                                       period.findtext(_tag(ns, "resolution"), default=""))
 
             points = list(period.iter(_tag(ns, "Point")))
             if not points:
                 continue
-
-            timestamps = _resolve_timestamps(start_str, resolution, len(points))
+            positions = [int(_find_text(pt, ns, "position")) for pt in points]
 
             # GL/Transmission docs use "quantity"; A44 prices use "price.amount";
             # A84 balancing prices use "activation_Price.amount".
             for value_field in ("quantity", "price.amount", "activation_Price.amount"):
-                values = []
-                for pt in points:
-                    val = _find_text(pt, ns, value_field)
-                    if val is not None:
-                        values.append(float(val))
-
-                if not values:
+                by_pos = {p: float(v) for p, v in
+                          ((p, _find_text(pt, ns, value_field)) for p, pt in zip(positions, points))
+                          if v is not None}
+                if not by_pos:
                     continue
-                if len(values) != len(timestamps):
-                    min_len = min(len(values), len(timestamps))
-                    values = values[:min_len]
-                    ts_index = timestamps[:min_len]
-                else:
-                    ts_index = timestamps
 
+                # Timestamps come from <position>, never from list order.
+                values = pd.Series(by_pos).reindex(range(1, len(grid) + 1))
+                if compressed:
+                    values = values.ffill()
                 col_name = _build_column_name(meta, value_field)
-                series = pd.Series(values, index=ts_index, name=col_name)
+                series = pd.Series(values.to_numpy(), index=grid, name=col_name).dropna()
 
                 if col_name in all_series:
                     all_series[col_name] = pd.concat([all_series[col_name], series])

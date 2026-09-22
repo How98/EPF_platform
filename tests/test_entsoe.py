@@ -99,6 +99,40 @@ def test_parse_load_document_column_label():
     assert df["load_actual"].tolist() == [3000.0, 3100.0]
 
 
+def _price_doc(curve: str, points: str) -> bytes:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
+  <type>A44</type>
+  <TimeSeries>
+    <in_Domain.mRID>10YDK-1--------W</in_Domain.mRID>
+    <out_Domain.mRID>10YDK-1--------W</out_Domain.mRID>
+    {curve}
+    <Period>
+      <timeInterval><start>2022-06-06T22:00Z</start><end>2022-06-07T04:00Z</end></timeInterval>
+      <resolution>PT60M</resolution>
+      {points}
+    </Period>
+  </TimeSeries>
+</Publication_MarketDocument>""".encode()
+
+
+def test_a03_omitted_repeats_hold_until_next_position():
+    # The real failure (DK1 2022-06-07): position 3 repeats position 2 and the
+    # tail repeats position 5, so ENTSO-E omits both. List order put 40.0 at
+    # slot 3 and dropped the last hour; positions + hold must give the full day.
+    pts = "".join(f"<Point><position>{p}</position><price.amount>{v}</price.amount></Point>"
+                  for p, v in ((1, 10.0), (2, 20.0), (4, 40.0), (5, 50.0)))
+    df = parse_xml_bytes(_price_doc("<curveType>A03</curveType>", pts))
+    assert list(df.index) == list(pd.date_range("2022-06-06T22:00Z", periods=6, freq="h"))
+    assert df.iloc[:, 0].tolist() == [10.0, 20.0, 20.0, 40.0, 50.0, 50.0]
+
+    # Without A03 an absent position is a genuine gap: no hold, but no shift either.
+    df = parse_xml_bytes(_price_doc("<curveType>A01</curveType>", pts))
+    assert df.iloc[:, 0].to_dict() == {
+        pd.Timestamp("2022-06-06T22:00Z"): 10.0, pd.Timestamp("2022-06-06T23:00Z"): 20.0,
+        pd.Timestamp("2022-06-07T01:00Z"): 40.0, pd.Timestamp("2022-06-07T02:00Z"): 50.0}
+
+
 def test_parse_empty_document():
     xml = b'<doc xmlns="urn:x"><type>A44</type></doc>'
     assert parse_xml_bytes(xml).empty

@@ -345,9 +345,11 @@ REPORT_SPECS = {
 
 
 def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
-               pk_cols: list[str]) -> int:
+               pk_cols: list[str], overwrite: bool = False) -> int:
     """Insert a DataFrame; on PK conflict keep existing non-null values and only
-    backfill NULLs (COALESCE). Returns net rows added."""
+    backfill NULLs (COALESCE). overwrite=True flips the precedence: an incoming
+    non-null value replaces the stored one (a NULL still never erases data) —
+    the repair path for rows ingested wrong. Returns net rows added."""
     if df.empty:
         return 0
     df = df.copy()
@@ -358,7 +360,8 @@ def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
     value_cols = [c for c in cols if c not in pk_cols]
     conflict = ", ".join(pk_cols)
     if value_cols:
-        set_clause = ", ".join(f"{c} = COALESCE({table}.{c}, EXCLUDED.{c})" for c in value_cols)
+        first, second = ("EXCLUDED", table) if overwrite else (table, "EXCLUDED")
+        set_clause = ", ".join(f"{c} = COALESCE({first}.{c}, {second}.{c})" for c in value_cols)
         on_conflict = f"ON CONFLICT ({conflict}) DO UPDATE SET {set_clause}"
     else:
         on_conflict = f"ON CONFLICT ({conflict}) DO NOTHING"
@@ -375,9 +378,13 @@ def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
 def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        config: ReportConfig | None = None,
                        reports: dict[str, pd.DataFrame] | None = None,
-                       only: list[str] | None = None) -> None:
+                       only: list[str] | None = None,
+                       overwrite: bool = False) -> None:
     """Download ENTSO-E reports and insert them. `only` restricts to specific
-    report names; `reports` supplies pre-downloaded frames instead of the API."""
+    report names; `reports` supplies pre-downloaded frames instead of the API.
+    overwrite=True replaces stored values with the downloaded ones — needed to
+    repair rows ingested before the A03 parser fix (2026-09-22), which the
+    default fill-missing upsert would keep."""
     con.execute(SCHEMA_SQL)  # DBs that predate newer report tables
     if reports is None:
         if config is None:
@@ -400,7 +407,7 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
     for name, df in reports.items():
         normalizer, pk_cols = REPORT_SPECS[name]
         ndf = normalizer(df) if not df.empty else df
-        added = _insert_df(con, name, ndf, pk_cols)
+        added = _insert_df(con, name, ndf, pk_cols, overwrite=overwrite)
         print(f"  {name:32s} +{added:,} rows")
 
 

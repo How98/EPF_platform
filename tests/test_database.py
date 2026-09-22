@@ -42,6 +42,13 @@ def test_schema_roundtrip_and_upsert(tmp_path):
     assert _count(con, "day_ahead_prices") == 1
     assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 50.0
 
+    # overwrite (the A03 repair path): a downloaded value replaces the stored
+    # one, but a downloaded NULL never erases it
+    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(99.0)}, overwrite=True)
+    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 99.0
+    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(float("nan"))}, overwrite=True)
+    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 99.0
+
     # weather source routing: actuals df lands only in weather_actuals
     wdf = format_weather_df(pd.DataFrame({
         "timestamp_utc": ["2024-01-01T00:00", "2024-01-01T01:00"],
