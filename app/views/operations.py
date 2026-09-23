@@ -21,8 +21,7 @@ from epf.data.entsoe import (
 )
 from epf.data.weather import load_weather_points
 
-st.set_page_config(page_title="Data Manager", page_icon="⬇️", layout="wide")
-st.title("⬇️ Data Manager")
+st.title("Data Manager")
 
 if READONLY:
     # A public deployment has no authentication, and this page can empty or delete

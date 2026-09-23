@@ -1,18 +1,18 @@
-"""The latest daily forecast (operational/*/), visual analysis of model forecast
-runs (results/*/), plus running new ones.
+"""Visual analysis of walk-forward evaluation runs under `results/*/`.
 
-The "Analyse a run" tab has two modes that share one loader:
+Two modes sharing one loader:
   • pick a single run  -> deep-dive diagnostics (error over time / by hour-day /
     residual bias / price context) that point at *where* the model is weak;
   • add runs under "Compare with" -> cross-model aggregates (metrics table,
     Diebold-Mariano significance heatmaps, error profiles, per-block timeline,
     spike-vs-calm) — the thesis results-analysis figures, made interactive.
 Heavy compute is reused from epf.evaluation.compare/viz; only rendering lives here.
+
+This page answers "which model is better, and where" — it reads only `results/`
+and never opens the database. The *published* daily forecast is the Day-ahead
+price page; these are backtests and must not be read as today's prediction.
 """
 
-import contextlib
-import logging
-import sys
 import tempfile
 from pathlib import Path
 
@@ -22,8 +22,8 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from epf import FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT, READONLY
-from epf.ui import RESULTS_DIR, live_log
+from epf import READONLY
+from epf.ui import RESULTS_DIR
 from epf.evaluation import viz  # noqa: F401 — applies the thesis matplotlib style on import
 from epf.evaluation.compare import (
     DK1_TIMEZONE,
@@ -42,8 +42,7 @@ from epf.evaluation.run_analysis import (
     seg_pivot,
 )
 
-st.set_page_config(page_title="Forecasts", page_icon="📈", layout="wide")
-st.title("📈 Forecasts")
+st.title("Model performance")
 
 TZ = DK1_TIMEZONE  # ponytail: segment tz is DK1's CET; per-region tz is the upgrade path.
 DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -297,197 +296,25 @@ def render_compare(labelled: dict[str, Path], include_naive: bool) -> None:
             st.info("No per-block metrics available for the selected runs.")
 
 
-tab_latest, tab_view, tab_run, tab_params = st.tabs(
-    ["Latest forecast", "Analyse a run", "Run a forecast", "Hyperparameters"])
+runs = list_runs()
+if not runs:
+    st.warning("No evaluation runs found"
+               + ("." if READONLY else f" under `{RESULTS_DIR}`."))
+else:
+    rel = {str(p.relative_to(RESULTS_DIR)): p for p in runs}
+    primary_key = st.selectbox("Run", list(rel), format_func=lambda s: s)
+    primary = rel[primary_key]
 
-# ── Latest daily forecast (operational/) ────────────────────────────────────
-with tab_latest:
-    # Daily runs are named <model>_<YYYYMMDD> (the forecast date). Sort on that
-    # suffix, not mtime: re-running a day rewrites files in place, which leaves the
-    # directory's mtime behind.
-    daily = sorted(discover_runs(OPERATIONAL_DIR) if OPERATIONAL_DIR.exists() else [],
-                   key=lambda p: p.name.rsplit("_", 1)[-1], reverse=True)
-    if not daily:
-        st.info("No daily forecast has been published yet.")
+    others = [k for k in rel if k != primary_key]
+    compare_keys = st.multiselect(
+        "Compare with (optional)", others,
+        help="Select one or more other runs to switch to cross-model comparison. "
+             "Runs must share the same test window.")
+
+    if compare_keys:
+        include_naive = st.checkbox("Include naive baseline", value=True)
+        chosen = [primary] + [rel[k] for k in compare_keys]
+        render_compare(label_runs(chosen, RESULTS_DIR), include_naive)
     else:
-        run = st.selectbox(
-            "Forecast", daily,
-            format_func=lambda p: "{} · {}".format(*p.name.rsplit("_", 1)))
-        f = pd.read_parquet(run / "forecasts.parquet", columns=["y_true", "y_pred"])
-        f.index = f.index.tz_convert(TZ).tz_localize(None)  # naive local: charts don't re-shift it
-        ahead = f[f["y_true"].isna()]
-        settled = f.dropna(subset=["y_true"])
-
-        c1, c2 = st.columns(2)
-        c1.metric("Hours forecast ahead", len(ahead))
-        mae = (settled["y_true"] - settled["y_pred"]).abs().mean()
-        c2.metric("MAE on the settled hours (€/MWh)", f"{mae:.1f}" if len(settled) else "—")
-
-        st.caption("Day-ahead price, Copenhagen time. Where the actual line stops, the "
-                   "auction has not cleared yet; the forecast beyond it is the prediction. "
-                   "Every forecast was made without seeing that hour's price.")
-        st.line_chart(f.rename(columns={"y_true": "Actual", "y_pred": "Forecast"}),
-                      color=[SERIES_COLORS["y_true"], SERIES_COLORS["y_pred"]],
-                      y_label="€/MWh")
-        if len(ahead):
-            st.dataframe(ahead[["y_pred"]].rename(columns={"y_pred": "Forecast (€/MWh)"})
-                         .rename_axis("Hour").style.format("{:.2f}"), width="stretch")
-
-# ── Analyse a run ───────────────────────────────────────────────────────────
-with tab_view:
-    runs = list_runs()
-    if not runs:
-        st.warning("No evaluation runs found"
-                   + ("." if READONLY else f" under `{RESULTS_DIR}`."))
-    else:
-        rel = {str(p.relative_to(RESULTS_DIR)): p for p in runs}
-        primary_key = st.selectbox("Run", list(rel), format_func=lambda s: s)
-        primary = rel[primary_key]
-
-        others = [k for k in rel if k != primary_key]
-        compare_keys = st.multiselect(
-            "Compare with (optional)", others,
-            help="Select one or more other runs to switch to cross-model comparison. "
-                 "Runs must share the same test window.")
-
-        if compare_keys:
-            include_naive = st.checkbox("Include naive baseline", value=True)
-            chosen = [primary] + [rel[k] for k in compare_keys]
-            render_compare(label_runs(chosen, RESULTS_DIR), include_naive)
-        else:
-            render_single(primary.name, primary)
-
-# ── Run a new forecast ─────────────────────────────────────────────────────
-@st.cache_data
-def artifact_bounds(path: str) -> tuple[pd.Timestamp, pd.Timestamp]:
-    idx = pd.read_parquet(path, columns=[]).index
-    return idx.min(), idx.max()
-
-
-@contextlib.contextmanager
-def stream_logs(placeholder):
-    """live_log + a root-logger handler so harness INFO logs stream into the page."""
-    with live_log(placeholder):
-        handler = logging.StreamHandler(sys.stdout)  # sys.stdout is the live writer here
-        handler.setFormatter(logging.Formatter("%(asctime)s %(name)s: %(message)s", "%H:%M:%S"))
-        root = logging.getLogger()
-        old_level = root.level
-        root.addHandler(handler)
-        root.setLevel(logging.INFO)
-        try:
-            yield
-        finally:
-            root.removeHandler(handler)
-            root.setLevel(old_level)
-
-
-# ── Best hyperparameters per model · region · season ───────────────────────
-# Written before the run tab on purpose: the READONLY guard below calls st.stop(),
-# which halts the whole script run, so anything written after it would never
-# render. Tabs display in the order st.tabs() declared them, not write order.
-with tab_params:
-    from epf.models.param_store import STORE_PATH, delete_entry, load_store
-
-    st.caption(
-        "Best hyperparameters found by Optuna per model · region · season. A run "
-        "reuses its season's stored entry without searching; only seasons missing "
-        "here trigger a search (max 4 per year)."
-        + ("" if READONLY else
-           f" Stored in `{STORE_PATH.name}`. Delete an entry to force a fresh "
-           "search on the next run.")
-    )
-    store = load_store()
-    if not store:
-        st.info("Nothing stored yet — run a tunable model (lightgbm, dnn) and the "
-                "search results will land here.")
-    for m_name, regions in sorted(store.items()):
-        for m_region, seasons in sorted(regions.items()):
-            for m_season, entry in sorted(seasons.items()):
-                label = f"{m_name} · {m_region} · {m_season}"
-                with st.expander(f"{label} — tuned {entry.get('tuned_at', '?')}"):
-                    st.json(entry.get("params", {}))
-                    # Read-only: a public delete would force a paid Optuna search.
-                    if not READONLY and st.button("Delete", key=f"del {label}"):
-                        delete_entry(m_name, m_region, m_season)
-                        st.rerun()
-
-
-with tab_run:
-    if READONLY:
-        # The import below pulls torch/LightGBM/XGBoost (~800 MB resident) into
-        # the web process. The scheduled daily update runs models in a subprocess
-        # instead, so the server never carries that memory.
-        st.info(
-            "Running a forecast from the browser is disabled in this deployment. "
-            "The scheduled daily update publishes forecasts automatically — see "
-            "the **Latest forecast** tab."
-        )
-        st.stop()
-
-    from epf.evaluation.orchestrate import (
-        DEFAULT_CONFIG_PATH, available_models, load_full_config, run_from_config,
-    )
-
-    region_cfgs = sorted((PROJECT_ROOT / "configs").glob("*_features.yaml"))
-    if not region_cfgs:
-        st.warning("No per-region config found under `configs/*_features.yaml`.")
-        st.stop()
-
-    c1, c2 = st.columns(2)
-    region_cfg = c1.selectbox(
-        "Region config", region_cfgs,
-        format_func=lambda p: p.stem.removesuffix("_features").upper(),
-    )
-    model_name = c2.selectbox("Model", available_models())
-    residual = st.checkbox(
-        "Residual-AR correction",
-        help="Wrap the model in the seasonal-lag AR layer (epf/models/residual.py). "
-             "Not applicable to the naive benchmark.",
-        disabled=(model_name == "naive_last_week"),
-    )
-
-    region = region_cfg.stem.removesuffix("_features")
-    artifact_path = FEATURES_DIR / f"features_{region}_hourly.parquet"
-    if not artifact_path.exists():
-        st.error(f"Artifact `{artifact_path.name}` not built yet — run "
-                 f"`python -m scripts.build_features --config {region_cfg.name}` first (app closed).")
-        st.stop()
-
-    lo, hi = artifact_bounds(str(artifact_path))
-    st.caption(f"Artifact range: {lo:%Y-%m-%d %H:%M} → {hi:%Y-%m-%d %H:%M} UTC")
-    d1, d2 = st.columns(2)
-    test_start = d1.date_input(
-        "Test start", value=max(lo.date(), (hi - pd.Timedelta(days=180)).date()),
-        min_value=lo.date(), max_value=hi.date(),
-    )
-    test_end = d2.date_input(
-        "Test end (inclusive date)", value=hi.date(),
-        min_value=lo.date(), max_value=hi.date(),
-    )
-
-    if st.button("Run forecast", type="primary"):
-        cfg = load_full_config(DEFAULT_CONFIG_PATH, model_name=model_name)
-        cfg["artifact"]["path"] = str(artifact_path)
-        cfg["artifact"]["region"] = region
-        cfg["output"]["root"] = str(RESULTS_DIR)
-        cfg["model"]["residual_correction"] = residual
-        cfg["walk_forward"]["train_start"] = str(lo.date())
-        cfg["walk_forward"]["test_start"] = str(test_start)
-        cfg["walk_forward"]["test_end"] = str(min(pd.Timestamp(test_end) + pd.Timedelta(hours=23), hi.tz_localize(None)))
-
-        log_box = st.empty()
-        with st.spinner("Running walk-forward evaluation…"), stream_logs(log_box):
-            result, out_dir = run_from_config(cfg)
-
-        # Rerun so the freshly written run shows up in the Analyse tab
-        # (tab contents render top-down, before this run existed).
-        st.session_state["last_run"] = (out_dir.name, result.metrics)
-        st.rerun()
-
-    if "last_run" in st.session_state:
-        run_name, metrics = st.session_state.pop("last_run")
-        st.success(f"Run written to `{run_name}` — see the **Analyse a run** tab.")
-        cols = st.columns(len(metrics))
-        for col, (k, v) in zip(cols, metrics.items()):
-            col.metric(k.upper(), f"{v:.3f}")
+        render_single(primary.name, primary)
 

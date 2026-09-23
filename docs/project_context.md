@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-22_
+_Last updated: 2026-09-23_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -60,7 +60,9 @@ Only **DK1** has a feature config so far.
 ## 3. Repository layout
 
 All importable code lives in the installable **`epf`** package (`pip install -e .`).
-No `sys.path` hacks — app pages and scripts import `epf.*` directly.
+App pages and scripts import `epf.*` directly. The one `sys.path` insert is in
+`app/Home.py`, which adds its own directory so `shell` and `views.*` resolve for
+Streamlit *and* for the test harness; nothing in `epf/` depends on it.
 
 ```
 epf/
@@ -72,7 +74,9 @@ epf/
 │                    dnn.py · dnn_multi.py · ddnn.py · residual.py · param_store.py
 └── evaluation/      splits · runner · metrics · statistics · benchmarks ·
                      reports · orchestrate · compare · run_analysis · viz
-app/                 Home.py + pages/ (Data Explorer, Data Manager, Forecasts)
+app/                 Home.py (st.navigation router) · shell.py (context bar, charts) ·
+                     views/ (day_ahead, domain ×6, performance, overview, operations,
+                     run_forecast, hyperparameters)
 configs/             per-region features, per-model YAMLs, weather_config, evaluation, best_params
 scripts/             build_features · run_evaluation · run_results_analysis · migrate_weather_split
 data/database/       energy.duckdb — user-managed only
@@ -304,26 +308,57 @@ leftover from the old 168 h cadence.
 
 Run: `streamlit run app/Home.py` from the project root, using the venv.
 
+> **Reworked 2026-09-23 — see §11.6 for the plan and its phase log.** Phases 1–6 are
+> done; only §11.6's phase 7 (the battery seam) is outstanding.
+
 - **`epf/ui.py`** — shared helpers: a short-lived DuckDB `connect()` (one read-write
   configuration app-wide; DuckDB refuses mixed configs in one process), `run_query`, table
   introspection, `series_label`, and log streaming (`capture_output`, `live_log`).
-- **`Home.py`** — landing page + live row-count summary.
-- **`1_Data_Explorer.py`** — browse any data table; introspects columns, dimension filters
-  and a chart, over a **moving time window capped at one year** so it never loads a whole
-  table.
-- **`2_Data_Manager.py`** — create/empty/delete the DB; download ENTSO-E, weather and fuel
-  into it. Each section has a Year/Month/Custom period selector (Custom = start + exclusive
-  end) and streams progress live. Shows a **coverage table** (per table and per
+- **`.streamlit/config.toml`** — the theme. Light base, `#0072B2` primary, and
+  `chartCategoricalColors` set to the Wong palette from `epf/evaluation/palette.py`, so
+  Altair charts and the thesis figures agree without per-call `color=` arguments.
+- **`app/Home.py`** — **entry point and router only.** `st.set_page_config` (once, for the
+  whole app) plus `st.navigation` with sections *Forecast · Market data · System ·
+  Operations*. **Operations is not built at all when `EPF_READONLY`** — a public visitor is
+  never shown a door that is locked. The old `app/pages/` number-prefix convention is gone.
+- **`app/shell.py`** — the page shell. `context_bar()` renders one zone / delivery-day
+  (with ◀ ▶) / timezone bar and returns a `Context`; state round-trips through
+  `st.query_params`, so a view is a shareable URL. Also `chart()` (Altair, house style,
+  `step=True` for per-MTU series), `hour_table()` (+ CSV) and `to_display()`. **This module
+  is the only place that leaves UTC** — database, artifact and thesis figures stay UTC;
+  display defaults to CET with a UTC toggle. `Context.window_utc()` builds both ends from
+  dates and localises each, so a delivery day is 23 or 25 hours across a DST switch.
+  Pinned by `tests/test_shell.py`.
+- **`app/views/day_ahead.py`** — **the landing page.** For the selected zone and delivery
+  day: baseload / peak (08–20 market time) / off-peak / min / max / spread as a KPI strip,
+  the settled price curve drawn as **steps** (a price holds across its MTU; interpolating
+  draws a ramp that never traded) with the published forecast overlaid when
+  `operational/` has one, and the MTU table beside it with CSV export.
+- **`app/views/domain.py`** — **all six MARKET DATA pages from one renderer** plus a
+  `DOMAINS` dict (Prices · Load · Generation · Transmission · Balancing · Weather).
+  `st.Page(partial(render, key), …)` in the router; `epf.ui`'s introspection is reused
+  unchanged. What counts as "a series" is derived from each table's own shape — a
+  dimension beyond `region` (weather `point`, a border pair, a fuel `series`), else
+  several value columns (generation by fuel), else the zones themselves. **A page always
+  opens on exactly one series**, never all of them, and only ever on one that actually
+  holds data (see §11.6's phase log). Replaced the old `explorer.py`.
+- **`app/views/performance.py`** — the evaluation-run analysis lifted out of the old
+  `3_Forecasts.py`: single-run deep dive, or cross-model mode (metrics, DM heatmaps,
+  error profiles, per-block timeline). Reads only `results/*/`, never the DB. These are
+  **backtests** and must not be read as today's prediction — that is the Day-ahead page.
+- **`app/views/run_forecast.py`** / **`app/views/hyperparameters.py`** — the other two
+  tabs of the old Forecasts page, now Operations pages (dev-only; `run_forecast` pulls
+  torch/LightGBM/XGBoost into the web process, which the deployment's subprocess model
+  exists to avoid).
+- **`app/views/overview.py`** — per-table row counts. Was the landing page; demoted to
+  *System → Platform status* now that the forecast is the front door.
+- **`app/views/operations.py`** — create/empty/delete the DB; download ENTSO-E, weather and
+  fuel into it. Each section has a Year/Month/Custom period selector (Custom = start +
+  exclusive end) and streams progress live. Shows a **coverage table** (per table and per
   zone/border/series, flagging series missing ≥1 whole day inside their range) and a **map
-  of all weather sampling points**, colour-coded by variable group.
-- **`3_Forecasts.py`** — three tabs:
-  - *Analyse a run*: single-run deep dive (overview/calibration, errors over time, error
-    profile, residuals & bias, price context, metadata) or, once other runs are added
-    under "Compare with", cross-model mode (metrics table, DM heatmaps, error profiles,
-    per-block timeline). Reads only `results/*/` — never opens the DB.
-  - *Run a forecast*: region config + model family + optional residual-AR + test window,
-    run in-process with live logs.
-  - *Hyperparameters*: view/delete best-params store entries.
+  of all weather sampling points**, colour-coded by variable group. Keeps its own
+  `READONLY` guard even though the router already hides it — it can empty the database and
+  spend the ENTSO-E token, and the deployment has no authentication.
 
 ---
 
@@ -567,6 +602,157 @@ push the option-A feature change (§12, 2026-09-21); `EPF_DAILY_UTC_HOUR` must b
 **pre-auction** hour — the old 13:00 UTC default falls after price publication, so it
 can never produce forward hours; confirm the first live forecast. The DB is **1.3 GB
 against Hobby's 5 GB volume ceiling** and grows daily.
+
+---
+
+### 11.6 Frontend rework — market-platform interface (in progress, 2026-09-23)
+
+The deployed dashboard reads as a research notebook, not as a market platform. The
+problem is the **organising principle**, not the styling: the app is arranged by
+*storage* (pick one of 19 tables from a dropdown) where every European market platform
+is arranged by *market domain* (Load / Generation / Transmission / Balancing) under one
+persistent zone + day context. Diagnosed against the ENTSO-E Transparency Platform,
+Nord Pool market data and the commercial forecast providers (Volue / Montel / EnAppSys).
+
+**What is wrong, concretely.**
+1. `1_Data_Explorer.py` is a DBA tool — generic table introspection is the right
+   engineering and the wrong front door.
+2. No global context. Each page re-asks its filters in a different shape: a moving-window
+   slider here, a Year/Month/Custom radio there, a `date_input` elsewhere.
+3. The product is buried. Publicly the landing page is a table of row counts and the
+   forecast is tab 1 of 4 on page 3 of 4.
+4. Locked doors are drawn: under `EPF_READONLY` the nav still shows **Data Manager**,
+   which then says "disabled", plus two inert tabs.
+5. No `.streamlit/config.toml` — default theme, emoji page titles, and matplotlib and
+   Vega charts side by side with different typography.
+6. The hourly numbers exist only as a raw dataframe inside a collapsed expander.
+7. Timezone is implicit: UTC in the DB, CET inside some charts, stated nowhere.
+
+**Buried lede.** `imbalance_prices`, `mfrr_energy_activation`, `mfrr_capacity`,
+`mfrr_capacity_extra`, `afrr_capacity` and `fcr_capacity` are **already populated
+tables** (§11.3b Phase 1). The balancing domain — where the battery project lands —
+exists in the data today and is reachable only through that 19-item dropdown.
+
+**Decisions taken (user, 2026-09-23).**
+- **Approach A — rework inside Streamlit.** Not a custom-CSS skin (breaks on every
+  Streamlit release for 80 % of the same result) and not a FastAPI + static frontend
+  (~2–3 weeks; correct only if the dashboard is itself a graded deliverable). Everything
+  approach A produces that matters — the domain→table map, the `epf/ui.py` query layer,
+  the context-bar semantics — is framework-free, so a later migration is a frontend swap,
+  not a rewrite.
+- **Landing page = the day-ahead forecast.** Today's curve, hourly table, accuracy KPIs.
+  "Database status" becomes a small footer strip.
+- **Display timezone = CET/CEST by default, with a UTC toggle.** Market convention;
+  ENTSO-E and Nord Pool both default to CET. Storage, the artifact and the thesis figures
+  stay UTC — only the display layer converts, in one place in `shell.py`.
+
+**Target structure.** One context bar on every page — bidding zone · delivery day with
+◀ ▶ arrows · timezone · "data as of" stamp — backed by `st.query_params`, so a view is a
+shareable URL. Navigation by `st.navigation` / `st.Page`, grouped as ENTSO-E groups it:
+
+```
+FORECAST     Day-ahead price · Model performance
+MARKET DATA  Prices · Load · Generation · Transmission · Balancing · Weather
+OPERATIONS   Data Manager · Run a forecast · Hyperparameters
+             (section not built at all when EPF_READONLY — not greyed out)
+```
+
+The six MARKET DATA pages are **one** generic renderer plus a `DOMAINS` dict (domain →
+tables, default metric, unit); `epf/ui.py`'s `dimension_columns` / `value_columns` /
+`time_bounds` are reused untouched, so no data-layer code changes.
+
+**Why this survives the battery project.** Balancing is already a first-class domain in
+the menu, so §11.3b Phase 2+ adds *Imbalance price forecast*, *Battery dispatch & SoC*
+and *Revenue stack* as three `st.Page(...)` lines under it. Nothing above them is
+touched. The one genuinely new control the battery work needs — **resolution (15 min)** —
+belongs in the context bar, which is why the bar carries a `resolution` field from day
+one with hourly as its only option.
+
+**File plan** (`epf/` is not touched):
+
+```
+.streamlit/config.toml   NEW ~12    theme: one font, viz palette primary, no emoji
+app/shell.py             NEW ~90    context_bar() · chart() · hour_table() · tz conversion
+app/Home.py              REWRITE    st.navigation router; OPERATIONS built only if not READONLY
+app/views/day_ahead.py   NEW        LANDING: today's curve + hourly table + KPI strip
+app/views/domain.py      NEW ~80    one renderer + DOMAINS dict -> 6 market-data pages
+app/views/performance.py MOVE       render_single / render_compare, unchanged inside
+app/views/operations.py  MOVE       Data Manager · Run a forecast · Hyperparameters
+app/pages/               DELETE     numbering replaced by st.navigation
+tests/test_shell.py      NEW        query-param round-trip + OPERATIONS absent under READONLY
+```
+
+Phases: **1** theme → **2** shell → **3** router → **4** landing → **5** domains →
+**6** performance → **7** battery seam. Phases 1–3 are the visible win and are reversible
+in one `git checkout`; screenshot after phase 3 before committing to 4–6.
+
+**Phase log.**
+
+- **1–3 ✅ (2026-09-23).** `.streamlit/config.toml` (light base, `#0072B2` primary,
+  Wong `chartCategoricalColors`, `toolbarMode = "minimal"`); `app/shell.py`;
+  `app/Home.py` reduced to an `st.navigation` router; `app/pages/` → `app/views/`
+  (`Home.py`→`overview.py`, `1_Data_Explorer`→`explorer.py`,
+  `2_Data_Manager`→`operations.py`, `3_Forecasts`→`forecasts.py`), the four duplicate
+  `st.set_page_config` calls and the emoji titles removed. **View contents are
+  untouched** — phases 4–6 replace those. Suite 100 → **103 passed**.
+  - `tests/test_shell.py` stubs `st.Page`/`st.navigation` and runs `Home.py` to assert
+    the built page dict directly: `Operations` absent under `EPF_READONLY`, present
+    otherwise, `Forecast` first. `AppTest` renders only the *selected* page, so it
+    cannot see the navigation — and its `switch_page` silently no-ops back to the
+    default page, which is why it is not used for this.
+  - **Bug the tests caught, not review:** `window_utc` first did
+    `(pd.Timestamp(day, tz=…) + pd.Timedelta(days=1)).normalize()`. A `Timedelta` is
+    *absolute*, so on 2026-10-25 (the 25-hour day) it landed at 23:00 the same day and
+    normalised backwards to that day's own midnight — an empty window, twice a year,
+    silently. Both ends are now built from dates and localised separately.
+
+- **4–6 ✅ (2026-09-23).** `views/day_ahead.py` (landing), `views/domain.py` (all six
+  market pages from one renderer), and the old `3_Forecasts.py` split three ways into
+  `performance.py` / `run_forecast.py` / `hyperparameters.py`. `explorer.py` and
+  `forecasts.py` deleted. Suite 103 → **110 passed**.
+  - **Density pass (user, 2026-09-23):** the pages read as empty at Streamlit's
+    defaults. `baseFontSize = 17`, `metricValueFontSize = "2.6rem"`, tightened
+    `headingFontSizes`, and every page now leads with a KPI strip and puts the chart
+    and its numbers side by side instead of stacking them.
+  - **One series, never all (user, 2026-09-23):** the old explorer defaulted its
+    dimension multiselect to *every* value when there were ≤8 — so all seven zones were
+    selected at once, an unreadable chart and seven queries to draw it. `opening_series`
+    now returns exactly one, and the picker still adds/removes freely.
+  - Three bugs the end-to-end render caught, all the same root cause — **offering a
+    series that holds nothing**: (a) weather crashed outright (`No objects to
+    concatenate`), because each Open-Meteo point requests only its own variables, so the
+    default point had no `wind_speed_120m`; fixed by choosing the *metric first* and
+    restricting the series list to those carrying it. (b) DK1's
+    `balancing_energy_prices` has mFRR prices and **no aFRR ones at all**, so the page
+    opened blank; `_populated_columns` filters those out. (c) an all-NaN column still
+    survived the pivot, so it is dropped once, centrally, rather than guarded in each of
+    the three consumers.
+  - **`goto_day()` in `shell.py`:** a page body runs *after* `context_bar()` has
+    instantiated the date widget, and Streamlit rejects a write to a widget's key then —
+    the "Jump to <last covered day>" button hit exactly that. The request is now parked
+    in `ctx_day_pending` and applied at the top of the next run, which is also why the
+    ◀ ▶ arrows are created before the date input.
+
+**Still to verify by eye:** no screenshot was taken (no browser tooling in the session
+that did the work). Phases 1–6 are confirmed by the suite, by a headless render of every
+page against `data/database_dev/energy.duckdb` (all six market pages open on exactly one
+populated series; the landing page shows DK1 baseload 187.76 / peak 166.20 / off-peak
+209.32 €/MWh for 2026-09-23), and by a clean boot with no config warnings.
+
+**Not a UI defect:** Generation, Transmission and Balancing open on the "nothing for this
+selection" notice against the dev DB copy, whose ENTSO-E tables stop at 2026-09-22 (§11.2
+download staleness). The notice names the table's real coverage and offers a one-click
+jump to it.
+
+**Charts: Altair, not Plotly.** Altair ships with Streamlit and is its native renderer;
+the Railway image already carries torch and does not need another ~60 MB. Matplotlib
+stays for the **thesis figures only** (DM heatmap, residual histogram, calibration
+scatter) — they are styled for the thesis and must not drift from it.
+
+**Deliberately not done**, so they read as choices and not oversights:
+- No 15-minute resolution *option* — the control exists, hourly is its only value until
+  §11.3b Phase 2 needs the second one.
+- No Plotly, no custom CSS, no component library.
 
 ---
 

@@ -63,7 +63,7 @@ that is where the work is.
 | `epf/features/validation.py` | **Low — needs a new profile** | `assert_no_leakage` encodes the day-ahead gate. A T−h information set is a different rule. |
 | `epf/models/*` | **Very high** | `BaseForecaster`, the registry, Berhu, the MI filter and the seasonal param store are all target-agnostic. |
 | `epf/evaluation/*` | **Very high** | Walk-forward, metrics, CRPS/pinball/coverage, DM with HLN — all target-agnostic. |
-| `app/` | **High** | The Data Manager gains a section; the Forecasts page needs no change. |
+| `app/` | **High** | The Data Manager gains a section; the Forecasts page needs no change. After the §11.6 frontend rework: Balancing is already a nav domain, so the new views are three `st.Page(...)` lines under it and the one new control — 15-minute resolution — is a second value in a context-bar field that already exists. |
 
 So "recycle most of it" is true — with one honest exception: **the 15-minute feature view
 and its leakage profile are new code, not a parameter change.** Budget for that.

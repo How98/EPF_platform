@@ -1,0 +1,27 @@
+# App theme. Read from the project root by both `streamlit run app/Home.py` and
+# `run.py` (bootstrap reads .streamlit/config.toml from the CWD, which is /app on
+# Railway); the flag_options in run.py are merged on top of whatever is set here.
+
+[theme]
+base = "light"                 # ENTSO-E and Nord Pool are both light platforms
+primaryColor = "#0072B2"       # palette.py _WONG[5] — the same blue as the forecast series
+baseRadius = "small"           # squarer than Streamlit's default: reads as a data platform
+showWidgetBorder = true
+
+# Scaled up from Streamlit's 16px default. At 16px on a wide layout the pages read
+# as a sparse notebook; the numbers are the product here, so they carry the page.
+baseFontSize = 17
+metricValueFontSize = "2.6rem"
+headingFontSizes = ["2.1rem", "1.6rem", "1.3rem", "1.1rem", "1rem", "0.9rem"]
+
+# Chart colours for Altair/Vega — the Wong colourblind-safe palette from
+# epf/evaluation/palette.py, so the in-app charts and the thesis figures agree
+# without every call site passing an explicit `color=`.
+chartCategoricalColors = [
+    "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#0072B2", "#000000",
+]
+
+[client]
+# The page's own title/caption says what the app is; the "Made with Streamlit"
+# chrome and the dev toolbar are noise on a public deployment.
+toolbarMode = "minimal"
