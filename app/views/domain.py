@@ -233,6 +233,8 @@ def render(key: str) -> None:
             goto_day(last)
         st.stop()
 
+    wide = ctx.resample(wide)
+
     unit = metric.replace("_", " ") if metric else dom.unit
     chart(wide, ctx=ctx, y_label=unit, step=dom.step, height=420)
 

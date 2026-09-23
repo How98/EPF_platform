@@ -34,6 +34,11 @@ TZ_CHOICES = {"CET": MARKET_TZ, "UTC": "UTC"}
 ZONES = list(ZONE_LABELS.values())
 DEFAULT_ZONE = "DK1"  # the only zone with a feature config (configs/dk1_features.yaml)
 
+# The battery/imbalance work (docs/imbalance-battery-project.md, §11.3b phase 2) adds
+# "15 min" here and a matching branch in Context.resample — the rest of the bar, and
+# every page reading it, is already resolution-agnostic.
+RESOLUTIONS = ["Native MTU", "Hourly mean"]
+
 
 @dataclass(frozen=True)
 class Context:
@@ -42,11 +47,27 @@ class Context:
     zone: str
     day: dt.date
     tz_label: str
-    resolution: str = "hourly"  # ponytail: one value until the battery project's 15-min view
+    resolution: str = "Native MTU"
 
     @property
     def tz(self) -> str:
         return TZ_CHOICES[self.tz_label]
+
+    def resample(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Apply the selected resolution to a UTC-indexed frame.
+
+        Not decoration: DK1's day-ahead price went quarter-hourly on 2025-10-01
+        (the EU 15-minute MTU go-live), so one page can hold a 96-row price series
+        beside a 24-row load series. "Hourly mean" is the same reduction the feature
+        view applies (§6/§12) — the artifact's target is the hourly mean, not the
+        :00 snapshot — so what the chart shows matches what the model was trained on.
+
+        Resampling in UTC is safe: every European offset is a whole number of hours,
+        so UTC hour boundaries and market-time hour boundaries coincide.
+        """
+        if self.resolution == "Native MTU" or df.empty:
+            return df
+        return df.resample("1h").mean()
 
     def window_utc(self, days: int = 1) -> tuple[pd.Timestamp, pd.Timestamp]:
         """The [start, end) UTC half-open window for `day`, in *market* time.
@@ -83,17 +104,19 @@ def context_bar(*, zones: list[str] | None = None, show_day: bool = True) -> Con
     rather than one delivery day.
     """
     zones = zones or ZONES
-    today = dt.datetime.now(dt.timezone.utc).astimezone(
-        dt.datetime.now().astimezone().tzinfo).date()
+    # "Today" is the market's today, not the server's: a Railway container runs UTC,
+    # where 00:30 CET is still yesterday, and the delivery day would open one day behind.
+    today = pd.Timestamp.now(tz=MARKET_TZ).date()
 
     _seed("ctx_zone", DEFAULT_ZONE if DEFAULT_ZONE in zones else zones[0])
     _seed("ctx_day", today, dt.date.fromisoformat)
     _seed("ctx_tz", "CET")
+    _seed("ctx_res", RESOLUTIONS[0])
     if st.session_state["ctx_zone"] not in zones:
         st.session_state["ctx_zone"] = zones[0]
 
-    c_zone, c_prev, c_day, c_next, c_tz, c_stamp = st.columns(
-        [2, 0.6, 2.4, 0.6, 1.8, 4], vertical_alignment="bottom")
+    c_zone, c_prev, c_day, c_next, c_tz, c_res, c_stamp = st.columns(
+        [1.8, 0.5, 2.1, 0.5, 1.5, 2.2, 3.4], vertical_alignment="bottom")
 
     zone = c_zone.selectbox("Bidding zone", zones, key="ctx_zone")
 
@@ -119,13 +142,20 @@ def context_bar(*, zones: list[str] | None = None, show_day: bool = True) -> Con
         help="Display only — the database, the artifact and the thesis figures are UTC.",
     ) or "CET"
 
+    resolution = c_res.segmented_control(
+        "Resolution", RESOLUTIONS, key="ctx_res",
+        help="DK1 day-ahead went quarter-hourly on 2025-10-01, so series on one page "
+             "can differ in resolution. 'Hourly mean' is the reduction the feature "
+             "artifact uses, so the chart then matches what the model was trained on.",
+    ) or RESOLUTIONS[0]
+
     stamp = _data_as_of()
     if stamp:
         c_stamp.caption(f"Day-ahead prices published through **{stamp}**")
 
-    st.query_params.update(zone=zone, day=day.isoformat(), tz=tz_label)
+    st.query_params.update(zone=zone, day=day.isoformat(), tz=tz_label, res=resolution)
     st.divider()
-    return Context(zone=zone, day=day, tz_label=tz_label)
+    return Context(zone=zone, day=day, tz_label=tz_label, resolution=resolution)
 
 
 def goto_day(day: dt.date) -> None:

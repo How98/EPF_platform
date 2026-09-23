@@ -308,8 +308,8 @@ leftover from the old 168 h cadence.
 
 Run: `streamlit run app/Home.py` from the project root, using the venv.
 
-> **Reworked 2026-09-23 — see §11.6 for the plan and its phase log.** Phases 1–6 are
-> done; only §11.6's phase 7 (the battery seam) is outstanding.
+> **Reworked 2026-09-23 — see §11.6 for the plan and its phase log.** All seven phases
+> are done.
 
 - **`epf/ui.py`** — shared helpers: a short-lived DuckDB `connect()` (one read-write
   configuration app-wide; DuckDB refuses mixed configs in one process), `run_query`, table
@@ -327,8 +327,11 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   `step=True` for per-MTU series), `hour_table()` (+ CSV) and `to_display()`. **This module
   is the only place that leaves UTC** — database, artifact and thesis figures stay UTC;
   display defaults to CET with a UTC toggle. `Context.window_utc()` builds both ends from
-  dates and localises each, so a delivery day is 23 or 25 hours across a DST switch.
-  Pinned by `tests/test_shell.py`.
+  dates and localises each, so a delivery day is 23 or 25 hours across a DST switch, and
+  `Context.resample()` applies the bar's **Native MTU / Hourly mean** resolution (the
+  same reduction the feature view uses, so a chart labelled hourly agrees with the
+  artifact). `goto_day()` moves the day from a page body, which runs after the date
+  widget exists. Pinned by `tests/test_shell.py`.
 - **`app/views/day_ahead.py`** — **the landing page.** For the selected zone and delivery
   day: baseload / peak (08–20 market time) / off-peak / min / max / spread as a KPI strip,
   the settled price curve drawn as **steps** (a price holds across its MTU; interpolating
@@ -733,8 +736,25 @@ in one `git checkout`; screenshot after phase 3 before committing to 4–6.
     in `ctx_day_pending` and applied at the top of the next run, which is also why the
     ◀ ▶ arrows are created before the date input.
 
+- **7 ✅ (2026-09-23) — the battery seam.** Deliberately *not* what the plan said. A
+  `resolution` picker with one option is dead UI, so instead the control ships with two
+  real values, **Native MTU / Hourly mean**, because the need is already here: DK1
+  day-ahead went quarter-hourly on 2025-10-01, so the landing page holds a 96-row price
+  series beside a 24-row load series. "Hourly mean" is the *same* reduction the feature
+  view applies, so the chart matches what the model was trained on rather than a :00
+  snapshot — pinned by `test_hourly_mean_matches_the_artifact_reduction`. §11.3b phase 2
+  adds `"15 min"` to `shell.RESOLUTIONS` plus its branch in `Context.resample`.
+  - **No commented-out router stub.** The seam is that `pages` is data: the three
+    battery views are one `pages["Balancing"] = [...]` assignment, spelled out in
+    `app/Home.py`'s docstring. Dead scaffolding is not a seam.
+  - **Bug fixed in passing:** the context bar's default day came from the *server's*
+    local timezone. On a Railway container (UTC) every visitor between 23:00 and 24:00
+    UTC would have opened on yesterday's delivery day. It is now
+    `pd.Timestamp.now(tz=MARKET_TZ).date()`.
+  - Suite 110 → **113 passed**; every page re-rendered under both resolutions.
+
 **Still to verify by eye:** no screenshot was taken (no browser tooling in the session
-that did the work). Phases 1–6 are confirmed by the suite, by a headless render of every
+that did the work). Phases 1–7 are confirmed by the suite, by a headless render of every
 page against `data/database_dev/energy.duckdb` (all six market pages open on exactly one
 populated series; the landing page shows DK1 baseload 187.76 / peak 166.20 / off-peak
 209.32 €/MWh for 2026-09-23), and by a clean boot with no config warnings.

@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 import shell  # noqa: E402
+from shell import Context  # noqa: E402
 
 
 def _ctx(day: dt.date, tz_label: str = "CET") -> shell.Context:
@@ -37,6 +38,32 @@ def test_dst_days_are_23_or_25_hours(day, hours):
     """The two days a year a fixed 24 h offset would clip or overrun the window."""
     start, end = _ctx(day).window_utc()
     assert (end - start) == pd.Timedelta(hours=hours)
+
+
+def test_native_resolution_leaves_the_frame_alone():
+    idx = pd.date_range("2026-01-15 00:00", periods=8, freq="15min", tz="UTC")
+    df = pd.DataFrame({"price": range(8)}, index=idx)
+    assert _ctx(dt.date(2026, 1, 15)).resample(df).equals(df)
+
+
+def test_hourly_mean_matches_the_artifact_reduction():
+    """The feature artifact's target is the hourly *mean* of the MTUs, not the :00
+    snapshot (§12, 2026-09-15). A chart claiming 'hourly' must agree with it."""
+    idx = pd.date_range("2026-01-15 00:00", periods=8, freq="15min", tz="UTC")
+    df = pd.DataFrame({"price": [10, 20, 30, 40, 1, 2, 3, 4]}, index=idx)
+    ctx = Context(zone="DK1", day=dt.date(2026, 1, 15), tz_label="CET",
+                  resolution="Hourly mean")
+
+    out = ctx.resample(df)
+    assert len(out) == 2
+    assert list(out["price"]) == [25.0, 2.5]  # means, not the 10 and 1 of a :00 snapshot
+
+
+def test_resampling_an_empty_frame_does_not_raise():
+    """Every page calls resample before knowing whether the query returned rows."""
+    ctx = Context(zone="DK1", day=dt.date(2026, 1, 15), tz_label="CET",
+                  resolution="Hourly mean")
+    assert ctx.resample(pd.DataFrame()).empty
 
 
 def test_display_conversion_drops_the_offset():

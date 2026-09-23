@@ -66,6 +66,8 @@ for run in runs:
         series[f"Forecast ({model})"] = fc
         break
 
+frame = ctx.resample(pd.DataFrame(series))
+
 c_chart, c_table = st.columns([2.2, 1], gap="medium")
 
 with c_chart:
@@ -74,14 +76,13 @@ with c_chart:
         "Drawn as steps: a price is constant across its market time unit — "
         "interpolating it would draw a ramp that never traded."
     )
-    chart(pd.DataFrame(series), ctx=ctx, y_label="€/MWh", step=True, height=420,
+    chart(frame, ctx=ctx, y_label="€/MWh", step=True, height=420,
           colors={"Settled price": SERIES_COLORS["y_true"],
                   **{k: SERIES_COLORS["y_pred"] for k in series if k.startswith("Forecast")}})
 
 with c_table:
-    st.caption(f"{len(price)} market time units")
-    table = pd.DataFrame(series)
-    hour_table(table, ctx=ctx, filename=f"day_ahead_{ctx.zone}_{ctx.day}.csv")
+    st.caption(f"{len(frame)} rows · {ctx.resolution.lower()}")
+    hour_table(frame, ctx=ctx, filename=f"day_ahead_{ctx.zone}_{ctx.day}.csv")
 
 if forecast is not None:
     common = price.index.intersection(forecast.index)

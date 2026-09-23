@@ -9,6 +9,19 @@ The grouping is the part that has to survive: the imbalance/battery work
 OPERATIONS is *built* only when the deployment is writable. A public visitor should
 not be shown a door that is locked — the old app listed "Data Manager" and then told
 them it was disabled.
+
+The battery seam (§11.3b phase 2) is three additions and no edits anywhere else:
+
+    pages["Balancing"] = [
+        st.Page("views/imbalance.py", title="Imbalance price", url_path="imbalance"),
+        st.Page("views/battery.py",   title="Dispatch & SoC",  url_path="battery"),
+        st.Page("views/revenue.py",   title="Revenue stack",   url_path="revenue"),
+    ]
+
+plus "15 min" in shell.RESOLUTIONS and its branch in Context.resample. The market-data
+Balancing page already exists and already reads the imbalance and reserve tables, so
+nothing about the data layer moves. Nothing is stubbed here on purpose: a commented-out
+block is not a seam, and the seam is that this dict is data.
 """
 
 import sys
