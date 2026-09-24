@@ -184,3 +184,33 @@ def test_data_manager_refuses_to_render_in_a_readonly_deployment(monkeypatch):
     assert not at.exception
     assert any("disabled in this deployment" in i.value for i in at.info)
     assert not at.button  # no download/create/delete control was drawn
+
+
+@pytest.mark.parametrize("zone, overlaid", [("DK1", True), ("DK2", False)])
+def test_forecast_overlays_only_the_zone_it_was_made_for(monkeypatch, tmp_path, zone, overlaid):
+    """Run folders carry no region: a DK1 forecast drawn over DK2's settled prices
+    is a chart of two different markets."""
+    import epf
+    import epf.ui
+    from epf.data.database import create_database
+    from streamlit.testing.v1 import AppTest
+
+    day = dt.date(2026, 9, 23)
+    idx = pd.date_range(f"{day}", periods=24, freq="h", tz="UTC")
+    con = create_database(tmp_path / "t.duckdb")
+    for region in ("DK1", "DK2"):
+        con.executemany("INSERT INTO day_ahead_prices VALUES (?, ?, ?)",
+                        [(t.to_pydatetime(), region, 50.0) for t in idx])
+    con.close()
+    run = tmp_path / "op" / f"lear_{day:%Y%m%d}"
+    run.mkdir(parents=True)
+    pd.DataFrame({"y_pred": 60.0}, index=idx).to_parquet(run / "forecasts.parquet")
+
+    monkeypatch.setattr(epf.ui, "DB_PATH", tmp_path / "t.duckdb")
+    monkeypatch.setattr(epf, "OPERATIONAL_DIR", tmp_path / "op")
+    at = AppTest.from_file(str(Path(shell.__file__).parent / "views" / "day_ahead.py"))
+    at.session_state["ctx_zone"], at.session_state["ctx_day"] = zone, day
+    at.run()
+
+    assert not at.exception
+    assert bool(at.success) is overlaid  # the forecast-vs-settled MAE line
