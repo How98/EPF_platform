@@ -11,11 +11,14 @@ day, so they are the headline numbers rather than a row count.
 
 import pandas as pd
 import streamlit as st
+import yaml
 
-from epf import OPERATIONAL_DIR
+from epf import OPERATIONAL_DIR, PROJECT_ROOT
 from epf.evaluation.palette import SERIES_COLORS
 from epf.ui import db_exists, run_query
 from shell import chart, context_bar, hour_table, kpi_row, to_display
+
+OPERATIONAL_CONFIG = PROJECT_ROOT / "configs" / "operational.yaml"  # = operational_forecast.DEFAULT_CONFIG
 
 st.title("Day-ahead price")
 
@@ -52,8 +55,12 @@ kpi_row([
 ])
 
 # ── Forecast overlay, when the daily job has published one for this zone/day ──
+# Run folders are named <model>_<date> and carry no region, so the zone is
+# taken from the config the daily job runs (one region per deployment).
+FORECAST_ZONE = str(yaml.safe_load(OPERATIONAL_CONFIG.read_text())["artifact"]["region"]).upper()
 series = {"Settled price": price}
-runs = sorted(OPERATIONAL_DIR.glob("*_*"), key=lambda p: p.name.rsplit("_", 1)[-1], reverse=True)
+runs = (sorted(OPERATIONAL_DIR.glob("*_*"), key=lambda p: p.name.rsplit("_", 1)[-1], reverse=True)
+        if ctx.zone == FORECAST_ZONE else [])
 forecast = None
 for run in runs:
     f = run / "forecasts.parquet"
@@ -94,6 +101,9 @@ if forecast is not None:
     else:
         st.info("This day's auction has not cleared yet — the forecast above is the "
                 "prediction, made without seeing any of these prices.")
+elif ctx.zone != FORECAST_ZONE:
+    st.caption(f"The daily forecast is published for **{FORECAST_ZONE}** only; "
+               f"{ctx.zone} shows the settled auction result.")
 elif not runs:
     st.caption("No daily forecast has been published yet. The scheduled job publishes "
                "one per delivery day; see **Model performance** for evaluation runs.")
