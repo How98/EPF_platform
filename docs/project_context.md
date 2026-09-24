@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-23_
+_Last updated: 2026-09-24_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -779,6 +779,19 @@ scatter) — they are styled for the thesis and must not drift from it.
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-24 — 15-minute forecasts, option A (user's call).** The models keep
+forecasting the hourly mean; `epf/evaluation/mtu.py::hourly_to_quarters` splits each
+hour along the ramp (`mean + 2.0 · centred slope · (−1.5,−0.5,0.5,1.5)/4`, hourly mean
+preserved exactly), applied on the Day-ahead page when the settled price is
+quarter-hourly — which also makes its accuracy line compare all 96 MTUs instead of the
+24 `:00` quarters. Measured (DK1 2025-10 → 2026-09): 0.3 % of hours have four equal
+quarters; a flat split costs 7.05 €/MWh vs the true hourly mean, the slope split 3.74;
+on the LEAR backtest's forecast curve quarter MAE 21.21 → 20.10 out of sample
+(coefficient flat over 1.8–2.1). Option B (learned intra-hour shape) waits on the
+granularity survey: DK1/DK2 load forecasts and all weather/fuel are hourly; most
+ENTSO-E series went 15-min 2025-03/04 (NO2, DK generation/RES/flows) or 2025-10/12.
+Rejected: a native 96-output model (≈80 % of history has no intra-hour information).
 
 **2026-09-22 — ENTSO-E A03 parser bug (data correctness).** ENTSO-E serves every
 report with curveType A03: a point that repeats the previous value is omitted and each

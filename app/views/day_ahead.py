@@ -14,6 +14,7 @@ import streamlit as st
 import yaml
 
 from epf import OPERATIONAL_DIR, PROJECT_ROOT
+from epf.evaluation.mtu import hourly_to_quarters
 from epf.evaluation.palette import SERIES_COLORS
 from epf.ui import db_exists, run_query
 from shell import chart, context_bar, hour_table, kpi_row, to_display
@@ -68,6 +69,10 @@ for run in runs:
         continue
     fc = pd.read_parquet(f, columns=["y_pred"])["y_pred"]
     fc = fc[(fc.index >= start) & (fc.index < end)].dropna()
+    if len(fc) and (price.index.minute != 0).any():
+        # The models forecast the hourly mean; a 15-minute market is compared per
+        # quarter, so split along the ramp (hourly mean preserved exactly).
+        fc = hourly_to_quarters(fc)
     if len(fc):
         forecast, model = fc, run.name.rsplit("_", 1)[0]
         series[f"Forecast ({model})"] = fc
