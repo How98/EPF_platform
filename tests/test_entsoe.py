@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from epf.data.database import add_entsoe_reports, create_database
+from epf.data.database import add_entsoe_reports, create_database, replace_day_ahead_prices
 from epf.data.entsoe import REAL_BORDERS, _period_chunks, _tag_zone, parse_xml_bytes
 
 PRICE_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -151,3 +151,62 @@ def test_real_borders_are_symmetric():
     assert len(REAL_BORDERS) == len(set(REAL_BORDERS))
     for a, b in REAL_BORDERS:
         assert (b, a) in REAL_BORDERS
+
+
+# Shape of the real DE_LU A44 response (2024-06-03, values trimmed): the hourly
+# day-ahead price is sequence 1, a second 15-minute auction sequence 2.
+DE_LU_TWO_SEQUENCES_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
+<Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
+  <type>A44</type>
+  <TimeSeries>
+    <classificationSequence_AttributeInstanceComponent><classificationSequence_AttributeInstanceComponent.position>2</classificationSequence_AttributeInstanceComponent.position></classificationSequence_AttributeInstanceComponent>
+    <Period>
+      <timeInterval><start>2024-06-02T22:00Z</start><end>2024-06-02T23:00Z</end></timeInterval>
+      <resolution>PT15M</resolution>
+      <Point><position>1</position><price.amount>89.60</price.amount></Point>
+      <Point><position>2</position><price.amount>79.50</price.amount></Point>
+      <Point><position>3</position><price.amount>52.78</price.amount></Point>
+      <Point><position>4</position><price.amount>22.59</price.amount></Point>
+    </Period>
+  </TimeSeries>
+  <TimeSeries>
+    <classificationSequence_AttributeInstanceComponent><classificationSequence_AttributeInstanceComponent.position>1</classificationSequence_AttributeInstanceComponent.position></classificationSequence_AttributeInstanceComponent>
+    <Period>
+      <timeInterval><start>2024-06-02T22:00Z</start><end>2024-06-02T23:00Z</end></timeInterval>
+      <resolution>PT60M</resolution>
+      <Point><position>1</position><price.amount>98.26</price.amount></Point>
+    </Period>
+  </TimeSeries>
+</Publication_MarketDocument>
+"""
+
+
+def test_price_sequences_stay_apart_and_land_in_their_own_tables(tmp_path):
+    con = create_database(tmp_path / "t.duckdb")
+    df = _tag_zone(parse_xml_bytes(DE_LU_TWO_SEQUENCES_XML), "DE_LU")
+    add_entsoe_reports(con, reports={"day_ahead_prices": df})
+
+    # sequence 1 exactly as published: one hourly point, no NULL quarter rows
+    assert con.execute("SELECT minute(timestamp_utc), price_eur_mwh FROM day_ahead_prices"
+                       ).fetchall() == [(0, 98.26)]
+    other = con.execute("SELECT sequence, price_eur_mwh FROM day_ahead_prices_other_sequences "
+                        "ORDER BY timestamp_utc").fetchall()
+    assert other == [(2, 89.60), (2, 79.50), (2, 52.78), (2, 22.59)]
+
+
+def test_repair_prices_removes_the_blend_and_keeps_undownloaded_days(tmp_path):
+    con = create_database(tmp_path / "t.duckdb")
+    # The pre-fix blend: sequence 1 at :00, sequence 2 at :15-:45, all in one table,
+    # plus a day the fresh download does not cover (a failed chunk must delete nothing).
+    con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DE_LU', ?)", [
+        ("2024-06-02 22:00:00+00", 98.26), ("2024-06-02 22:15:00+00", 79.50),
+        ("2024-06-02 22:30:00+00", 52.78), ("2024-06-02 22:45:00+00", 22.59),
+        ("2024-06-01 12:15:00+00", 11.0)])
+    fresh = _tag_zone(parse_xml_bytes(DE_LU_TWO_SEQUENCES_XML), "DE_LU")
+
+    replace_day_ahead_prices(con, fresh)
+
+    rows = con.execute("SELECT strftime(timestamp_utc AT TIME ZONE 'UTC', '%d %H:%M'), price_eur_mwh "
+                       "FROM day_ahead_prices ORDER BY timestamp_utc").fetchall()
+    assert rows == [("01 12:15", 11.0), ("02 22:00", 98.26)]
+    assert con.execute("SELECT COUNT(*) FROM day_ahead_prices_other_sequences").fetchone()[0] == 4

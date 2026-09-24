@@ -210,6 +210,9 @@ class TimeSeriesMetadata:
     out_domain: Optional[str]
     business_type: Optional[str]
     flow_direction: Optional[str] = None
+    # classificationSequence position. DE_LU A44 carries the day-ahead price as
+    # sequence 1 and a second auction as sequence 2; an unnumbered series is 1.
+    sequence: int = 1
 
 
 def _extract_ts_metadata(ts: etree._Element, ns: str, doc_type: str) -> TimeSeriesMetadata:
@@ -229,6 +232,7 @@ def _extract_ts_metadata(ts: etree._Element, ns: str, doc_type: str) -> TimeSeri
         doc_type=doc_type, process_type=process_type, psr_type=psr_type,
         in_domain=in_domain, out_domain=out_domain, business_type=business_type,
         flow_direction=flow_direction,
+        sequence=int(ts.findtext(".//" + _tag(ns, "classificationSequence_AttributeInstanceComponent.position")) or 1),
     )
 
 
@@ -254,6 +258,11 @@ def _build_column_name(meta: TimeSeriesMetadata, value_field: str) -> str:
 
     if value_field != "quantity":
         parts.append(value_field)
+
+    # Keep every published series apart: merging sequences under one name let
+    # the last-parsed series overwrite the other at shared timestamps.
+    if meta.sequence != 1:
+        parts.append(f"seq{meta.sequence}")
 
     return "_".join(parts)
 

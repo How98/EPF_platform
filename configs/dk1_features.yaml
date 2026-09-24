@@ -35,6 +35,9 @@ view:
   sched_neighbors: [DK2, DE_LU]
   # NTC publication for DK1 is too sparse to be useful (~24% coverage).
   ntc_neighbors: []
+  # price_zones: [DK2, DE_LU, NO2, NL, SE3] — lagged neighbour prices, measured
+  # 2026-09-24 with no gain for LEAR (MAE -0.2 %, DM p = 0.83); left out (user's call).
+  # Enabling needs price_columns_to_lag + actuals_lagged_only "price_eur_mwh_*".
   # Pre-forecast-era fallback (user decision 2026-07-10, supersedes the
   # earlier no-fallback choice): where weather_forecast has no data
   # (before ~2022), wx_fc_* takes the ERA5 actuals value — realized

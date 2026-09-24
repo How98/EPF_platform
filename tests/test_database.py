@@ -17,11 +17,11 @@ def _count(con, table):
     return con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
-def _price_df(price):
+def _load_df(price):
     return pd.DataFrame({
         "timestamp_utc": ["2024-01-01 00:00:00+00:00"],
         "region": ["DK1"],
-        "price": [price],
+        "load": [price],
     })
 
 
@@ -33,21 +33,21 @@ def test_schema_roundtrip_and_upsert(tmp_path):
     assert _count(con, "dim_region") == 8
 
     # fill-missing upsert: NULL inserted, then backfilled, then NOT overwritten
-    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(float("nan"))})
-    assert _count(con, "day_ahead_prices") == 1
-    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] is None
+    add_entsoe_reports(con, reports={"day_ahead_load_forecast": _load_df(float("nan"))})
+    assert _count(con, "day_ahead_load_forecast") == 1
+    assert con.execute("SELECT load_mw FROM day_ahead_load_forecast").fetchone()[0] is None
 
-    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(50.0)})
-    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(99.0)})
-    assert _count(con, "day_ahead_prices") == 1
-    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 50.0
+    add_entsoe_reports(con, reports={"day_ahead_load_forecast": _load_df(50.0)})
+    add_entsoe_reports(con, reports={"day_ahead_load_forecast": _load_df(99.0)})
+    assert _count(con, "day_ahead_load_forecast") == 1
+    assert con.execute("SELECT load_mw FROM day_ahead_load_forecast").fetchone()[0] == 50.0
 
     # overwrite (the A03 repair path): a downloaded value replaces the stored
     # one, but a downloaded NULL never erases it
-    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(99.0)}, overwrite=True)
-    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 99.0
-    add_entsoe_reports(con, reports={"day_ahead_prices": _price_df(float("nan"))}, overwrite=True)
-    assert con.execute("SELECT price_eur_mwh FROM day_ahead_prices").fetchone()[0] == 99.0
+    add_entsoe_reports(con, reports={"day_ahead_load_forecast": _load_df(99.0)}, overwrite=True)
+    assert con.execute("SELECT load_mw FROM day_ahead_load_forecast").fetchone()[0] == 99.0
+    add_entsoe_reports(con, reports={"day_ahead_load_forecast": _load_df(float("nan"))}, overwrite=True)
+    assert con.execute("SELECT load_mw FROM day_ahead_load_forecast").fetchone()[0] == 99.0
 
     # weather source routing: actuals df lands only in weather_actuals
     wdf = format_weather_df(pd.DataFrame({

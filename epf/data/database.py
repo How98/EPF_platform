@@ -54,6 +54,16 @@ CREATE TABLE IF NOT EXISTS day_ahead_prices (
     PRIMARY KEY (timestamp_utc, region)
 );
 
+-- Any A44 series other than sequence 1, stored as published. DE_LU carries a
+-- second (15-minute) auction as sequence 2 alongside the day-ahead price.
+CREATE TABLE IF NOT EXISTS day_ahead_prices_other_sequences (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
+    sequence      INTEGER     NOT NULL,
+    price_eur_mwh DOUBLE,
+    PRIMARY KEY (timestamp_utc, region, sequence)
+);
+
 CREATE TABLE IF NOT EXISTS day_ahead_load_forecast (
     timestamp_utc TIMESTAMPTZ NOT NULL,
     region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
@@ -219,7 +229,8 @@ GENERATION_COLUMNS = [
 
 # Every table that holds downloaded data (i.e. everything except the dim_region seed).
 DATA_TABLES = [
-    "day_ahead_prices", "day_ahead_load_forecast", "total_load",
+    "day_ahead_prices", "day_ahead_prices_other_sequences",
+    "day_ahead_load_forecast", "total_load",
     "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
     "balancing_energy_prices",
     "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
@@ -263,9 +274,13 @@ def delete_database(db_path: Path | str) -> None:
 _META = ["timestamp_utc", "region"]
 
 
+_SEQ = re.compile(r"_seq(\d+)$")   # entsoe._build_column_name tags sequences != 1
+
+
 def _norm_single(df: pd.DataFrame, target: str) -> pd.DataFrame:
-    """Zone report with a single value column -> [timestamp, region, target]."""
-    values = [c for c in df.columns if c not in _META]
+    """Zone report with a single value column -> [timestamp, region, target].
+    Sequence 1 only; other sequences are never merged into it."""
+    values = [c for c in df.columns if c not in _META and not _SEQ.search(c)]
     if values:
         df = df.rename(columns={values[0]: target})
     return df[["timestamp_utc", "region", target]]
@@ -310,6 +325,24 @@ def _norm_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
     return df[["timestamp_utc", "region", "solar", "wind_offshore", "wind_onshore"]]
 
 
+def _norm_prices(df: pd.DataFrame) -> pd.DataFrame:
+    """Sequence-1 prices. A point the series does not publish is not a row: an
+    hourly series joined onto a 15-minute one reads NaN at :15/:30/:45, and those
+    NULL rows would make the view take a native hourly price for an incomplete hour."""
+    return _norm_single(df, "price_eur_mwh").dropna(subset=["price_eur_mwh"])
+
+
+def _norm_other_sequences(df: pd.DataFrame) -> pd.DataFrame:
+    """Sequence >= 2 price columns -> long [timestamp, region, sequence, price]."""
+    cols = {c: int(m[1]) for c in df.columns if (m := _SEQ.search(c))}
+    if not cols:
+        return pd.DataFrame()
+    long = df.melt(id_vars=_META, value_vars=list(cols), var_name="sequence",
+                   value_name="price_eur_mwh").dropna(subset=["price_eur_mwh"])
+    long["sequence"] = long["sequence"].map(cols)
+    return long[_META + ["sequence", "price_eur_mwh"]]
+
+
 BALANCING_COLUMNS = ["afrr_up_eur_mwh", "afrr_down_eur_mwh", "mfrr_up_eur_mwh", "mfrr_down_eur_mwh"]
 
 
@@ -331,7 +364,7 @@ def _norm_border(df: pd.DataFrame, value_col: str) -> pd.DataFrame:
 
 # report name (== table name) -> (normalizer, primary-key columns for dedup)
 REPORT_SPECS = {
-    "day_ahead_prices":               (lambda d: _norm_single(d, "price_eur_mwh"), ["timestamp_utc", "region"]),
+    "day_ahead_prices":               (_norm_prices,                               ["timestamp_utc", "region"]),
     "day_ahead_load_forecast":        (lambda d: _norm_single(d, "load_mw"),       ["timestamp_utc", "region"]),
     "total_load":                     (lambda d: _norm_single(d, "load_mw"),       ["timestamp_utc", "region"]),
     "generation_by_type":             (_norm_generation,                           ["timestamp_utc", "region"]),
@@ -409,6 +442,42 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
         ndf = normalizer(df) if not df.empty else df
         added = _insert_df(con, name, ndf, pk_cols, overwrite=overwrite)
         print(f"  {name:32s} +{added:,} rows")
+        if name == "day_ahead_prices" and not df.empty:
+            other = "day_ahead_prices_other_sequences"
+            added = _insert_df(con, other, _norm_other_sequences(df),
+                               ["timestamp_utc", "region", "sequence"], overwrite=overwrite)
+            print(f"  {other:32s} +{added:,} rows")
+
+
+def replace_day_ahead_prices(con: duckdb.DuckDBPyConnection, fresh: pd.DataFrame) -> None:
+    """Replace each zone's stored prices with `fresh` (a tagged A44 parse) on the UTC
+    days it covers: rows the source does not publish are deleted, the rest upserted
+    with overwrite. Days absent from `fresh` (a failed chunk) are never touched.
+    The repair for DBs ingested before sequences were kept apart (2026-09-24)."""
+    con.execute(SCHEMA_SQL)  # DBs that predate day_ahead_prices_other_sequences
+    con.execute("SET TimeZone = 'UTC'")
+    for zone, df in fresh.groupby("region"):
+        con.execute("BEGIN")  # delete + re-insert land together or not at all
+        # What the source publishes, split exactly as the ingest splits it.
+        for table, keep, keys in (
+            ("day_ahead_prices", _norm_prices(df), "timestamp_utc"),
+            ("day_ahead_prices_other_sequences", _norm_other_sequences(df), "timestamp_utc, sequence"),
+        ):
+            con.register("_days", pd.DataFrame({"d": pd.to_datetime(df["timestamp_utc"], utc=True)
+                                                .dt.floor("D").unique()}))
+            con.register("_keep", keep if not keep.empty else
+                         pd.DataFrame(columns=["timestamp_utc", "sequence"]).astype(
+                             {"timestamp_utc": "datetime64[ns, UTC]", "sequence": "int64"}))
+            n = con.execute(f"""
+                DELETE FROM {table}
+                WHERE region = ?
+                  AND date_trunc('day', timestamp_utc) IN (SELECT d FROM _days)
+                  AND ({keys}) NOT IN (SELECT {keys} FROM _keep)""", [zone]).fetchone()[0]
+            con.unregister("_days")
+            con.unregister("_keep")
+            print(f"  {zone} {table}: removed {n:,} rows the source does not publish")
+        add_entsoe_reports(con, reports={"day_ahead_prices": df}, overwrite=True)
+        con.execute("COMMIT")
 
 
 def add_weather(con: duckdb.DuckDBPyConnection,

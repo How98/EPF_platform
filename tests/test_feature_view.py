@@ -22,6 +22,7 @@ SPEC = ViewSpec(
     load_forecast_zones=("DK1", "DK2"), res_forecast_zones=("DK1",),
     weather_zones=("DK1",), generation={"DK1": ("solar", "wind_onshore")},
     flow_neighbors=("DK2",), sched_neighbors=(), ntc_neighbors=(),
+    price_zones=("DK2",),
 )
 
 
@@ -44,6 +45,10 @@ def db(tmp_path):
     con = create_database(path)
     con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK1', ?)",
                     [(T0, 50.0), (T1, 60.0), (T2, 55.0)])
+    # DK2 quarter-hourly at T0 -> hourly mean; its second sequence never joins
+    con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK2', ?)",
+                    [(T0, 40.0), ("2024-01-01 00:15:00+00", 44.0)])
+    con.execute("INSERT INTO day_ahead_prices_other_sequences VALUES (?, 'DK2', 2, 999.0)", [T0])
     con.executemany("INSERT INTO total_load VALUES (?, 'DK1', ?)",
                     [(T0, 2500.0), (T1, 2600.0)])
     con.executemany("INSERT INTO day_ahead_load_forecast VALUES (?, ?, ?)",
@@ -81,6 +86,7 @@ def test_view_columns_and_values(db, wx_config):
     row0, row1 = df.iloc[0], df.iloc[1]
 
     assert row0["price_eur_mwh"] == 50.0
+    assert row0["price_eur_mwh_dk2"] == 42.0       # neighbour price, sequence 1 only
     assert row0["load_actual_mw"] == 2500.0
     assert row0["load_forecast_mw_dk2"] == 1200.0
     assert row0["gen_dk1_solar"] == 0.0            # null coalesced to zero
@@ -225,3 +231,28 @@ def test_flow_neighbors_default_derivation(tmp_path):
     assert set(spec.flow_neighbors) == {"DK2", "DE_LU", "NO2", "SE3", "NL", "GB"}
     assert spec.holiday_country == "DK"
     assert spec.load_forecast_zones == ("DK1",)
+
+
+def test_period_end_weather_is_restamped_to_the_hour_it_describes(db, tmp_path):
+    # Open-Meteo stamps radiation at the END of its hour: the value at 01:00 is
+    # the 00:00-01:00 mean, so it belongs to the 00:00 price hour. Temperature
+    # is instantaneous and stays put.
+    cfg = tmp_path / "wx_sw.yaml"
+    cfg.write_text("regions:\n  DK1:\n"
+                   "    - {name: p1, lat: 55.0, lon: 8.0, "
+                   "variables: [temperature_2m, shortwave_radiation]}\n")
+    con = duckdb.connect(str(db))
+    con.execute("DELETE FROM weather_forecast")
+    con.executemany(
+        "INSERT INTO weather_forecast (timestamp_utc, region, point, temperature_2m, ssrd_wm2) "
+        "VALUES (?, 'DK1', 'p1', ?, ?)", [(T0, 1.0, 0.0), (T1, 2.0, 300.0), (T2, 3.0, 500.0)])
+    con.close()
+
+    build_feature_view(SPEC, db_path=db, weather_config=cfg)
+    con = duckdb.connect(str(db), read_only=True)
+    df = con.execute(f"SELECT * FROM {view_name('DK1')}").df().set_index("timestamp_utc")
+    con.close()
+
+    assert df["wx_fc_ssrd_wm2_dk1_p1"].tolist()[:2] == [300.0, 500.0]
+    assert pd.isna(df["wx_fc_ssrd_wm2_dk1_p1"].iloc[2])      # needs the 03:00 stamp
+    assert df["wx_fc_temperature_2m_dk1_p1"].tolist() == [1.0, 2.0, 3.0]

@@ -76,6 +76,7 @@ class FeatureConfig:
     load_columns_to_lag: tuple[str, ...]
     gen_columns_to_lag: tuple[str, ...]
     flow_columns_to_lag: tuple[str, ...]
+    price_columns_to_lag: tuple[str, ...]
     exogenous_lags_h: tuple[int, ...]
     exog_columns_to_lag: tuple[str, ...]
     res_lags_h: tuple[int, ...]
@@ -128,6 +129,7 @@ class FeatureConfig:
             load_columns_to_lag=_t("load_columns_to_lag"),
             gen_columns_to_lag=_t("gen_columns_to_lag"),
             flow_columns_to_lag=_t("flow_columns_to_lag"),
+            price_columns_to_lag=_t("price_columns_to_lag"),
             exogenous_lags_h=_t("exogenous_lags_h"),
             exog_columns_to_lag=_t("exog_columns_to_lag"),
             res_lags_h=_t("res_lags_h"),
@@ -222,7 +224,8 @@ _COLUMN_LIST_FIELDS = (
     "future_known_load_forecasts", "future_known_res_forecasts",
     "future_known_cross_border", "future_known_weather",
     "actuals_lagged_only", "load_columns_to_lag", "gen_columns_to_lag",
-    "flow_columns_to_lag", "exog_columns_to_lag", "res_columns_to_lag",
+    "flow_columns_to_lag", "price_columns_to_lag", "exog_columns_to_lag",
+    "res_columns_to_lag",
 )
 
 
@@ -266,6 +269,10 @@ def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
         spec[col] = cfg.gen_lags_h
     for col in cfg.flow_columns_to_lag:
         spec[col] = cfg.flow_lags_h
+    # Neighbour prices: realized in the same auction as the target, so they
+    # share its lag set (tomorrow's lag 24 is today's already-cleared price).
+    for col in cfg.price_columns_to_lag:
+        spec[col] = cfg.price_lags_h
 
     # Future-known exogenous (also passed through at-hour; lagged)
     for col in cfg.exog_columns_to_lag:
@@ -303,6 +310,7 @@ def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
         + list(cfg.load_columns_to_lag)
         + list(cfg.gen_columns_to_lag)
         + list(cfg.flow_columns_to_lag)
+        + list(cfg.price_columns_to_lag)
         + list(cfg.exog_columns_to_lag)
         + list(cfg.res_columns_to_lag)
     )

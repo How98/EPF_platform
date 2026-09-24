@@ -53,6 +53,13 @@ RES_COLUMNS = ("solar", "wind_offshore", "wind_onshore")
 # the session time zone, this is UTC by construction.
 _HOUR = "to_timestamp(floor(epoch(timestamp_utc) / 3600) * 3600)"
 
+# Open-Meteo stamps these at the END of their interval: hourly shortwave_radiation
+# is the mean over the preceding hour, precipitation its sum (verified 2026-09-24:
+# hourly(T) = mean of the 15-min values T-45..T, in the forecast archive and ERA5).
+# The spine stamps an hour at its START, so they are re-stamped one hour earlier.
+# Wind, temperature and pressure are instantaneous and stay where they are.
+WX_PERIOD_END_COLS = ("ssrd_wm2", "precipitation_mm")
+
 
 def _safe(zone: str) -> str:
     return zone.replace("-", "_").lower()
@@ -80,6 +87,9 @@ class ViewSpec:
     flow_neighbors: tuple[str, ...]
     sched_neighbors: tuple[str, ...]
     ntc_neighbors: tuple[str, ...]
+    # Neighbour zones whose settled day-ahead price joins the view. They clear in
+    # the same auction as the target, so they are lagged-only downstream.
+    price_zones: tuple[str, ...] = ()
     # wx_fc_* falls back to the wx_act_* value where weather_forecast has no
     # data (the pre-~2022 era predates the Open-Meteo forecast archive).
     # Fallback rows use realized weather as a "perfect forecast" proxy —
@@ -109,6 +119,7 @@ class ViewSpec:
             or tuple(b for a, b in REAL_BORDERS if a == region),
             sched_neighbors=_t("sched_neighbors"),
             ntc_neighbors=_t("ntc_neighbors"),
+            price_zones=_t("price_zones"),
             wx_fc_fallback_actuals=bool(v.get("wx_fc_fallback_actuals", False)),
         )
 
@@ -159,6 +170,17 @@ def _build_sql(spec: ViewSpec, materialize: bool,
             {cols}
         FROM day_ahead_load_forecast
         WHERE region IN ({_in_list(spec.load_forecast_zones)})
+        GROUP BY 1""")
+
+    # neighbour day-ahead prices (sequence 1, the table's only content)
+    if spec.price_zones:
+        cols = ",\n            ".join(
+            f"AVG(CASE WHEN region = '{z}' THEN price_eur_mwh END) AS price_eur_mwh_{_safe(z)}"
+            for z in spec.price_zones)
+        section("nb_price", f"""        SELECT {_HOUR} AS timestamp_utc,
+            {cols}
+        FROM day_ahead_prices
+        WHERE region IN ({_in_list(spec.price_zones)})
         GROUP BY 1""")
 
     # target-region actual load
@@ -245,15 +267,26 @@ def _build_sql(spec: ViewSpec, materialize: bool,
     if spec.weather_zones:
         wx_keys = [f"{var}_{_safe(z)}_{_safe(p)}"
                    for z, p, pvars in wx_points for var in pvars]
+        wx_vars = sorted({v for _, _, pvars in wx_points for v in pvars})
+        shifted = [v for v in wx_vars if v in WX_PERIOD_END_COLS]
         for prefix, cte, table in (("wx_fc", "wxf", "weather_forecast"),
                                    ("wx_act", "wxa", "weather_actuals")):
+            source = table
+            if shifted:
+                pick = lambda keep: ", ".join(  # noqa: E731
+                    v if (v in shifted) == keep else f"NULL::DOUBLE AS {v}" for v in wx_vars)
+                source = f"""(
+            SELECT timestamp_utc, region, point, {pick(False)} FROM {table}
+            UNION ALL
+            SELECT timestamp_utc - INTERVAL 1 HOUR, region, point, {pick(True)} FROM {table}
+        )"""
             cols = ",\n            ".join(
                 f"AVG(CASE WHEN region = '{z}' AND point = '{p}' THEN {var} END)"
                 f" AS {prefix}_{var}_{_safe(z)}_{_safe(p)}"
                 for z, p, pvars in wx_points for var in pvars)
             body = f"""        SELECT {_HOUR} AS timestamp_utc,
             {cols}
-        FROM {table}
+        FROM {source}
         WHERE region IN ({_in_list(spec.weather_zones)})
         GROUP BY 1"""
             if prefix == "wx_fc" and spec.wx_fc_fallback_actuals:

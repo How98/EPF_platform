@@ -780,6 +780,38 @@ scatter) — they are styled for the thesis and must not drift from it.
 
 Condensed; superseded detail lives in git history.
 
+**2026-09-24 — ENTSO-E price sequences + neighbour prices (user's calls).** A44
+can return several TimeSeries per zone (`classificationSequence` position). DE_LU
+publishes the day-ahead price as sequence 1 (PT60M until 2025-10, then PT15M) and a
+second 15-minute auction as sequence 2; DK2 has had an identical duplicate since
+2026-01. The parser merged them under one column (last parsed wins), so DE_LU's
+`day_ahead_prices` held the hourly price at `:00` and the other auction at
+`:15/:30/:45`. User's rule: **store the source unmodified, select afterwards.**
+Sequence 1 stays in `day_ahead_prices`; any other sequence goes, as published, to
+`day_ahead_prices_other_sequences` (created by `SCHEMA_SQL`, so no migration). Readers
+are unchanged. Existing DBs need `scripts/repair_prices.py` (DE_LU, DK2) — it deletes
+only rows the fresh download doesn't contain, on days it covers, one transaction per
+zone. Done on the dev copy (DE_LU: 1 row/hour pre-switch, 4 after, values = the XML);
+**not** on `data/database/` or the Railway volume.
+Neighbour prices (`view.price_zones`: DK2, DE_LU, NO2, NL, SE3) enter lagged-only at
+`price_lags_h` (same auction as DK1, so at-hour would leak). Measured, LEAR, standard
+window, identical rows (baseline = same artifact with the 20 columns excluded): MAE
+20.30 → 20.26 (−0.2 %), DM on daily MAE p = 0.83; spike hours (top-10 % prices) 44.33 →
+46.24 (+4.3 %). No measurable gain — DK1's own lags already carry the coupled signal,
+so **left out of `dk1_features.yaml`** (user's call); the view/pool support stays.
+Weather: Open-Meteo's `minutely_15` is interpolated from hourly (≥97 % explained by
+neighbouring hourly values), ERA5 has none — weather stays hourly. Hourly
+`shortwave_radiation` (forecast and ERA5) is the mean over the **preceding** hour
+(hourly(T) = mean of quarters T−45…T), while the view treats a stamp as the start of
+its hour: solar features sat one hour early relative to the price hour. **Fixed**
+(user's call): `feature_view.WX_PERIOD_END_COLS` (`ssrd_wm2`, `precipitation_mm`) are
+re-stamped one hour earlier before the hourly grouping; instantaneous variables stay.
+The daily download reaches tomorrow 23:00 UTC, which only costs the next delivery
+day's first hour, so the forward day stays complete. Measured, LEAR, same window and
+rows: MAE 20.30 → 20.26, morning 06–09 −0.7 %, evening 17–20 −0.6 %, Jul–Aug −0.9 %;
+DM p = 0.39 — small, consistent, not significant on a mostly autumn/winter window. Kept
+as a correctness fix.
+
 **2026-09-24 — 15-minute forecasts, option A (user's call).** The models keep
 forecasting the hourly mean; `epf/evaluation/mtu.py::hourly_to_quarters` splits each
 hour along the ramp (`mean + 2.0 · centred slope · (−1.5,−0.5,0.5,1.5)/4`, hourly mean
