@@ -197,6 +197,7 @@ def chart(
     step: bool = False,
     colors: dict[str, str] | None = None,
     height: int = 320,
+    bands: list[tuple[str, pd.DataFrame, str, float]] | None = None,
 ) -> None:
     """Render a wide frame (UTC index, one column per series) as one house-style chart.
 
@@ -204,6 +205,9 @@ def chart(
     across its MTU, and drawing it interpolated invents a ramp that never traded.
     Series colours otherwise come from the theme's chartCategoricalColors, which is
     the same Wong palette the thesis figures use.
+
+    `bands`: (label, frame with `lo`/`hi` columns on the same UTC index, colour,
+    opacity), drawn widest first underneath the lines — prediction intervals.
     """
     if df.empty or not len(df.columns):
         st.info("No data for this selection.")
@@ -233,7 +237,19 @@ def chart(
                  alt.Tooltip("series:N", title="Series"),
                  alt.Tooltip("value:Q", title=y_label, format=".2f")],
     )
-    st.altair_chart(line.properties(height=height), width="stretch")
+    layers = []
+    for label, band, fill, opacity in bands or []:
+        b = (band.set_axis(to_display(band.index, ctx.tz)).rename_axis("time")
+                 .reset_index().dropna().assign(band=label))
+        layers.append(alt.Chart(b).mark_area(
+            interpolate="step-after" if step else "linear", opacity=opacity, color=fill,
+        ).encode(
+            x="time:T", y="lo:Q", y2="hi:Q",
+            tooltip=[alt.Tooltip("band:N", title="Interval"),
+                     alt.Tooltip("lo:Q", title="Lower", format=".2f"),
+                     alt.Tooltip("hi:Q", title="Upper", format=".2f")],
+        ))
+    st.altair_chart(alt.layer(*layers, line).properties(height=height), width="stretch")
 
 
 def kpi_row(items: list[tuple[str, str, str | None]]) -> None:

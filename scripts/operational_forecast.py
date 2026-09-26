@@ -117,8 +117,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Registered model family (default: lear).")
     p.add_argument("--residual", action="store_true",
                    help="Wrap in the residual-AR layer. Refused for ddnn.")
-    p.add_argument("--trailing-days", type=int, default=2,
-                   help="Settled days scored alongside the unpriced tail (default: 2). "
+    p.add_argument("--trailing-days", type=int, default=1,
+                   help="Settled days scored alongside the unpriced tail (default: 1 — today; "
+                        "each extra day is one more full refit on the server). "
                         "At least one is required — the harness needs a scorable block.")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--artifact", type=Path, default=None,

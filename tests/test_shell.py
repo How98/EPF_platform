@@ -214,3 +214,42 @@ def test_forecast_overlays_only_the_zone_it_was_made_for(monkeypatch, tmp_path, 
 
     assert not at.exception
     assert bool(at.success) is overlaid  # the forecast-vs-settled MAE line
+
+
+def test_forecast_switch_ddnn_intervals_and_naive_before_the_auction(monkeypatch, tmp_path):
+    """DDNN brings its 50/90 % quantiles into the table; a zone with no model runs,
+    or a day whose auction has not cleared, still gets the t-168 h naive."""
+    import epf
+    import epf.ui
+    from epf.data.database import create_database
+    from streamlit.testing.v1 import AppTest
+
+    day = dt.date(2026, 9, 23)
+    idx = pd.date_range(f"{day}", periods=24, freq="h", tz="UTC")
+    con = create_database(tmp_path / "t.duckdb")
+    con.executemany("INSERT INTO day_ahead_prices VALUES (?, ?, ?)",
+                    [(t.to_pydatetime(), "DK1", 50.0) for t in idx]
+                    + [((t - pd.Timedelta(days=7)).to_pydatetime(), "DK2", 40.0) for t in idx])
+    con.close()
+    run = tmp_path / "op" / f"ddnn_{day:%Y%m%d}"
+    run.mkdir(parents=True)
+    pd.DataFrame({"y_pred": 60.0, "y_q050": 30.0, "y_q250": 50.0, "y_q750": 70.0, "y_q950": 90.0},
+                 index=idx).to_parquet(run / "forecasts.parquet")
+    monkeypatch.setattr(epf.ui, "DB_PATH", tmp_path / "t.duckdb")
+    monkeypatch.setattr(epf, "OPERATIONAL_DIR", tmp_path / "op")
+
+    def page(zone):
+        at = AppTest.from_file(str(Path(shell.__file__).parent / "views" / "day_ahead.py"))
+        at.session_state["ctx_zone"], at.session_state["ctx_day"] = zone, day
+        return at.run()
+
+    dk1 = page("DK1")
+    assert not dk1.exception
+    table = dk1.dataframe[0].value
+    assert {"Forecast (DDNN)", "P5", "P25", "P75", "P95"} <= set(table.columns)
+    assert (table["P95"] == 90.0).all()
+
+    dk2 = page("DK2")  # no DK2 price on the day itself, only a week earlier
+    assert not dk2.exception
+    assert any("has not cleared" in i.value for i in dk2.info)
+    assert (dk2.dataframe[0].value["Naive (t−168 h)"] == 40.0).all()

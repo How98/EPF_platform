@@ -337,6 +337,12 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   the settled price curve drawn as **steps** (a price holds across its MTU; interpolating
   draws a ramp that never traded) with the published forecast overlaid when
   `operational/` has one, and the MTU table beside it with CSV export.
+  **2026-09-26:** a *Forecast* switch picks one of LEAR · DDNN · Naive (t−168 h). DDNN
+  draws its 50 % / 90 % intervals as shaded bands (`shell.chart(bands=…)`; P5/P25/P75/P95
+  also in the table), held flat across an hour's quarters since they are intervals for
+  the hourly mean. The naive (same MTUs a week earlier, from the DB) is offered for every
+  zone, so zones without a model still show a forecast; a day whose auction has not
+  cleared no longer stops the page — it shows the forecast alone.
 - **`app/views/domain.py`** — **all six MARKET DATA pages from one renderer** plus a
   `DOMAINS` dict (Prices · Load · Generation · Transmission · Balancing · Weather).
   `st.Page(partial(render, key), …)` in the router; `epf.ui`'s introspection is reused
@@ -601,7 +607,7 @@ container disk and is wiped on the next deploy; `echo $RAILWAY_VOLUME_MOUNT_PATH
 `EPF_{FEATURES,RESULTS,OPERATIONAL}_DIR=/app/data/{features,results,operational}`,
 `EPF_PARAM_STORE=/app/data/best_params.yaml`. DB uploaded with
 `railway volume files upload` to a `.part` name, sha256-verified, then `mv`'d into place.
-`EPF_DAILY_MODELS=lear` until ddnn has an **autumn** entry in the param store (Sep–Nov
+`scripts.operational_forecast --trailing-days` now defaults to **1** (today + the unpriced tail = 2 refits; was 2 → 3), to cut server time (user, 2026-09-26). `EPF_DAILY_MODELS=lear` until ddnn has an **autumn** entry in the param store (Sep–Nov
 is autumn; a missing season starts a 100-trial Optuna search on Railway).
 
 **Remaining:** a working `ENTSOE_API_TOKEN` (the old key's account was terminated);
