@@ -1,38 +1,238 @@
 ddnn:
   dk1:
+    autumn:
+      params:
+        activation: softplus
+        batch_normalization: false
+        batch_size: 32
+        dropout_rate: 0.46182457534480803
+        l1_rate: 2.2817319492325508e-05
+        learning_rate: 0.0008431990229596052
+        n_layers: 2
+        n_neurons: 764
+        weight_decay: 1.0e-08
+      tuned_at: '2026-09-26T11:49:02+00:00'
+    spring:
+      params:
+        activation: sigmoid
+        batch_normalization: false
+        batch_size: 32
+        dropout_rate: 0.27856864966694367
+        l1_rate: 1.6526209825698382e-05
+        learning_rate: 0.0003253768498025407
+        n_layers: 2
+        n_neurons: 936
+        weight_decay: 1.0e-08
+      tuned_at: '2026-09-26T14:25:56+00:00'
+    summer:
+      params:
+        activation: softplus
+        batch_normalization: false
+        batch_size: 32
+        dropout_rate: 0.5040897968432203
+        l1_rate: 4.5057343293181106e-05
+        learning_rate: 0.000289496773871255
+        n_layers: 2
+        n_neurons: 1013
+        weight_decay: 1.0e-08
+      tuned_at: '2026-09-26T15:31:27+00:00'
+    winter:
+      params:
+        activation: sigmoid
+        batch_normalization: false
+        batch_size: 32
+        dropout_rate: 0.2138288219634898
+        l1_rate: 5.307518714759303e-05
+        learning_rate: 0.0005345105499630447
+        n_layers: 2
+        n_neurons: 193
+        weight_decay: 1.0e-08
+      tuned_at: '2026-09-26T12:55:10+00:00'
+dnn:
+  dk1:
+    autumn:
+      params:
+        activation: relu
+        batch_normalization: false
+        batch_size: 605
+        dropout_rate: 0.17810612845990886
+        learning_rate: 0.00019944893429798614
+        n_layers: 2
+        n_neurons: 153
+        weight_decay: 0.0012102078567608927
+      tuned_at: '2026-09-26T11:44:11+00:00'
     spring:
       params:
         activation: elu
-        batch_normalization: false
-        batch_size: 32
-        dropout_rate: 0.13200293506651728
-        l1_rate: 0.001192122033173429
-        learning_rate: 0.003883330312967999
+        batch_normalization: true
+        batch_size: 329
+        dropout_rate: 0.34240229031822533
+        learning_rate: 0.0009494823011672934
         n_layers: 2
-        n_neurons: 105
-        weight_decay: 1.0e-08
-      tuned_at: '2026-09-15T18:40:23+00:00'
+        n_neurons: 733
+        weight_decay: 0.00027960934669600535
+      tuned_at: '2026-09-26T13:44:02+00:00'
     summer:
       params:
-        activation: tanh
-        batch_normalization: false
-        batch_size: 32
-        dropout_rate: 0.37410714822996316
-        l1_rate: 0.0005173905423219368
-        learning_rate: 0.0018471026527658255
+        activation: selu
+        batch_normalization: true
+        batch_size: 1026
+        dropout_rate: 0.10213059908230104
+        learning_rate: 0.0011019085905610757
         n_layers: 2
-        n_neurons: 155
-        weight_decay: 1.0e-08
-      tuned_at: '2026-09-15T19:08:11+00:00'
+        n_neurons: 787
+        weight_decay: 3.9689067525494215e-05
+      tuned_at: '2026-09-26T15:30:34+00:00'
     winter:
       params:
         activation: elu
         batch_normalization: false
-        batch_size: 32
-        dropout_rate: 0.1318511907251393
-        l1_rate: 0.0015875930716986346
-        learning_rate: 0.0017120659609128203
+        batch_size: 1439
+        dropout_rate: 0.02666023678803331
+        learning_rate: 0.001255456657058116
+        n_layers: 3
+        n_neurons: 106
+        weight_decay: 0.005305544789027963
+      tuned_at: '2026-09-26T12:42:21+00:00'
+dnn_multi:
+  dk1:
+    autumn:
+      params:
+        activation: relu
+        batch_normalization: true
+        batch_size: 33
+        dropout_rate: 0.2742261060234765
+        learning_rate: 5.4227131850325696e-05
+        n_layers: 3
+        n_neurons: 656
+        weight_decay: 0.014989778600086785
+      tuned_at: '2026-09-26T11:22:00+00:00'
+    spring:
+      params:
+        activation: relu
+        batch_normalization: false
+        batch_size: 113
+        dropout_rate: 0.14899296478063645
+        learning_rate: 0.00045753470971529375
         n_layers: 2
-        n_neurons: 803
-        weight_decay: 1.0e-08
-      tuned_at: '2026-09-15T18:14:33+00:00'
+        n_neurons: 285
+        weight_decay: 0.0006427394449932875
+      tuned_at: '2026-09-26T12:26:25+00:00'
+    summer:
+      params:
+        activation: elu
+        batch_normalization: true
+        batch_size: 94
+        dropout_rate: 0.16919022007866738
+        learning_rate: 0.0006666218819845419
+        n_layers: 3
+        n_neurons: 210
+        weight_decay: 2.486408893835169e-05
+      tuned_at: '2026-09-26T12:41:41+00:00'
+    winter:
+      params:
+        activation: relu
+        batch_normalization: false
+        batch_size: 40
+        dropout_rate: 0.07682694769254966
+        learning_rate: 0.0011131799933273546
+        n_layers: 2
+        n_neurons: 175
+        weight_decay: 0.0013408631554233448
+      tuned_at: '2026-09-26T12:04:08+00:00'
+lightgbm:
+  dk1:
+    autumn:
+      params:
+        bagging_fraction: 0.7956273182074375
+        bagging_freq: 4
+        feature_fraction: 0.711372864462931
+        lambda_l1: 0.06358513989723305
+        lambda_l2: 0.005424921517723217
+        learning_rate: 0.13087644367047999
+        max_depth: 6
+        min_data_in_leaf: 15
+        num_leaves: 18
+      tuned_at: '2026-09-26T11:14:25+00:00'
+    spring:
+      params:
+        bagging_fraction: 0.669472155784139
+        bagging_freq: 10
+        feature_fraction: 0.525181304011921
+        lambda_l1: 4.395708795136907
+        lambda_l2: 4.974159547784735
+        learning_rate: 0.04889575036201347
+        max_depth: 5
+        min_data_in_leaf: 104
+        num_leaves: 154
+      tuned_at: '2026-09-26T11:27:07+00:00'
+    summer:
+      params:
+        bagging_fraction: 0.5423169487896692
+        bagging_freq: 8
+        feature_fraction: 0.5189860482054542
+        lambda_l1: 0.014501977128177948
+        lambda_l2: 0.0024264928375441587
+        learning_rate: 0.028074098458303384
+        max_depth: 11
+        min_data_in_leaf: 27
+        num_leaves: 24
+      tuned_at: '2026-09-26T11:36:54+00:00'
+    winter:
+      params:
+        bagging_fraction: 0.5550113075084498
+        bagging_freq: 4
+        feature_fraction: 0.6510073667384206
+        lambda_l1: 0.7813089389641796
+        lambda_l2: 0.014828596384780984
+        learning_rate: 0.07253737624298774
+        max_depth: 8
+        min_data_in_leaf: 173
+        num_leaves: 27
+      tuned_at: '2026-09-26T11:20:34+00:00'
+xgboost:
+  dk1:
+    autumn:
+      params:
+        colsample_bytree: 0.5221282995441765
+        gamma: 2.5299912131440268
+        learning_rate: 0.017386489611977883
+        max_depth: 12
+        min_child_weight: 17
+        reg_alpha: 2.1782761724537854
+        reg_lambda: 5.172432020639425
+        subsample: 0.5521517203986411
+      tuned_at: '2026-09-26T11:32:44+00:00'
+    spring:
+      params:
+        colsample_bytree: 0.5633453643570634
+        gamma: 0.6701475149756299
+        learning_rate: 0.035050688470138015
+        max_depth: 8
+        min_child_weight: 52
+        reg_alpha: 0.234410980348789
+        reg_lambda: 3.0205480539441787
+        subsample: 0.6962940594976728
+      tuned_at: '2026-09-26T12:10:14+00:00'
+    summer:
+      params:
+        colsample_bytree: 0.6815334730224831
+        gamma: 4.709089709270804
+        learning_rate: 0.05135326916080113
+        max_depth: 11
+        min_child_weight: 7
+        reg_alpha: 0.032931531083736074
+        reg_lambda: 0.10153376588928206
+        subsample: 0.5927208594357253
+      tuned_at: '2026-09-26T12:29:31+00:00'
+    winter:
+      params:
+        colsample_bytree: 0.6814723240085586
+        gamma: 1.4859354184876354
+        learning_rate: 0.05118208317204088
+        max_depth: 9
+        min_child_weight: 56
+        reg_alpha: 0.020339312095668114
+        reg_lambda: 0.004973925267638952
+        subsample: 0.725848073163913
+      tuned_at: '2026-09-26T11:54:25+00:00'

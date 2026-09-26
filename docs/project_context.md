@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-24_
+_Last updated: 2026-09-26_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -387,6 +387,10 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   search on synthetic January data). `tests/conftest.py` now redirects the store to
   `tmp_path` for every test, and the two entries were removed.
 - No headline (tuned, full-window) run has been done for any family yet.
+- **Superseded 2026-09-26:** first tuned all-family run done (§12, 2026-09-26);
+  `configs/best_params.yaml` now holds all four seasons for `lightgbm`, `xgboost`, `dnn`,
+  `dnn_multi` and `ddnn` under `dk1`, all tuned 2026-09-26 on the dev artifact. The old
+  `ddnn` entries (2026-09-15, pre-A03-fix data) were discarded and re-searched.
 
 **Hourly-mean artifact (2026-09-15):** `data/features/features_dk1_hourly_hmean.parquet`
 — **26,646 rows × 556 cols**, same window, built from the DB copy with the hourly-mean
@@ -779,6 +783,57 @@ scatter) — they are styled for the thesis and must not drift from it.
 ## 12. History — decisions that still bind
 
 Condensed; superseded detail lives in git history.
+
+**2026-09-26 — all families, same 2026 periods (first tuned headline run).** Same
+artifact and periods as the 2026-09-24 LEAR test (`data/features_dev/features_dk1_hourly.parquet`;
+B = 2025-10-01 → 2026-06-22, hold-out 2026-06-23 → 2026-09-25), one walk-forward
+2025-10-01 → 2026-09-25 21:00 per family scored on each period over identical hours, LEAR in
+its production setup (`train_window_hours: 35040`, arcsinh) and every other family on
+that window with its current YAML. Seasonal Optuna searches for every tuned family (the
+stale `ddnn` entries deleted first, user's call), saved to `configs/best_params.yaml`.
+Run in parallel: LEAR/LightGBM/XGBoost on CPU (2/8/8 threads), the three nets on GPU,
+each process on its own param-store copy, merged afterwards; ~6 h wall-clock. Outputs in
+`results/<model>_h2026/`. LEAR's hold-out MAE reproduced 25.01 exactly.
+DM two-sided on daily MAE vs LEAR; bias = mean error on the top-10 % price hours.
+
+| B (6,360 h) | MAE | RMSE | rMAE | top-10 % bias | DM p |
+|---|---|---|---|---|---|
+| ddnn | **13.53** | 22.02 | **0.371** | −25.1 | < 0.001 |
+| dnn_multi | 14.29 | **21.89** | 0.392 | −24.3 | 0.001 |
+| dnn | 15.43 | 22.06 | 0.423 | −15.4 | 0.27 |
+| lear | 15.84 | 23.99 | 0.434 | −19.5 | — |
+| xgboost | 15.93 | 22.34 | 0.437 | −17.6 | 0.85 |
+| lightgbm | 16.44 | 23.09 | 0.451 | −17.5 | 0.21 |
+
+| Hold-out (2,278 h) | MAE | RMSE | rMAE | top-10 % bias | DM p |
+|---|---|---|---|---|---|
+| ddnn | **24.00** | 40.61 | **0.528** | **−27.6** | 0.42 |
+| lear | 25.01 | **39.08** | 0.550 | −46.5 | — |
+| dnn_multi | 25.35 | 39.51 | 0.558 | −47.9 | 0.76 |
+| dnn | 26.31 | 40.74 | 0.579 | −49.2 | 0.10 |
+| lightgbm | 29.37 | 42.80 | 0.646 | −57.9 | < 0.001 |
+| xgboost | 30.99 | 44.73 | 0.682 | −64.1 | < 0.001 |
+
+`ddnn` (retuned) is best on MAE in both periods — significant on B, not on the
+hold-out — and cuts the hold-out spike under-forecast LEAR could not (−46.5 → −27.6).
+Whole-run probabilistic: CRPS 12.10, coverage 50 % 0.525 / 90 % 0.903 (old-params run
+2026-09-15: 0.433 / 0.855). `dnn_multi` beats LEAR on B, ties on the hold-out; the GBDTs
+tie on B and lose clearly on the summer hold-out. The Railway volume's param store does
+**not** have these entries yet (still no `ddnn` autumn there).
+
+**2026-09-24 — LEAR training window and target scaling (measured, nothing changed).**
+Artifact `data/features_dev/features_dk1_hourly.parquet`; periods A = 2024-07-01 →
+2025-01-08, B = 2025-10-01 → 2026-06-22, hold-out 2026-06-23 → 2026-09-25 used once.
+Window grid (expanding excluded by the user), MAE A / B: 8 weeks 22.76 / 17.67,
+12 weeks 22.50 / 17.46, 1 year 21.81 / 16.12, **2 years 20.15 / 15.25** (every shorter
+window worse, DM p < 0.001); forecast averages across windows within 1 % of 2 years,
+never significant. Hold-out, 2 years vs production (`train_window_hours: 35040`):
+25.83 vs **25.01**, DM p = 0.024 for production. **More history is better; the
+regime-drift concern is not supported. Production window kept.** Scaling (2-year
+window): linear target halves the spike bias (A top-10 % −42.7 → −19.6) but raises MAE
+20.15 → 24.62; linear target and features 34.80 (A) / 30.22 (B). **arcsinh stays**;
+the experimental switch was reverted. The spike under-forecast (−46 €/MWh on the
+hold-out's top 10 %) is structural to LEAR in every configuration tried.
 
 **2026-09-24 — ENTSO-E price sequences + neighbour prices (user's calls).** A44
 can return several TimeSeries per zone (`classificationSequence` position). DE_LU
