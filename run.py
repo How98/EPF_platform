@@ -42,23 +42,63 @@ def _seconds_until(hour_utc: int) -> float:
     return (nxt - now).total_seconds()
 
 
-def _run_once() -> None:
+# Settled-price top-up after the auction publishes (~12:42 CET = 10:42 UTC in
+# summer, 11:42 UTC in winter); 13:00 UTC clears it year-round. -1 disables it.
+DEFAULT_PRICES_HOUR_UTC = 13
+
+# A feed that has not published at the scheduled hour (2026-09-24: four zones'
+# day-ahead load forecasts missing at 09:05 UTC) gets one targeted second try this
+# many minutes after the scheduled start. 0 disables it.
+DEFAULT_RETRY_MINUTES = 30
+
+
+def _run_once() -> bool:
+    """True when tomorrow is fully covered; False when a feed was short or the run failed."""
     try:
         from scripts.daily_update import run_once
-        run_once()
+        return run_once()
     except Exception:
         # Never let one bad day kill the thread: the site stays up and the job
         # tries again at the next scheduled time.
         LOG.exception("Daily update failed; retrying at the next scheduled run.")
+        return False
 
 
-def _scheduler(hour_utc: int) -> None:
+def _retry() -> None:
+    try:
+        from scripts.daily_update import retry_missing
+        retry_missing()
+    except Exception:
+        LOG.exception("Retry failed; the first run's forecast (if any) stands.")
+
+
+def _prices_scheduler(hour_utc: int) -> None:
+    """Afternoon: fetch the auction result so tomorrow's forecast gets its settled
+    price the same day. Its own thread and hour; it never overlaps the morning job."""
+    while True:
+        time.sleep(_seconds_until(hour_utc))
+        try:
+            from scripts.daily_update import refresh_prices
+            refresh_prices()
+        except Exception:
+            LOG.exception("Settled-price top-up failed; the next morning's run catches up.")
+
+
+def _scheduler(hour_utc: int, retry_minutes: int) -> None:
     if _truthy("EPF_RUN_ON_BOOT"):
         LOG.info("EPF_RUN_ON_BOOT set — running the daily update now.")
         _run_once()
     while True:
         time.sleep(_seconds_until(hour_utc))
-        _run_once()
+        started = time.monotonic()
+        if _run_once() or not retry_minutes:
+            continue
+        # Anchored to the scheduled start, not to the end of the first run, so a
+        # slow first run cannot push the retry past the auction gate.
+        wait = retry_minutes * 60 - (time.monotonic() - started)
+        LOG.info("Input missing for tomorrow — targeted retry in %.0f min.", max(wait, 0) / 60)
+        time.sleep(max(wait, 0))
+        _retry()
 
 
 def main() -> None:
@@ -72,8 +112,14 @@ def main() -> None:
         LOG.warning("Scheduler disabled (EPF_DISABLE_SCHEDULER); serving only.")
     else:
         hour = int(os.environ.get("EPF_DAILY_UTC_HOUR", DEFAULT_HOUR_UTC))
-        LOG.info("Daily update scheduled for %02d:00 UTC.", hour)
-        threading.Thread(target=_scheduler, args=(hour,), daemon=True).start()
+        retry = int(os.environ.get("EPF_DAILY_RETRY_MINUTES", DEFAULT_RETRY_MINUTES))
+        LOG.info("Daily update scheduled for %02d:00 UTC (retry if short: %s).",
+                 hour, f"+{retry} min" if retry else "off")
+        threading.Thread(target=_scheduler, args=(hour, retry), daemon=True).start()
+        prices_hour = int(os.environ.get("EPF_PRICES_UTC_HOUR", DEFAULT_PRICES_HOUR_UTC))
+        if prices_hour >= 0:
+            LOG.info("Settled-price top-up scheduled for %02d:00 UTC.", prices_hour)
+            threading.Thread(target=_prices_scheduler, args=(prices_hour,), daemon=True).start()
 
     flag_options = {
         "server.port": int(os.environ.get("PORT", 8501)),

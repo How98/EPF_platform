@@ -84,3 +84,50 @@ def test_a_neighbour_zone_can_supply_the_future_hours(db, wx_config):
 
     spec = dataclasses.replace(SPEC, load_forecast_zones=("DK1", "DK2"))
     assert build_feature_view(spec, db_path=db, weather_config=wx_config) == 4
+
+
+def test_retry_downloads_only_what_is_short_and_reforecasts_only_on_new_hours(monkeypatch, tmp_path):
+    """The second attempt maps each lagging column to its own feed (not a full
+    download), and re-runs the models only when the artifact reaches further."""
+    import pandas as pd
+    from scripts import daily_update as du
+
+    reports, weather, fuel = du.sources_for(
+        ["load_forecast_mw_de_lu", "load_forecast_mw_dk2", "gen_dk1_fossil_gas_lag_48",
+         "net_flow_no2_lag_72", "load_actual_mw_lag_48", "wx_fc_temperature_2m_dk1_aarhus"], "dk1")
+    assert reports == {"day_ahead_load_forecast": {"DE_LU", "DK2"},
+                       "generation_by_type": {"DK1"},
+                       "physical_flows": {"DK1", "NO2"},
+                       "total_load": {"DK1"}}
+    assert weather and not fuel
+
+    idx = pd.date_range("2026-09-24", periods=72, freq="h", tz="UTC")
+    art = tmp_path / "features_dk1_hourly.parquet"
+    y = pd.Series(50.0, index=idx, name="price_eur_mwh")
+    y.iloc[-30:-24] = float("nan")                       # first run: 6 forward hours
+    y.to_frame().to_parquet(art)
+
+    ran, fetched = [], []
+    monkeypatch.setattr(du, "FEATURES_DIR", tmp_path)
+    monkeypatch.setattr(du, "missing_inputs", lambda _: ["load_forecast_mw_dk1"])
+    monkeypatch.setattr(du, "refresh_sources", lambda *a: fetched.append(a))
+    monkeypatch.setattr(du, "run_models", lambda m, r: ran.append(m))
+    monkeypatch.setattr(du, "report_freshness", lambda *a, **k: [])
+
+    def rebuild(tail_nan):
+        def _rebuild(_):
+            z = y.copy()
+            z.iloc[-tail_nan:] = float("nan")
+            z.to_frame().to_parquet(art)
+            return art, tail_nan
+        return _rebuild
+
+    monkeypatch.setattr(du, "rebuild_artifact", rebuild(24))   # the feed arrived
+    assert du.retry_missing(models=["lear"]) and ran == [["lear"]]
+    assert fetched == [({"day_ahead_load_forecast": {"DK1"}}, False, False)]
+
+    monkeypatch.setattr(du, "rebuild_artifact", rebuild(24))   # still the same reach
+    assert not du.retry_missing(models=["lear"]) and ran == [["lear"]]
+
+    monkeypatch.setattr(du, "missing_inputs", lambda _: [])    # nothing short: no download
+    assert not du.retry_missing() and len(fetched) == 2

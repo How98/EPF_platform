@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,6 +87,22 @@ def refresh_database(days_back: int = 7) -> None:
         add_fuel_prices(con, start.isoformat(), end.isoformat())
 
 
+def refresh_prices() -> None:
+    """Afternoon top-up: today's and tomorrow's auction results for every zone,
+    nothing else. The morning job runs before the auction clears (~12:42 CET), so
+    without this the Day-ahead page shows tomorrow's forecast with no settled price
+    beside it until the next morning. No rebuild, no models — the page reads the
+    prices straight from the database."""
+    today = dt.date.today()
+    LOG.info("Settled prices: %s .. %s (end exclusive)", today, today + dt.timedelta(days=2))
+    with duckdb.connect(str(DB_PATH)) as con:
+        add_entsoe_reports(con, ReportConfig(
+            api_token=load_api_token(), zones=tuple(ZONE_LABELS.values()),
+            period_start=today.isoformat(),
+            period_end=(today + dt.timedelta(days=2)).isoformat()),
+            only=["day_ahead_prices"])
+
+
 def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
     """Rebuild the feature view (inside the DB) then the parquet artifact.
     Returns the path and how many forward (still unpriced) hours it carries."""
@@ -107,7 +124,7 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
 
 
 def report_freshness(config_path: Path = DEFAULT_CONFIG,
-                     top: int = 5) -> list[tuple[str, object, object]]:
+                     top: int | None = 5) -> list[tuple[str, object, object]]:
     """Name the columns that cap how far the artifact can reach, earliest first.
 
     The freshness guard. Trailing forward-fill is suppressed (build_features)
@@ -127,6 +144,8 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
     "behind" feeds while the real constraint was a generation column
     (gen_dk1_fossil_hard_coal, NULL since an idle plant stopped reporting). So
     this walks every column the artifact actually consumes.
+
+    top=None returns every column, silently (the retry's input).
     """
     cfg = FeatureConfig.from_yaml(config_path)
     spec = ViewSpec.from_yaml(config_path)
@@ -161,12 +180,123 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
     ]
     # An all-NULL column blocks everything, so sort those first, then by reach.
     capped.sort(key=lambda row: (row[2] is not None, row[2]))
+    if top is None:
+        return capped
 
     LOG.error("Freshness — the artifact reaches only as far as its stalest input:")
     for col, last_real, reach in capped[:top]:
         LOG.error("  %s: last real %s -> reaches %s (+%dh)",
                   col, last_real, reach, offsets[col])
     return capped[:top]
+
+
+_Z = "|".join(z.lower() for z in ZONE_LABELS.values())
+# Artifact column -> the ENTSO-E report that feeds it; the group, when present, is
+# the zone to re-download. Columns without a zone belong to the region itself.
+ENTSOE_SOURCES = (
+    (rf"load_forecast_mw_({_Z})$", "day_ahead_load_forecast"),
+    (rf"gen_({_Z})_", "generation_by_type"),
+    (rf"rf_\w+_mw_({_Z})$", "day_ahead_solar_wind"),
+    (rf"net_flow_({_Z})$", "physical_flows"),       # the border region <-> zone
+    (r"load_actual_mw$", "total_load"),
+    (r"price_eur_mwh$", "day_ahead_prices"),
+)
+
+
+def missing_inputs(config_path: Path = DEFAULT_CONFIG) -> list[str]:
+    """Columns that stop the artifact short of the end of the next delivery day
+    (market time). Empty = tomorrow is fully covered, nothing to retry."""
+    spec = ViewSpec.from_yaml(config_path)
+    # Built from dates, not now + 24 h: a Timedelta is absolute and lands an hour
+    # off across a DST switch (the window_utc bug, §11.6).
+    day_after = pd.Timestamp.now(tz=spec.local_tz).date() + dt.timedelta(days=2)
+    need = pd.Timestamp(day_after).tz_localize(spec.local_tz) - pd.Timedelta(hours=1)
+    return [col for col, _, reach in report_freshness(config_path, top=None)
+            if reach is None or pd.Timestamp(reach) < need]
+
+
+def sources_for(columns: list[str], region: str) -> tuple[dict[str, set[str]], bool, bool]:
+    """Map lagging columns to what must be re-downloaded:
+    ({ENTSO-E report: zone labels}, weather forecast?, fuel?)."""
+    region = region.upper()
+    reports: dict[str, set[str]] = {}
+    weather = fuel = False
+    for col in columns:
+        if col.startswith("wx_fc_"):
+            weather = True
+        elif col.startswith("fuel_"):
+            fuel = True
+        elif hit := next(((m, rep) for pat, rep in ENTSOE_SOURCES
+                          if (m := re.match(pat, re.sub(r"_lag_\d+$", "", col)))), None):
+            m, report = hit
+            zone = m.group(1).upper() if m.groups() else region
+            reports.setdefault(report, set()).update(
+                {region, zone} if report == "physical_flows" else {zone})
+        else:
+            LOG.warning("No source known for lagging column %s; not retried.", col)
+    return reports, weather, fuel
+
+
+def refresh_sources(reports: dict[str, set[str]], weather: bool, fuel: bool,
+                    days_back: int = 3) -> None:
+    """The targeted re-download: only the reports/zones that were short. Three
+    days back covers every lag the artifact reads at tomorrow's hours (≤ 72 h)."""
+    today = dt.date.today()
+    start, end = today - dt.timedelta(days=days_back), today + dt.timedelta(days=2)
+    with duckdb.connect(str(DB_PATH)) as con:
+        if reports:
+            token = load_api_token()
+            for report, zones in sorted(reports.items()):
+                LOG.info("Retry: ENTSO-E %s for %s", report, ", ".join(sorted(zones)))
+                add_entsoe_reports(con, ReportConfig(
+                    api_token=token, zones=tuple(sorted(zones)),
+                    period_start=start.isoformat(), period_end=end.isoformat()),
+                    only=[report])
+        if weather:
+            LOG.info("Retry: weather forecast")
+            add_weather(con, start.isoformat(), (end - dt.timedelta(days=1)).isoformat(),
+                        source="forecast")
+        if fuel:
+            LOG.info("Retry: fuel & carbon")
+            add_fuel_prices(con, start.isoformat(), end.isoformat())
+
+
+def _forward_tail(path: Path, target_col: str) -> pd.Timestamp | None:
+    """Last unpriced hour the artifact carries — how far a forecast can reach."""
+    if not path.exists():
+        return None
+    y = pd.read_parquet(path, columns=[target_col])[target_col]
+    return y.index[y.isna()].max() if y.isna().any() else None
+
+
+def retry_missing(config_path: Path = DEFAULT_CONFIG, models: list[str] | None = None,
+                  residual_models: list[str] | None = None) -> bool:
+    """Second attempt: re-download only the feeds that were short, rebuild, and
+    rerun the models only if the artifact now reaches further. Returns True when
+    it re-forecast."""
+    missing = missing_inputs(config_path)
+    if not missing:
+        LOG.info("Retry: nothing missing; the first run already covers tomorrow.")
+        return False
+    cfg = FeatureConfig.from_yaml(config_path)
+    artifact = FEATURES_DIR / cfg.output_path.name
+    before = _forward_tail(artifact, cfg.target_col)
+    LOG.info("Retry: %d lagging columns (e.g. %s)", len(missing), ", ".join(missing[:5]))
+
+    refresh_sources(*sources_for(missing, ViewSpec.from_yaml(config_path).region))
+    artifact, _ = rebuild_artifact(config_path)
+    after = _forward_tail(artifact, cfg.target_col)
+    if after is None or (before is not None and after <= before):
+        LOG.warning("Retry: no new forward hours (still through %s); the published "
+                    "forecast stands.", before)
+        report_freshness(config_path)
+        return False
+
+    LOG.info("Retry: artifact now reaches %s (was %s) — re-forecasting.", after, before)
+    run_models(_env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models,
+               _env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
+               if residual_models is None else residual_models)
+    return True
 
 
 def run_models(models: list[str], residual_models: list[str]) -> None:
@@ -212,8 +342,10 @@ def run_once(
     models: list[str] | None = None,
     residual_models: list[str] | None = None,
     keep_days: int | None = None,
-) -> None:
-    """The whole daily chain. Called by run.py's scheduler thread and by main()."""
+) -> bool:
+    """The whole daily chain. Called by run.py's scheduler thread and by main().
+    Returns True when tomorrow is fully covered, False when a feed was short
+    (run.py then schedules retry_missing)."""
     days_back = int(os.environ.get("EPF_DAILY_DAYS_BACK", 7)) if days_back is None else days_back
     models = _env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models
     residual_models = (_env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
@@ -233,11 +365,12 @@ def run_once(
             "written under today's run_id would read as today's forecast.",
             artifact.name)
         report_freshness(config_path)
-        return
+        return False
 
     run_models(models, residual_models)
     prune(keep_days)
     LOG.info("Daily update complete: %d forward hours forecast.", n_forward)
+    return not missing_inputs(config_path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -249,6 +382,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--models", default=None,
                    help="Comma-separated model families (default: lear,ddnn).")
+    p.add_argument("--prices-only", action="store_true",
+                   help="Afternoon top-up: download today's and tomorrow's settled "
+                        "day-ahead prices for every zone; no rebuild, no models.")
+    p.add_argument("--retry", action="store_true",
+                   help="Second attempt only: re-download the feeds that stop the "
+                        "artifact short of tomorrow, re-forecast if it now reaches further.")
     p.add_argument("--skip-download", action="store_true",
                    help="Rebuild and forecast from the database as it stands.")
     p.add_argument("--log-level", default="INFO",
@@ -261,7 +400,12 @@ def main(argv: list[str] | None = None) -> int:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     try:
-        if args.skip_download:
+        if args.prices_only:
+            refresh_prices()
+        elif args.retry:
+            retry_missing(args.config,
+                          models=args.models.split(",") if args.models else None)
+        elif args.skip_download:
             _, n_forward = rebuild_artifact(args.config)
             if n_forward == 0:
                 LOG.error("No forward hours — skipping the model runs.")
