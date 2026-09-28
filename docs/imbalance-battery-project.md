@@ -1,8 +1,116 @@
 # Imbalance-Market Battery Project — plan against the current codebase
 
-_Written 2026-09-10. Companion to `docs/project_context.md` (durable reference) and
-`docs/portfolio-projects.md` (portfolio evaluation). Every claim about the current code
+_Written 2026-09-10. Companion to `docs/project_context.md` (durable reference).
+(`docs/portfolio-projects.md`, cited below, no longer exists — its "live service" is now
+the Railway deployment, `project_context.md` §11.5.) Every claim about the current code
 points at a real file; every claim about data availability was probed live._
+
+---
+
+## 0. Status review and TODO — 2026-09-28 (read this first)
+
+The day-ahead product is done and deployed, so this project restarts. §§1–10 below are
+the original plan; this section says what still holds, what the platform changed
+underneath it, and what is left, in order.
+
+### 0.1 Where the code actually is
+
+| Phase | Plan said | Actual state (2026-09-28) |
+|---|---|---|
+| 0 — MTU target | decide | ✅ Hourly mean (2026-09-15). Plus option A (2026-09-24): `epf/evaluation/mtu.py` splits hourly forecasts into quarters for display. |
+| 1 — ingest | `energinet.py`, A84, Data Manager, tests | ✅ **Code** only. `EDS_DATASETS` (6 datasets), A84 `balancing_energy_prices`, the Data Manager section (now `app/views/operations.py`, not `app/pages/2_Data_Manager.py`), `tests/test_energinet.py`. |
+| 1 — **data** | full history 2025-03-04 → now | ❌ **Not downloaded.** Dev DB copy (probed 2026-09-28): `imbalance_prices` holds **104 rows per zone** (2026-09-09 22:00 → 09-10 23:45 UTC: the one-day smoke test); `mfrr_*`, `afrr_capacity`, `fcr_capacity` have one day each; `balancing_energy_prices` has 3 weeks (09-06 → 09-26). |
+| 2 — 15-min view, config, leakage profile, artifact | build | ❌ Nothing. `feature_view.py` is hourly by design now (every source averaged to the hour); no imbalance config, no T−h profile. |
+| 3 — retarget models | new naive, 96 outputs | ❌ Nothing. |
+| 4 — battery optimizer | MILP | ❌ Nothing; no solver in the environment. |
+| 5 — live service | fold in | ❌ `scripts/daily_update.py` deliberately skips Energinet. |
+| App | 3 Balancing pages | Market-data Balancing page ✅ (reads all 7 tables). The three product pages are only a docstring in `app/Home.py`. |
+
+### 0.2 What the platform changed under the plan (stale assumptions)
+
+1. **"15 min" in the context bar is already done.** `shell.RESOLUTIONS` ships
+   *Native MTU / Hourly mean*; Native MTU already shows 15-minute series. The
+   "add `15 min`" notes in `app/shell.py` and `app/Home.py`'s docstring are stale.
+2. **Registering a new naive is not enough (Phase 3.2).** `epf/evaluation/runner.py`
+   hard-imports `naive_last_week` to fill `y_naive`, and `metrics.rmae` documents the
+   168 h denominator. The benchmark must become a runner/config choice, not only a
+   new `@register`.
+3. **"Separate repo, no solver in the thesis package" (Phase 4.1) no longer fits.** The
+   thesis is delivered; the target is the deployed product, and `app/Home.py` plans
+   `views/battery.py` / `views/revenue.py` in this app. Where the optimizer lives is
+   an open decision (D4).
+4. **Operational admissibility is now a hard-learned rule** (2026-09-21, four live
+   failures): a feature is admissible only if published before the run. For
+   imbalance this is the T−h profile of Phase 2.5 — and the publication delays must be
+   **measured**, as the plan already said. None were measured beyond one observation
+   (2026-09-15: price of the 17:30 quarter out by 18:16 UTC).
+5. **The live service runs once a day, pre-auction.** A T−h imbalance forecast is an
+   *intraday, rolling* product. Settled 2026-09-28 (user): it becomes a **third
+   scheduler thread** in `run.py` (DuckDB stays; one process), independent in schedule,
+   sharing only the DB — so it needs one shared DB-write lock with the daily jobs.
+   Storage is not a constraint (measured 2026-09-28): balancing data is ~20–30 MB/year;
+   the 1.94 GB dev file is 0.23 GB of data, ~1.34 GB of primary-key indexes and
+   ~0.37 GB of dead space from the 09-22 overwrite re-ingest (a rewrite recovers it).
+   No retention window. Postgres was considered and rejected for now (slower analytical
+   view, larger on disk; revisit only if jobs must become separate services).
+6. **The day-ahead leg is quarter-hourly now.** DK1 settles in 96 MTUs; the forecaster
+   emits hourly means split along the ramp (`mtu.hourly_to_quarters`, quarter MAE
+   ~20 €/MWh on LEAR). The two-leg revenue stack (Phase 4.2) gets its day-ahead
+   quarter prices from that split, and its error enters the revenue numbers. The
+   `ddnn` served in production (added 2026-09-26) also provides the DA quantiles.
+7. **Per-day 96-output families (Phase 3.3) are questionable.** For day-ahead a native
+   96-output model was rejected. An imbalance forecast issued at T−h is naturally a
+   **per-row** model (features lagged ≥ h + publication delay); the walk-forward
+   harness already handles that with daily recalibration. `lear`, `dnn_multi` may just
+   be dropped.
+8. **ENTSO-E A03 bug (fixed 2026-09-22)** does not touch Energinet (JSON), and the dev
+   copy's A84 rows post-date the overwrite re-ingest. The live `data/database/` and the
+   Railway volume are still unrepaired — irrelevant here unless they are used.
+9. `balancing_energy_prices` for DE_LU still needs its control-area EIC mapped
+   (`ponytail:` note in `entsoe.py`); only relevant for a second region.
+
+### 0.3 Decisions needed from Guillermo (block the marked steps)
+
+- **D1 — operating lead time `h`** (15 / 30 / 60 min). Sets admissibility *and* the
+  live job's schedule (each quarter − h). Decide after T2.
+- **D2 — rollout:** backtest first then live, or live from the start. (Live intraday
+  is the assumed target since 2026-09-28.)
+- **D3 — revenue streams.** Imbalance only (clean) vs + FCR/aFRR/mFRR capacity.
+- **D4 — where the optimizer lives.** `epf/battery/` with the solver as an optional
+  extra (in the app, like the Home.py seam assumes) vs a separate repo.
+- **D5 — benchmark(s)** for rMAE: persistence (last published imbalance price) vs
+  the day-ahead spot of the same MTU, or both (one as the denominator).
+- **D6 — battery spec:** MW / MWh, round-trip efficiency, cycle limit.
+- D7 (optional) — 30 min on `newtransparency.entsoe.eu` for intraday prices (§9.5).
+
+### 0.4 TODO — in order (approved 2026-09-28)
+
+- [ ] **T1 — download the balancing history** into the dev copy: Energinet (6
+      datasets, DK1+DK2) and A84, 2025-03-04 → 2026-09-29.
+- [ ] **T2 — measure publication delays** per field of `ImbalancePrice` and
+      `MfrrEnergyActivationMarket` (poll a few hours); numbers into
+      `project_context.md` §12.
+- [ ] **T3 — decide D1–D6.**
+- [ ] **T4 — Phase 2:** sibling 15-min feature builder (not a bend of the hourly
+      view); `configs/dk1_imbalance_features.yaml` with `h` and lags in quarter steps;
+      hourly exogenous spread onto quarters under the no-trailing-ffill invariant; DA
+      spot future-known; 2026-03-04 regime flag; T−h leakage profile + test;
+      **incremental mode** (rebuild only a recent tail) for the live job.
+- [ ] **T5 — Phase 3:** runner's naive becomes a config choice; register the D5
+      benchmark(s); per-row families + `ddnn` (CRPS/pinball/coverage); best-params
+      namespaced by target.
+- [ ] **T6 — Phase 4:** MILP over 96 quarters (D4, D6); optimise on forecast, settle
+      on realised (asserted in a test); deterministic-median vs quantile-scenario;
+      revenue by regime.
+- [ ] **T7 — live job:** third scheduler thread in `run.py` + shared DB-write lock;
+      every quarter: Energinet refresh → incremental build → predict. Measure the
+      `ddnn` torch-subprocess cost.
+- [ ] **T8 — app:** `pages["Balancing"]` (Imbalance price · Dispatch & SoC ·
+      Revenue stack); drop the stale "add 15 min" notes in `shell.py`, `Home.py`, §11.6.
+- [ ] **T9 — README caveats** (§7: BRP regulation, prequalification,
+      efficiency/cycle assumptions next to every number).
+- [ ] *Optional* — DB compaction script (rewrite the file; recovers dead space).
+
 
 ---
 

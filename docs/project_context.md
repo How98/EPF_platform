@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-26_
+_Last updated: 2026-09-28_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -492,9 +492,13 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
 ### 11.3b Imbalance-market battery project (`docs/imbalance-battery-project.md`)
 
 - **Phase 0 ✅ (2026-09-15)** — target = hourly mean, all series (§6, §12).
+- **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
+  status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
+  `docs/imbalance-battery-project.md` §0 — that list is authoritative.
 - **Phase 1 ✅ code (2026-09-15)** — `energinet.py` + A84 `balancing_energy_prices`, Data
   Manager section, offline tests. Smoke-tested live on one day into the DB copy. The full
-  history download (2025-03-04 → now) is a user Data Manager action on the copy.
+  history download (2025-03-04 → now) is a user Data Manager action on the copy —
+  **still not done as of 2026-09-28** (dev copy: one day of Energinet data per table).
 - **Phase 2 next** — 15-minute feature view + artifact + T−h leakage profile. **Open
   decision:** operating lead time `h`. Measure the publication delay of `imbalance_prices`
   first (on 2026-09-15 18:16 UTC the 17:30 quarter's price was published and the 17:45
