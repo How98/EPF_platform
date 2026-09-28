@@ -112,7 +112,7 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
     LOG.info("Rebuilding view for %s", spec.region)
     LOG.info("View rows: %d", build_feature_view(spec))
 
-    df = build_feature_frame(cfg, spec)
+    df = build_feature_frame(cfg, spec, forward_until=next_day_end(spec))
     out = FEATURES_DIR / cfg.output_path.name
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(out, engine="pyarrow", compression="zstd", index=True)
@@ -120,6 +120,9 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
     n_forward = int(df[cfg.target_col].isna().sum())
     LOG.info("Artifact %s: %d rows, %d forward hours, through %s",
              out, len(df), n_forward, df.index.max())
+    if df.attrs["forward_dropped"]:
+        LOG.warning("DEGRADED forecast: built without %s",
+                    ", ".join(df.attrs["forward_dropped"]))
     return out, n_forward
 
 
@@ -205,14 +208,20 @@ ENTSOE_SOURCES = (
 )
 
 
-def missing_inputs(config_path: Path = DEFAULT_CONFIG) -> list[str]:
-    """Columns that stop the artifact short of the end of the next delivery day
-    (market time). Empty = tomorrow is fully covered, nothing to retry."""
-    spec = ViewSpec.from_yaml(config_path)
+def next_day_end(spec: ViewSpec) -> pd.Timestamp:
+    """Last hour of the next delivery day (market time) — what a run must cover."""
     # Built from dates, not now + 24 h: a Timedelta is absolute and lands an hour
     # off across a DST switch (the window_utc bug, §11.6).
     day_after = pd.Timestamp.now(tz=spec.local_tz).date() + dt.timedelta(days=2)
-    need = pd.Timestamp(day_after).tz_localize(spec.local_tz) - pd.Timedelta(hours=1)
+    return pd.Timestamp(day_after).tz_localize(spec.local_tz) - pd.Timedelta(hours=1)
+
+
+def missing_inputs(config_path: Path = DEFAULT_CONFIG) -> list[str]:
+    """Columns that stop the artifact short of the end of the next delivery day
+    (market time). Empty = tomorrow is fully covered, nothing to retry. A short
+    column no longer blocks the forecast (the build drops it — a degraded run),
+    but it still triggers the retry, which re-forecasts once it arrives."""
+    need = next_day_end(ViewSpec.from_yaml(config_path))
     return [col for col, _, reach in report_freshness(config_path, top=None)
             if reach is None or pd.Timestamp(reach) < need]
 
@@ -263,12 +272,15 @@ def refresh_sources(reports: dict[str, set[str]], weather: bool, fuel: bool,
             add_fuel_prices(con, start.isoformat(), end.isoformat())
 
 
-def _forward_tail(path: Path, target_col: str) -> pd.Timestamp | None:
-    """Last unpriced hour the artifact carries — how far a forecast can reach."""
+def _forward_state(path: Path, target_col: str) -> tuple[pd.Timestamp | None, set[str]]:
+    """Last unpriced hour the artifact carries (how far a forecast can reach) and
+    the features it was built without (a degraded run)."""
     if not path.exists():
-        return None
-    y = pd.read_parquet(path, columns=[target_col])[target_col]
-    return y.index[y.isna()].max() if y.isna().any() else None
+        return None, set()
+    df = pd.read_parquet(path, columns=[target_col])
+    y = df[target_col]
+    return (y.index[y.isna()].max() if y.isna().any() else None,
+            set(df.attrs.get("forward_dropped", ())))
 
 
 def retry_missing(config_path: Path = DEFAULT_CONFIG, models: list[str] | None = None,
@@ -282,19 +294,25 @@ def retry_missing(config_path: Path = DEFAULT_CONFIG, models: list[str] | None =
         return False
     cfg = FeatureConfig.from_yaml(config_path)
     artifact = FEATURES_DIR / cfg.output_path.name
-    before = _forward_tail(artifact, cfg.target_col)
+    before, dropped_before = _forward_state(artifact, cfg.target_col)
     LOG.info("Retry: %d lagging columns (e.g. %s)", len(missing), ", ".join(missing[:5]))
 
     refresh_sources(*sources_for(missing, ViewSpec.from_yaml(config_path).region))
     artifact, _ = rebuild_artifact(config_path)
-    after = _forward_tail(artifact, cfg.target_col)
-    if after is None or (before is not None and after <= before):
-        LOG.warning("Retry: no new forward hours (still through %s); the published "
-                    "forecast stands.", before)
+    after, dropped_after = _forward_state(artifact, cfg.target_col)
+    reaches_further = after is not None and (before is None or after > before)
+    # Same reach but fewer features dropped: a missing feed arrived, so the
+    # degraded forecast can be replaced by a full one.
+    restored = after is not None and after == before and dropped_after < dropped_before
+    if not (reaches_further or restored):
+        LOG.warning("Retry: no new forward hours or features (still through %s); the "
+                    "published forecast stands.", before)
         report_freshness(config_path)
         return False
 
-    LOG.info("Retry: artifact now reaches %s (was %s) — re-forecasting.", after, before)
+    LOG.info("Retry: artifact now reaches %s (was %s), built without %s (was %s) — "
+             "re-forecasting.", after, before, sorted(dropped_after) or "nothing",
+             sorted(dropped_before) or "nothing")
     run_models(_env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models,
                _env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
                if residual_models is None else residual_models)

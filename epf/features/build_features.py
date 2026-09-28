@@ -139,10 +139,19 @@ class FeatureConfig:
         )
 
 
-def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: # type: ignore
+def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
+                        forward_until: pd.Timestamp | None = None) -> pd.DataFrame:
     """Build the engineered feature frame end-to-end: tz-aware hourly index,
     no duplicates, no leakage, no feature NaNs after warm-up. `spec` is the
-    ViewSpec parsed from the same per-region config file."""
+    ViewSpec parsed from the same per-region config file.
+
+    forward_until (operational builds only): the unpriced hours up to this stamp
+    are the ones a forecast must cover. A feature column with any gap there is
+    DROPPED rather than letting the no-NaN gate delete those hours — one feed
+    that has not published (2026-09-28: DE_LU's load forecast) would otherwise
+    cost the whole delivery day. Nothing is imputed; the models refit without
+    the column. The dropped names travel in `attrs["forward_dropped"]`, which
+    parquet preserves."""
     # Lazy import keeps the features package decoupled from the DuckDB
     # layer for unit testing.
     from epf.features.feature_view import load_feature_frame
@@ -192,6 +201,20 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
     out = out.loc[out.index >= cutoff].copy()
     LOG.info("After warm-up trim (%dh): %d rows", max_lag, len(out))
 
+    # 9a. Degrade, don't go dark: columns with a gap in the hours to forecast go.
+    dropped: list[str] = []
+    if forward_until is not None:
+        last_priced = out[cfg.target_col].last_valid_index()
+        fwd = out.index <= forward_until
+        if last_priced is not None:
+            fwd &= out.index > last_priced
+        dropped = [c for c in out.columns
+                   if c != cfg.target_col and out.loc[fwd, c].isna().any()]
+        if dropped:
+            LOG.warning("Forward hours lack %d feature(s); forecasting without them: %s",
+                        len(dropped), ", ".join(dropped))
+            out = out.drop(columns=dropped)
+
     # 9. Drop rows where any feature column is still NaN.
     feature_cols = [c for c in out.columns if c != cfg.target_col]
     rows_before = len(out)
@@ -212,6 +235,7 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec") -> pd.DataFrame: #
         actuals_lagged_only=cfg.actuals_lagged_only,
     )
 
+    out.attrs["forward_dropped"] = dropped
     return out
 
 

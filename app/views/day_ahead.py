@@ -83,6 +83,9 @@ def _latest(models: tuple[str, ...]) -> pd.DataFrame | None:
         fc = pd.read_parquet(f)
         fc = fc[(fc.index >= start) & (fc.index < end) & fc["y_pred"].notna()]
         if len(fc):
+            meta = run / "metadata.yaml"
+            fc.attrs["degraded_without"] = ((yaml.safe_load(meta.read_text()) or {})
+                                            .get("degraded_without", []) if meta.exists() else [])
             return fc
     return None
 
@@ -103,6 +106,10 @@ if choice == NAIVE:
 else:
     run_df = published[choice]
     fc_label, color = f"Forecast ({choice})", SERIES_COLORS["y_pred"]
+    if missing := run_df.attrs.get("degraded_without"):
+        st.warning(f"Degraded forecast: {len(missing)} input(s) had not been published "
+                   f"when the model ran, so it was fitted without them — "
+                   f"{', '.join(missing)}.")
     # The models forecast the hourly mean; a 15-minute market is compared per
     # quarter, so split along the ramp (hourly mean preserved exactly).
     forecast = hourly_to_quarters(run_df["y_pred"]) if quarterly else run_df["y_pred"]

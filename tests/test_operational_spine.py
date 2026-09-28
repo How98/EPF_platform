@@ -131,3 +131,22 @@ def test_retry_downloads_only_what_is_short_and_reforecasts_only_on_new_hours(mo
 
     monkeypatch.setattr(du, "missing_inputs", lambda _: [])    # nothing short: no download
     assert not du.retry_missing() and len(fetched) == 2
+
+    # Degraded first run (DE_LU dropped, full reach): the feed arriving re-forecasts
+    # at the same reach; still missing does not.
+    def rebuild_dropping(dropped):
+        def _rebuild(_):
+            z = y.copy()
+            z.iloc[-24:] = float("nan")
+            f = z.to_frame()
+            f.attrs["forward_dropped"] = dropped
+            f.to_parquet(art)
+            return art, 24
+        return _rebuild
+
+    monkeypatch.setattr(du, "missing_inputs", lambda _: ["load_forecast_mw_de_lu"])
+    rebuild_dropping(["load_forecast_mw_de_lu"])(None)         # the degraded first run
+    monkeypatch.setattr(du, "rebuild_artifact", rebuild_dropping(["load_forecast_mw_de_lu"]))
+    assert not du.retry_missing(models=["lear"]) and len(ran) == 1
+    monkeypatch.setattr(du, "rebuild_artifact", rebuild_dropping([]))
+    assert du.retry_missing(models=["lear"]) and len(ran) == 2

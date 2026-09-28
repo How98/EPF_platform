@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import yaml
 from dotenv import load_dotenv
 
 from epf import FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
@@ -101,6 +102,14 @@ def main(argv: list[str] | None = None) -> int:
 
         run_id = pd.Timestamp(window["test_end"]).strftime("%Y%m%d")
         result, out_dir = run_from_config(cfg, run_id=run_id)
+
+        # A degraded run (a feed missing for tomorrow, its column dropped by the
+        # build) says so where the Day-ahead page reads it.
+        dropped = pd.read_parquet(artifact, columns=[]).attrs.get("forward_dropped", [])
+        meta_path = Path(out_dir) / "metadata.yaml"
+        meta = yaml.safe_load(meta_path.read_text()) or {}
+        meta["degraded_without"] = list(dropped)
+        meta_path.write_text(yaml.safe_dump(meta, sort_keys=False))
         print(f"[{result.model_name}] n={len(result.forecasts)} "
               f"unpriced={n_unpriced} -> {out_dir}")
         return 0

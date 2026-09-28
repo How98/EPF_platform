@@ -113,3 +113,39 @@ def test_ffill_cap_still_applies_to_interior_gaps():
     assert got.iloc[1] == 10.0 and got.iloc[2] == 10.0   # within the cap
     assert pd.isna(got.iloc[3])                          # beyond it, left NaN
     assert got.iloc[4] == 20.0
+
+
+def test_a_feed_missing_for_tomorrow_degrades_the_run_instead_of_blanking_it(tmp_path, monkeypatch):
+    """2026-09-28: DE_LU's load forecast was absent for tomorrow and the no-NaN gate
+    deleted all 24 forward hours. An operational build (forward_until) drops the
+    gapped column instead; a backtest build keeps the old row-dropping behaviour."""
+    from epf.features import build_features as bf
+    from epf.features import feature_view
+
+    idx = pd.date_range("2024-01-01", periods=48, freq="h", tz="UTC")
+    base = pd.DataFrame({
+        "price_eur_mwh": 50.0,
+        "load_forecast_mw_dk1": 2400.0,
+        "load_forecast_mw_de_lu": 60000.0,
+        "hour": idx.hour,
+    }, index=idx)
+    base.iloc[-24:, 0] = float("nan")                   # tomorrow: unpriced
+    base.iloc[-24:, 2] = float("nan")                   # DE_LU not published
+    monkeypatch.setattr(feature_view, "load_feature_frame", lambda *a, **k: base.copy())
+
+    path = tmp_path / "cfg.yaml"
+    path.write_text(
+        'region: DK1\nstart: "2024-01-01T00:00:00Z"\n'
+        "future_known_load_forecasts: [load_forecast_mw_dk1, load_forecast_mw_de_lu]\n"
+        "calendar_passthrough: [hour]\n")
+    cfg = FeatureConfig.from_yaml(path)
+
+    backtest = bf.build_feature_frame(cfg, None)
+    assert backtest["price_eur_mwh"].isna().sum() == 0  # forward day gone, as before
+
+    live = bf.build_feature_frame(cfg, None, forward_until=idx[-1])
+    assert live["price_eur_mwh"].isna().sum() == 24     # forward day kept
+    assert "load_forecast_mw_de_lu" not in live         # ...without the missing feed
+    assert "load_forecast_mw_dk1" in live               # and nothing else
+    assert live.attrs["forward_dropped"] == ["load_forecast_mw_de_lu"]
+    assert live.notna().drop(columns="price_eur_mwh").all().all()  # nothing imputed
