@@ -41,3 +41,8 @@ dev = ["pytest"]
 
 [tool.setuptools.packages.find]
 include = ["epf*"]
+
+# tests import scripts.* (not an installed package); the bare pytest launcher
+# does not put the project root on sys.path the way `python -m pytest` does.
+[tool.pytest.ini_options]
+pythonpath = ["."]

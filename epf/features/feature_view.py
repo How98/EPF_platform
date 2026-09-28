@@ -382,7 +382,9 @@ def load_feature_frame(start: str | pd.Timestamp, end: str | pd.Timestamp | None
     # statement only if a row ever legitimately sits past 2100.
     end_ts = (pd.Timestamp("2100-01-01", tz="UTC") if end is None
               else pd.Timestamp(end, tz="UTC"))
-    with duckdb.connect(str(db_path), read_only=True) as con:
+    # Read-write on purpose: this runs inside the Streamlit process in a
+    # deployment, and DuckDB refuses mixed read-only/read-write opens of one file.
+    with duckdb.connect(str(db_path)) as con:
         df = con.execute(query, [pd.Timestamp(start, tz="UTC"), end_ts]).df()
 
     df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)

@@ -150,7 +150,9 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
     cfg = FeatureConfig.from_yaml(config_path)
     spec = ViewSpec.from_yaml(config_path)
 
-    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+    # Read-write, like epf.ui.connect: a read-only open fails while any page query
+    # holds the file read-write in this process (and blocks them while it is open).
+    with duckdb.connect(str(DB_PATH)) as con:
         view = view_name(spec.region)
         view_cols = [r[0] for r in con.execute(f"DESCRIBE {view}").fetchall()]
         cfg = _expand_column_globs(cfg, pd.Index(view_cols))

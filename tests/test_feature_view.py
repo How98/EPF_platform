@@ -189,6 +189,14 @@ def test_load_feature_frame_adds_calendar(db, wx_config):
     assert bool(df["is_holiday"].iloc[0])
 
 
+def test_load_feature_frame_while_a_page_holds_the_db(db, wx_config):
+    """The daily job runs inside the Streamlit process; a visitor's query holds a
+    read-write connection, and DuckDB refuses a read-only open beside it."""
+    build_feature_view(SPEC, db_path=db, weather_config=wx_config)
+    with duckdb.connect(str(db)):
+        assert len(load_feature_frame(T0, T2, SPEC, db_path=db)) == 3
+
+
 def test_dk1_config_parses():
     config = PROJECT_ROOT / "configs" / "dk1_features.yaml"
     spec = ViewSpec.from_yaml(config)
