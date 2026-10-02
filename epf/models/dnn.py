@@ -41,7 +41,7 @@ class DNNForecaster(BaseForecaster):
         self._models: list[Any] = []            # one MLP per ensemble seed
         self._ensemble_seeds: list[int] = []
         self._x_scaler: InvariantScaler | None = None
-        self._y_scaler: InvariantScaler | None = None
+        self._y_scaler: Any = None
         self._cont_idx: list[int] | None = None
         self._feature_schema: tuple[str, ...] | None = None
         self._last_member_preds: dict[int, np.ndarray] = {}
@@ -60,6 +60,18 @@ class DNNForecaster(BaseForecaster):
         prepared = self._apply_feature_filter(
             self.prepare_inputs(self._with_target(X), self.config))
         return self._predict_prepared(prepared)
+
+    def _loss_fn(self) -> Any:
+        """Trainer loss. None -> resolved from `training.loss`."""
+        return None
+
+    def _new_y_scaler(self) -> Any:
+        """Target scaler; ddnn_row needs a linear one (see DDNNForecaster)."""
+        return InvariantScaler()
+
+    def _head_outputs(self) -> int:
+        """Output neurons: 1 point forecast (ddnn_row: the k distribution params)."""
+        return 1
 
     def prepare_inputs(
         self,
@@ -159,7 +171,7 @@ class DNNForecaster(BaseForecaster):
 
         # Target scaler — same Invariant transform; train in
         # transformed space, inverse-transform predictions at output
-        self._y_scaler = InvariantScaler().fit(y_tr.reshape(-1, 1))
+        self._y_scaler = self._new_y_scaler().fit(y_tr.reshape(-1, 1))
         y_tr  = self._y_scaler.transform(y_tr.reshape(-1, 1)).ravel()
         y_val = self._y_scaler.transform(y_val.reshape(-1, 1)).ravel()
 
@@ -192,7 +204,7 @@ class DNNForecaster(BaseForecaster):
                 n_features=n_features, hyperparams=self._best_params,
                 training=training, device=self._device,
                 seed=int(seed), deterministic=deterministic,
-                squeeze_output=True,
+                **self._head_kwargs(),
             )
             LOG.debug("  seed=%d trained, best val loss=%.4f", seed, val_loss)
             self._models.append(model)
@@ -200,6 +212,10 @@ class DNNForecaster(BaseForecaster):
         self._feature_schema = tuple(prep.feature_names)
         self._fitted = True
         return self
+
+    def _head_kwargs(self) -> dict[str, Any]:
+        n = self._head_outputs()
+        return {"n_outputs": n, "squeeze_output": n == 1, "loss_fn": self._loss_fn()}
 
     def _run_optuna(
         self,
@@ -224,7 +240,7 @@ class DNNForecaster(BaseForecaster):
                 n_features=n_features, hyperparams=sampled,
                 training=training, device=self._device,
                 seed=42 + trial.number, deterministic=deterministic,
-                squeeze_output=True,
+                **self._head_kwargs(),
             )
             return val_loss
 

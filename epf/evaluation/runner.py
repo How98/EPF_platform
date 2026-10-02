@@ -68,6 +68,9 @@ class EvaluationResult:
     metrics: dict[str, float]
     per_block_metrics: pd.DataFrame
     model_name: str = "unknown"
+    # Written into metadata.yaml: the rMAE benchmark and the artifact's attrs
+    # (the imbalance artifact carries its lead time h there).
+    info: dict[str, Any] = field(default_factory=dict)
 
     def __repr__(self) -> str:
         m = self.metrics
@@ -86,8 +89,11 @@ def run_evaluation(
     target_col: str = "price_eur_mwh",
     metadata_cols: tuple[str, ...] = ("weather_source",),
     random_seed: int | None = 42,
+    benchmark: ModelProtocol | None = None,
 ) -> EvaluationResult:
-    """Drive a full walk-forward evaluation for `model`."""
+    """Drive a full walk-forward evaluation for `model`. `benchmark` supplies
+    `y_naive` (the rMAE denominator) through the same fit/predict per block;
+    None keeps the 168 h seasonal naive of the day-ahead target."""
     _validate_inputs(df, cfg, target_col, metadata_cols)
     feature_cols = [
         c for c in df.columns
@@ -150,7 +156,11 @@ def run_evaluation(
         y_pred = model.predict(X_test)
 
         # Naive predictions for this block - slice the global computation
-        y_naive_block = naive_last_week(target_full, test_idx).to_numpy()
+        if benchmark is None:
+            y_naive_block = naive_last_week(target_full, test_idx).to_numpy()
+        else:
+            benchmark.fit(X_train, y_train)
+            y_naive_block = np.asarray(benchmark.predict(X_test), dtype=np.float64)
 
         # Assemble block record - keep all test rows
         block_df = pd.DataFrame({
@@ -253,6 +263,7 @@ def run_evaluation(
         metrics=global_metrics,
         per_block_metrics=per_block_df,
         model_name=getattr(model, "name", "unknown"),
+        info={"benchmark": getattr(benchmark, "name", "naive_last_week"), **df.attrs},
     )
 
 

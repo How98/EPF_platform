@@ -26,6 +26,11 @@ LOG = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "evaluation.yaml"
 
+# Per-day families read every quarter/hour of the day as one input vector, so the
+# forecast of the day's first MTU would see lags published hours later. Fine at
+# the day-ahead gate; leakage for a target issued h minutes before each MTU.
+PER_DAY_FAMILIES = frozenset({"dnn_multi", "ddnn"})
+
 
 def available_models() -> list[str]:
     """Model family names the CLI and the app can run, from the one registry
@@ -54,7 +59,19 @@ def load_full_config(path: Path, model_name: str | None = None) -> dict:
     if model_cfg_path.exists():
         with open(model_cfg_path, "r", encoding="utf-8") as fh:
             cfg[model_name] = yaml.safe_load(fh)
+    # Per-target tweaks of a family config (e.g. the imbalance target trains on
+    # L1 where the day-ahead one uses Berhu), without forking the family YAML.
+    override = (cfg.get("model_overrides") or {}).get(model_name)
+    if override:
+        cfg[model_name] = _deep_merge(cfg.get(model_name) or {}, override)
     return cfg
+
+
+def _deep_merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
 
 
 def load_artifact(artifact_cfg: dict) -> pd.DataFrame:
@@ -143,8 +160,15 @@ def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationRes
         "rolling" if wf.train_window_hours else "expanding",
     )
 
+    if "lead_time_min" in df.attrs and cfg["model"]["name"] in PER_DAY_FAMILIES:
+        raise ValueError(
+            f"'{cfg['model']['name']}' is a per-day family; on an artifact issued "
+            f"{df.attrs['lead_time_min']} min before each MTU its day-wide input leaks.")
     model = instantiate_model(cfg["model"], cfg)
     LOG.info("Model: %s", getattr(model, "name", "unknown"))
+    bench_name = cfg["artifact"].get("benchmark")
+    benchmark = None if bench_name is None else get_forecaster(bench_name, ModelConfig(
+        name=bench_name, target_col=cfg["artifact"]["target_col"]))
 
     LOG.info("Running walk-forward evaluation...")
     result = run_evaluation(
@@ -154,6 +178,7 @@ def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationRes
         target_col=cfg["artifact"]["target_col"],
         metadata_cols=tuple(cfg["artifact"].get("metadata_cols", [])),
         random_seed=cfg["model"].get("random_seed", 42),
+        benchmark=benchmark,
     )
 
     out_dir = write_evaluation_result(

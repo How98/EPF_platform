@@ -3,7 +3,7 @@ aborts the build so no model ever trains on a broken artifact (Lago et al. 2021)
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Mapping
 import pandas as pd
 
 
@@ -41,6 +41,21 @@ def assert_no_feature_nans(df: pd.DataFrame, target_col: str) -> None:
             f"NaNs remain in {len(bad)} feature columns after warm-up trim:\n"
             f"{bad.to_string()}"
         )
+
+
+def assert_lead_time_admissible(realized: Mapping[str, tuple[int, Iterable[int]]],
+                                lead_time_min: int, step_min: int = 15) -> None:
+    """The T−h profile of an intraday target: {source: (publication delay min,
+    lags in steps)}. Issued h minutes before quarter t opens at T, the forecast
+    sees quarter t−k only if it closed (T − (k−1)·step) and was published by
+    T − h: (k−1)·step ≥ delay + h, i.e. k·step ≥ step + delay + h."""
+    bad = {src: [k for k in lags if k * step_min < step_min + delay + lead_time_min]
+           for src, (delay, lags) in realized.items()}
+    bad = {src: ks for src, ks in bad.items() if ks}
+    if bad:
+        raise AssertionError(
+            f"Lags not yet published {lead_time_min} min before delivery: {bad}. "
+            f"Each lag k needs k*{step_min} >= {step_min} + publication delay + lead time.")
 
 
 def run_all_gates(df: pd.DataFrame, target_col: str, actuals_lagged_only: Iterable[str]) -> None:

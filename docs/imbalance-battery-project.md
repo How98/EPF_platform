@@ -7,6 +7,86 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
+## ▶ RESUME HERE — handoff 2026-10-01 00:15 CEST (all processes stopped)
+
+> **FIRST ACTION OF THE NEXT SESSION (Guillermo's instruction, 2026-09-30):** read
+> `docs/`, then give Guillermo a **written status preview** of the project — where
+> the implementation is, what was measured and what it means, what is open — and
+> **propose the next experiments. Do not run, build, edit or start anything until
+> he has read it and approved them.** (Same as the 2026-09-30 status explanation:
+> project goal → pipeline status T1–T9 → the h / publication-delay rule → results
+> so far → caveats → proposed next steps with cost.)
+
+Nothing is committed — git is manual. No process is running. T1, T3, T4, T5 done;
+T2 measured (below); **D1 (`h`) is the open decision.**
+
+**Done on 2026-09-30:**
+1. `ddnn_row` full backtest, h = 60, legacy delays (60 everywhere) → T5 closed
+   (numbers in §0.4 T5): MAE 57.33 (rMAE 1.104) ties LightGBM L1, loses to
+   `da_spot`; CRPS **43.59 vs 51.94** for the spot (only metric it wins); intervals
+   too wide (cov 50 % 0.576 / 90 % 0.935, Kupiec rejects both).
+2. **Per-group publication delays** (code + config): a `realized` entry may name
+   its `table:`, so `imbalance_prices` splits into delay groups
+   (`epf/features/imbalance.py`, test `test_one_table_split_into_delay_groups`,
+   suite 131). Groups in `configs/dk1_imbalance_features.yaml`: `imbalance_price`
+   (price + mFRR marginals) 30 min; `imbalance_state` (satisfied demand, direction,
+   aFRR volumes) 15 min; `mfrr_energy_activation` 0 min (seen ~20 min *before* the
+   quarter; held at 0 since a pre-delivery value may be revised).
+3. **h sweep, LightGBM L1** (artifacts rebuilt from the dev DB; h15/h30 from
+   `configs/dk1_imbalance_features_h{15,30}.yaml`; h60 at the default path; the
+   legacy delay-60 artifact kept as `features_dk1_imbalance_15min_legacy_d60.parquet`;
+   `run_evaluation --artifact` added; LightGBM reuses its h60 seasonal params for
+   every h, restored into `results/imbalance/best_params_h60.yaml` — only the
+   information set varies). 28,462 common quarters, DM on daily MAE, two-sided:
+   | run | MAE | rMAE | DM vs spot | days beat spot | DM vs legacy |
+   |---|---|---|---|---|---|
+   | `da_spot` | 51.98 | 1.000 | — | — | — |
+   | h60 legacy (delay 60) | 56.78 | 1.092 | +7.10, p 9e-12 | 0.29 | — |
+   | h60 measured delays | 55.88 | 1.075 | +6.05, p 4e-9 | 0.34 | −5.73, p 2e-8 |
+   | h30 measured | 53.30 | 1.025 | +2.18, p 0.03 | 0.41 | −14.3 |
+   | **h15 measured** | **50.00** | **0.962** | **−3.21, p 0.0015** | 0.55 | −20.1 |
+   Same order in both regimes (h15 rMAE pre-2026-03-04 0.952 p 0.043, post 0.965
+   p 0.013). h15's gain is in the spike quarters (top-10 % |imb − spot|: 208.8 vs
+   spot 230.9; other 90 %: 32.4 vs 32.1). **First model to beat the spot
+   significantly.** Runs: `results/imbalance/lightgbm_h{15,30,60}_meas/`.
+4. **T2 re-poll** 2026-09-30 10:53 → 22:15 UTC (stopped early by Guillermo; enough
+   data), `data/publication_first_seen_0930.csv` (report:
+   `python -m scripts.measure_publication_delay --report --out data/publication_first_seen_0930.csv`).
+   Minutes after quarter close, 45–46 quarters, 5-min poll (upper bounds):
+   | group | set | median | 90 % | 99 % | max |
+   |---|---|---|---|---|---|
+   | price + mFRR marginals | 30 | 24.6 | 26.8 | 28.0 | 28.4 |
+   | state (SD, direction, aFRR) | **15** | 9.7 | 11.9 | 19.4 | **24.2** |
+   | mFRR activation | 0 | −20.7 | −18.4 | −18.0 | −18.0 |
+   Consistent with 09-29 (16 quarters, 14:08–18:07 UTC). **One state quarter
+   (10:30 UTC) came 18–24 min late**, over the 15 set → at h = 15 the state lag 3
+   would be unpublished live for such a quarter; the backtest is mildly optimistic.
+
+**Proposed next experiments (to present, NOT run, until approved):**
+- (i) Raise `imbalance_state` delay 15 → **30** (conservative, covers the 24.2 max):
+  h15 state lags start at 4 instead of 3 (same as price). Rebuild h15 artifact and
+  rerun `lightgbm_h15` (~35 min) — does h15 still beat the spot? Then decide **D1**
+  (recommendation: h = 15 if it holds).
+- (ii) `ddnn_row` at the chosen h — **reuse** its h60-legacy tuning (~4 h GPU) or
+  **retune** on the new features (4 seasons × 50 trials + refits, several hours
+  more; recommended, the inputs changed a lot). Report MAE/CRPS/coverage vs spot.
+- (iii) Optionally retune LightGBM at the chosen h (the sweep deliberately reused
+  h60 params, so its h15 figure is likely a floor).
+- Then T6 (MILP battery, D4/D6 decided) → T7 (live job) → T8 (app) → T9 (README).
+
+Commands: run from the project root, app closed; artifacts read the dev DB via
+`EPF_DB_PATH=data/database_dev/energy.duckdb`; runs use
+`EPF_PARAM_STORE=results/imbalance/best_params_h60.yaml ./venv/bin/python -m
+scripts.run_evaluation --config configs/evaluation_imbalance.yaml --model <m>
+--artifact <parquet> --run-id <id>`. LightGBM uses 22/24 threads — run those
+sequentially. Stopping a run: `pgrep -f scripts.run_evaluation` + `kill <pid>`
+(`pkill -f` matches its own shell).
+
+Caution: `/tmp` (the session scratchpad) is wiped between days — keep anything
+that must survive in the repo (`data/`, `results/`).
+
+---
+
 ## 0. Status review and TODO — 2026-09-28 (read this first)
 
 The day-ahead product is done and deployed, so this project restarts. §§1–10 below are
@@ -19,7 +99,7 @@ underneath it, and what is left, in order.
 |---|---|---|
 | 0 — MTU target | decide | ✅ Hourly mean (2026-09-15). Plus option A (2026-09-24): `epf/evaluation/mtu.py` splits hourly forecasts into quarters for display. |
 | 1 — ingest | `energinet.py`, A84, Data Manager, tests | ✅ **Code** only. `EDS_DATASETS` (6 datasets), A84 `balancing_energy_prices`, the Data Manager section (now `app/views/operations.py`, not `app/pages/2_Data_Manager.py`), `tests/test_energinet.py`. |
-| 1 — **data** | full history 2025-03-04 → now | ❌ **Not downloaded.** Dev DB copy (probed 2026-09-28): `imbalance_prices` holds **104 rows per zone** (2026-09-09 22:00 → 09-10 23:45 UTC: the one-day smoke test); `mfrr_*`, `afrr_capacity`, `fcr_capacity` have one day each; `balancing_energy_prices` has 3 weeks (09-06 → 09-26). |
+| 1 — **data** | full history 2025-03-04 → now | ✅ In the dev copy (T1, 2026-09-28). An earlier probe reporting one day per table was wrong. |
 | 2 — 15-min view, config, leakage profile, artifact | build | ❌ Nothing. `feature_view.py` is hourly by design now (every source averaged to the hour); no imbalance config, no T−h profile. |
 | 3 — retarget models | new naive, 96 outputs | ❌ Nothing. |
 | 4 — battery optimizer | MILP | ❌ Nothing; no solver in the environment. |
@@ -85,20 +165,76 @@ underneath it, and what is left, in order.
 
 ### 0.4 TODO — in order (approved 2026-09-28)
 
-- [ ] **T1 — download the balancing history** into the dev copy: Energinet (6
-      datasets, DK1+DK2) and A84, 2025-03-04 → 2026-09-29.
-- [ ] **T2 — measure publication delays** per field of `ImbalancePrice` and
+- [x] **T1 — download the balancing history** into the dev copy: Energinet (6
+      datasets, DK1+DK2) and A84, 2025-03-04 → 2026-09-29. ✅ 2026-09-28: the
+      history was in fact already there (the upsert added only the newest tail: +56
+      rows imbalance/mFRR activation, +0 capacity, +50 A84), so the 104-row probe in
+      §0.1 was wrong. Per region: `imbalance_prices` 55,028 rows (2025-03-04 11:15 →
+      2026-09-28 16:00 UTC), `mfrr_energy_activation` 55,075, `mfrr_capacity` /
+      `afrr_capacity` 13,776, `mfrr_capacity_extra` 11,088 (from 2025-06-24),
+      `fcr_capacity` 13,775 (DK1 only), A84 ~54k per zone (also NL/NO2/SE3 present).
+- [x] **T2 — measure publication delays** ✅ 2026-09-30 (RESUME HERE §4) per field of `ImbalancePrice` and
       `MfrrEnergyActivationMarket` (poll a few hours); numbers into
       `project_context.md` §12.
-- [ ] **T3 — decide D1–D6.**
-- [ ] **T4 — Phase 2:** sibling 15-min feature builder (not a bend of the hourly
+- [x] **T3 — decide D1–D6.** ✅ 2026-09-28 (user: "go with your recommendations"):
+      D1 `h` from the T2 measurement — **provisionally 60 min** (config);
+      D2 backtest first, then live; D3 imbalance only; D4 `epf/battery/` with
+      `scipy.optimize.milp` (HiGHS, already installed via sklearn — no new dependency);
+      D5 rMAE denominator = **DA spot of the same MTU** (admissible at every `h`, so rMAE
+      stays comparable across `h`), persistence reported as a second benchmark;
+      D6 1 MW / 2 MWh, 90 % round-trip, ≤ 1 cycle/day, all config + a sensitivity sweep.
+- [x] **T4 — Phase 2** ✅ 2026-09-28 (pending the T2 numbers): `epf/features/imbalance.py`,
+      `configs/dk1_imbalance_features.yaml`, `scripts/build_imbalance_features.py`,
+      `tests/test_imbalance_features.py`. Reads the DB with plain SELECTs (no view, no
+      write). Realized series lagged in quarters (`build_lag_features(step=, suffix="q")`),
+      each lag checked against publication delay + `h`
+      (`validation.assert_lead_time_admissible`); DA spot / load / TSO RES forecasts
+      future-known (hourly held across its quarters — verified equal to Energinet's
+      per-quarter spot pre-2025-10); `regime_dd_satisfied_demand`; `h` and delays in
+      the parquet attrs; `--tail-days` splices a rebuilt tail (test: equals full build).
+      Dev copy: **52,051 rows × 79 features**, 2025-03-26 → 2026-09-27 21:45; 837
+      quarters dropped (1.6 %, mostly ENTSO-E RES-forecast gaps). Future quarters survive
+      exactly as far as the lags are published (test). Not included (add if the model
+      plateaus): weather, generation actuals, capacity markets, a volume two-stage.
+      Original spec: sibling 15-min feature builder (not a bend of the hourly
       view); `configs/dk1_imbalance_features.yaml` with `h` and lags in quarter steps;
       hourly exogenous spread onto quarters under the no-trailing-ffill invariant; DA
       spot future-known; 2026-03-04 regime flag; T−h leakage profile + test;
       **incremental mode** (rebuild only a recent tail) for the live job.
-- [ ] **T5 — Phase 3:** runner's naive becomes a config choice; register the D5
+- [x] **T5 — Phase 3:** runner's naive becomes a config choice; register the D5
       benchmark(s); per-row families + `ddnn` (CRPS/pinball/coverage); best-params
       namespaced by target.
+      **Done 2026-09-29:** `run_evaluation(..., benchmark=)` (None = the old 168 h
+      naive, unchanged); `artifact.benchmark` in the evaluation YAML; `da_spot` and
+      `persistence` registered in `benchmarks.py`; benchmark + artifact attrs (`h`,
+      delays) land in `metadata.yaml`; `configs/evaluation_imbalance.yaml` (region
+      key `dk1_imbalance` namespaces the param store, output `results/imbalance/`);
+      `run_evaluation --model`; `orchestrate.PER_DAY_FAMILIES` refuses `dnn_multi` /
+      `ddnn` on a lead-time artifact — their day-wide input vector would let the day's
+      first quarter see lags published hours later.
+      **Backtest h = 60, 2025-12-01 → 2026-09-27:** `da_spot` MAE 51.94 (rMAE 1.000),
+      `persistence` 80.47 (1.549) — at h = 60 + 60 min delay the newest price is
+      ≥ 2 h stale and worse than the spot. One-week smoke: LightGBM with the
+      project's Berhu loss 94.9 vs L1 63.4 vs spot 62.0.
+      Full backtest (same window): LightGBM **Berhu 81.22 vs L1 56.74** — neither
+      beats `da_spot` at h = 60.
+      **Decided 2026-09-29 (Guillermo):** (1) **L1** for this target, set per target
+      via `model_overrides` in `configs/evaluation_imbalance.yaml` (deep-merged over
+      the family YAML by `load_full_config`; the day-ahead YAMLs keep Berhu).
+      (2) **`ddnn_row`** (`epf/models/ddnn.py`, `configs/ddnn_row.yaml`): `dnn`'s
+      per-row body with `ddnn`'s JSU head, NLL, linear scaler and qEns — the default
+      model of the imbalance config. `dnn` gained `_loss_fn` / `_new_y_scaler` /
+      `_head_outputs` hooks (as `dnn_multi` has). Deviations commented in its YAML:
+      50 trials (not 100), batch size searched 256–2048 (paper: 32 days).
+      **`ddnn_row` full backtest ✅ 2026-09-30** (same window, h = 60, delays 60,
+      `results/imbalance/ddnn_row_h60_l1/`, 300 blocks, 28,510 quarters): MAE **57.33**
+      (rMAE 1.104), RMSE 127.58 — ties LightGBM L1 (56.74), loses to `da_spot`
+      (DM on daily MAE p ≈ 2e-12; beats it on 30 % of days). Probabilistic: CRPS
+      **43.59 vs 51.94** for `da_spot` (a point forecast's CRPS = its MAE) — the one
+      metric where a model wins. Intervals too wide: coverage 50 % 0.576, 90 % 0.935,
+      Kupiec rejects both (worst pre-regime: 0.665 / 0.976; post 0.535 / 0.916).
+      By regime, rMAE pre 2026-03-04 1.131, post 1.095. **T5 closed; every model
+      loses to the spot under the 60-min delays — next is the fresher-lag rebuild.**
 - [ ] **T6 — Phase 4:** MILP over 96 quarters (D4, D6); optimise on forecast, settle
       on realised (asserted in a test); deterministic-median vs quantile-scenario;
       revenue by regime.

@@ -11,21 +11,24 @@ from typing import Iterable, Mapping
 import pandas as pd
 
 
-def build_lag_features(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]]) -> pd.DataFrame:
-    """One column per (column, lag) pair in `lag_spec` ({col: [lag hours]}),
-    named `{col}_lag_{h}`; row at t carries the value from t-h hours. Original
-    columns are not included. Index gaps propagate as NaN (reindex, not shift)."""
+def build_lag_features(df: pd.DataFrame, lag_spec: Mapping[str, Iterable[int]],
+                       step: pd.Timedelta = pd.Timedelta(hours=1),
+                       suffix: str = "") -> pd.DataFrame:
+    """One column per (column, lag) pair in `lag_spec` ({col: [lags in steps]}),
+    named `{col}_lag_{h}{suffix}`; row at t carries the value from t - h*step
+    (hours by default; the imbalance artifact uses 15-minute steps, suffix "q").
+    Original columns are not included. Index gaps propagate as NaN (reindex, not shift)."""
     _validate_inputs(df, lag_spec)
 
     pieces: list[pd.Series] = []
     for col, lags in lag_spec.items():
         base = df[col]
         for h in lags:
-            lookup_idx = df.index - pd.Timedelta(hours=h)
+            lookup_idx = df.index - h * step
             lagged = (
                 base.reindex(lookup_idx)
                     .set_axis(df.index)
-                    .rename(f"{col}_lag_{h}")
+                    .rename(f"{col}_lag_{h}{suffix}")
             )
             pieces.append(lagged)
 
