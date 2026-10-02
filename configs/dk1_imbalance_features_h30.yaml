@@ -16,7 +16,7 @@ start: "2025-03-19T00:00:00Z"
 output_path: data/features/features_dk1_imbalance_15min_h30.parquet
 target_col: imbalance_price_eur_mwh
 
-# D1 sweep variant (step c) of dk1_imbalance_features.yaml: only h, output_path and the lags differ.
+# D1 sweep variant (step c) of dk1_imbalance_features.yaml (h = 15 default since 2026-10-02): only h, output_path and the lags differ.
 # PROVISIONAL: D1 is decided by the h sweep (15 / 30 / 60), step (c).
 lead_time_min: 30
 

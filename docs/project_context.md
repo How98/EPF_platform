@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-01_
+_Last updated: 2026-10-02_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -500,6 +500,10 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   h30/h60 do not; **D1 open**. New since 2026-09-29: per-group delays (`table:` key
   in `realized`), `configs/dk1_imbalance_features_h{15,30}.yaml`,
   `run_evaluation --artifact`. Suite 131.
+  **2026-10-02:** D1 = h15 / state delay 30 (default config now h15). `ddnn_row`
+  retuned at h15 is the best model (MAE 49.72, rMAE 0.957, DM vs spot p 3e-4, CRPS
+  38.87). T6 done: `epf/battery.py` MPC — ddnn mean +35.8 €/day over spot-only
+  (247 vs 211, p 0.003). Next: T7 live job. Suite 135.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.

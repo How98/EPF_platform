@@ -1,0 +1,30 @@
+# Battery dispatch backtest on the DK1 imbalance price (T6).
+#   python -m scripts.run_battery [--config configs/battery.yaml]
+# Rolling-horizon MPC (epf/battery.py), optimised on forecasts, settled on the
+# realised imbalance price. Decided 2026-10-02 (Guillermo): horizon = rest of the
+# UTC day, SoC back to soc0 at midnight; scenarios below; D6 spec.
+
+battery:                 # D6
+  power_mw: 1.0
+  energy_mwh: 2.0
+  round_trip: 0.90
+  cycles_per_day: 1.0
+  soc0: 0.5
+
+# Forecast runs (results/imbalance/<run>/forecasts.parquet), h = 15, state delay 30.
+runs_root: results/imbalance
+spot: [ddnn_row_h15_s30, y_naive]       # y_naive = da_spot benchmark of the same quarter
+scenarios:                              # name: [run, column]; 'spot' = no imbalance forecaster
+  spot: [ddnn_row_h15_s30, y_naive]
+  lightgbm: [lightgbm_h15_s30, y_pred]
+  ddnn_median: [ddnn_row_h15_s30, y_pred]
+  ddnn_mean: [ddnn_row_h15_s30, y_pred_mean]
+
+regime_break: "2026-03-04"              # dominating direction follows satisfied demand
+
+# Sensitivity (D6): every combination, all scenarios.
+sweep:
+  round_trip: [0.85, 0.90, 0.95]
+  cycles_per_day: [1.0, 2.0]
+
+output: results/imbalance/battery

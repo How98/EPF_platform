@@ -17,8 +17,9 @@ output_path: data/features/features_dk1_imbalance_15min.parquet
 target_col: imbalance_price_eur_mwh
 
 # D1 — operating lead time h, minutes before the quarter opens.
-# PROVISIONAL: D1 is decided by the h sweep (15 / 30 / 60), step (c).
-lead_time_min: 60
+# DECIDED 2026-10-02 (Guillermo): h = 15 with the state delay at 30 (the h sweep:
+# only h15 beats the DA spot; LightGBM rMAE 0.969, DM p 0.0074). Variants: _h30, _h60.
+lead_time_min: 15
 
 # Structural breaks as 0/1 columns (timestamp >= date).
 # 2026-03-04: dominating direction follows satisfied demand.
@@ -38,20 +39,23 @@ realized:
   imbalance_price:       # price + mFRR marginal prices: max 28.2 min
     table: imbalance_prices
     publication_delay_min: 30
-    lags_q: [7, 8, 9, 10, 16, 24, 96, 672]
+    lags_q: [4, 5, 6, 7, 16, 24, 96, 672]
     columns: [imbalance_price_eur_mwh,
               mfrr_marginal_up_eur_mwh, mfrr_marginal_down_eur_mwh]
-  imbalance_state:       # satisfied demand, direction, aFRR volumes: max 13.2 min
+  imbalance_state:       # satisfied demand, direction, aFRR volumes: max 24.2 min
     table: imbalance_prices
-    publication_delay_min: 15
-    lags_q: [6, 7, 8, 9, 16, 24, 96, 672]
+    # 15 -> 30 (2026-10-02, Guillermo): the 09-30 re-poll saw one quarter 18-24 min
+    # late, over the 15 set. 30 covers the max; lags now start at 4, as the price.
+    # The d15 artifact is kept as features_dk1_imbalance_15min_h15_state_d15.parquet.
+    publication_delay_min: 30
+    lags_q: [4, 5, 6, 7, 16, 24, 96, 672]
     columns: [satisfied_demand_mw, dominating_direction, afrr_up_mwh, afrr_down_mwh]
   mfrr_energy_activation:
     # First seen ~20 min BEFORE the quarter opens (min -23.0, max -16.5). Held at 0
     # (= final once the quarter closes) rather than negative: a pre-delivery value
     # may still be revised, and the DB stores the last one.
     publication_delay_min: 0
-    lags_q: [5, 6, 7, 8, 96]
+    lags_q: [2, 3, 4, 5, 96]
     columns: [total_up_mw, total_down_mw]
 
 # Future-known at the quarter: published day-ahead, so at-quarter is admissible

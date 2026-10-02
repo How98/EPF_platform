@@ -62,6 +62,35 @@ T2 measured (below); **D1 (`h`) is the open decision.**
    (10:30 UTC) came 18–24 min late**, over the 15 set → at h = 15 the state lag 3
    would be unpublished live for such a quarter; the backtest is mildly optimistic.
 
+**2026-10-02 (approved by Guillermo: experiments (i) and (ii) in parallel, CPU + GPU):**
+- (i) ✅ `imbalance_state` delay 15 → 30 in `configs/dk1_imbalance_features_h15.yaml`
+  (lags `[4, 5, 6, 7, 16, 24, 96, 672]`); artifact rebuilt (52,046 rows, unchanged);
+  the d15 one kept as `features_dk1_imbalance_15min_h15_state_d15.parquet`.
+  `lightgbm_h15_s30` (h60 params): **MAE 50.35, rMAE 0.969, DM vs spot −2.70,
+  p 0.0074**, beats spot on 53 % of days; pre 0.955 / post 0.973; spike 211.2 vs spot
+  230.9, rest 32.5 vs 32.1. Worse than the d15 run (50.00; DM +3.61, p 4e-4) — the
+  cost of the lag-3 state — but **still beats the spot significantly → h = 15 holds**
+  under the conservative delay. **D1 decided 2026-10-02 (Guillermo): h = 15, state delay 30.**
+- (ii) ✅ `ddnn_row` **retuned** at h15 / state d30 (store
+  `results/imbalance/best_params_h15.yaml`, run `results/imbalance/ddnn_row_h15_s30/`,
+  12:36 → 17:56, 300 blocks). **Best model so far:** MAE **49.72** (rMAE 0.957; on the
+  28,462 common quarters 49.76, DM vs spot −3.66, p 3e-4, beats spot on 56 % of days;
+  pre 0.955 / post 0.958; spike 210.0 / rest 31.9 vs spot 230.9 / 32.1), **beats
+  LightGBM h15** (DM −3.14, p 0.0019). CRPS **38.87** (h60: 43.59; spot 51.98).
+  Intervals still too wide: coverage 50 % 0.586, 90 % 0.934, Kupiec rejects both.
+  Its mean forecast `y_pred_mean` has MAE 53.51 (the median is what minimises MAE;
+  the mean is what a linear-payoff battery needs — T6).
+- Default config is now h15 / state d30: `configs/dk1_imbalance_features.yaml` →
+  `features_dk1_imbalance_15min.parquet`; the h60 one moved to `_h60.yaml` / `_h60.parquet`.
+- (iii) ✅ LightGBM **retuned** at h15 (150 trials/season, store
+  `results/imbalance/best_params_h15_lgbm.yaml`, run `lightgbm_h15_retuned`, ~5 min):
+  **MAE 50.84, rMAE 0.978, DM vs spot −1.70, p 0.09** — *worse* than the h60 params
+  (50.35; DM +4.30, p 2e-5). The "h60 params are a floor" guess was wrong: the
+  tail-10 % validation picks shallow trees (winter depth 4) that generalise worse.
+  Keep the h60 params for LightGBM at h15.
+- Comparison: DM on daily MAE over the common quarters of all runs —
+  `./venv/bin/python results/imbalance/compare_runs.py [label=run_dir ...]` (rewrite of the 09-30 script, which was in the wiped `/tmp`).
+
 **Proposed next experiments (to present, NOT run, until approved):**
 - (i) Raise `imbalance_state` delay 15 → **30** (conservative, covers the 24.2 max):
   h15 state lags start at 4 instead of 3 (same as price). Rebuild h15 artifact and
@@ -151,7 +180,7 @@ underneath it, and what is left, in order.
 
 ### 0.3 Decisions needed from Guillermo (block the marked steps)
 
-- **D1 — operating lead time `h`** (15 / 30 / 60 min). Sets admissibility *and* the
+- **D1 — operating lead time `h`** ✅ 2026-10-02: **15 min**, state delay 30 (was 15 / 30 / 60 min). Sets admissibility *and* the
   live job's schedule (each quarter − h). Decide after T2.
 - **D2 — rollout:** backtest first then live, or live from the start. (Live intraday
   is the assumed target since 2026-09-28.)
@@ -235,7 +264,27 @@ underneath it, and what is left, in order.
       Kupiec rejects both (worst pre-regime: 0.665 / 0.976; post 0.535 / 0.916).
       By regime, rMAE pre 2026-03-04 1.131, post 1.095. **T5 closed; every model
       loses to the spot under the 60-min delays — next is the fresher-lag rebuild.**
-- [ ] **T6 — Phase 4:** MILP over 96 quarters (D4, D6); optimise on forecast, settle
+- [x] **T6 — Phase 4** ✅ 2026-10-02 (MPC approved by Guillermo; horizon = rest of the
+      UTC day, SoC back to 50 % at midnight; scenarios spot / LightGBM / ddnn median /
+      ddnn mean / perfect foresight; D6 spec). `epf/battery.py` (`scipy.optimize.milp`,
+      binary rules out simultaneous charge/discharge — ~10 % of imbalance quarters are
+      negative), `configs/battery.yaml`, `python -m scripts.run_battery` (~7 min incl.
+      sweep), `tests/test_battery.py` (non-anticipation: the quarter-k decision is
+      unchanged when later forecasts change; foresight ≥ MPC; SoC/cycle limits). Results
+      `results/imbalance/battery/` — 273 complete UTC days (27 with missing quarters
+      dropped), 1 MW / 2 MWh, 90 % RT, 1 cycle/day, settled on realised prices:
+      | scenario | €/day | pre / post 03-04 | vs spot €/day | days better | t-test p | % of foresight |
+      |---|---|---|---|---|---|---|
+      | spot only | 211.2 | 100.6 / 264.7 | — | — | — | 33.8 |
+      | LightGBM | 234.6 | 130.6 / 285.0 | +23.4 | 0.54 | 0.012 | 37.6 |
+      | ddnn median | 231.3 | 107.2 / 291.3 | +20.1 | 0.55 | 0.087 | 37.0 |
+      | **ddnn mean** | **247.0** | 129.0 / 304.1 | **+35.8** | 0.57 | **0.003** | **39.6** |
+      | perfect foresight | 624.3 | 468.1 / 699.9 | — | — | — | 100 |
+      The mean beats the median for dispatch (linear payoff), as argued — the
+      distribution pays off through its mean. Sweep (`sweep.csv`): ordering holds at
+      RT 0.85/0.90/0.95 × 1/2 cycles; at 2 cycles ddnn mean +85 €/day vs spot.
+      Not done: CVaR / risk aversion; spike-regime split; spot leg's own forecast error
+      (the spot is known at decision time, so none). Original spec: MILP over 96 quarters (D4, D6); optimise on forecast, settle
       on realised (asserted in a test); deterministic-median vs quantile-scenario;
       revenue by regime.
 - [ ] **T7 — live job:** third scheduler thread in `run.py` + shared DB-write lock;
