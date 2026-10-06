@@ -20,6 +20,8 @@ target_col: imbalance_price_eur_mwh
 # DECIDED 2026-10-02 (Guillermo): h = 15 with the state delay at 30 (the h sweep:
 # only h15 beats the DA spot; LightGBM rMAE 0.969, DM p 0.0074). Variants: _h30, _h60.
 lead_time_min: 15
+# 2026-10-05 (Guillermo): E1 adopted as the default (mFRR activation lag 1, delay -15;
+# LightGBM rMAE 0.889). The pre-E1 default is _h15_s30.yaml.
 
 # Structural breaks as 0/1 columns (timestamp >= date).
 # 2026-03-04: dominating direction follows satisfied demand.
@@ -54,8 +56,12 @@ realized:
     # First seen ~20 min BEFORE the quarter opens (min -23.0, max -16.5). Held at 0
     # (= final once the quarter closes) rather than negative: a pre-delivery value
     # may still be revised, and the DB stores the last one.
-    publication_delay_min: 0
-    lags_q: [2, 3, 4, 5, 96]
+    # E1 (2026-10-05): -15 — first seen 16.5-23 min before the quarter CLOSES in
+    # both polls (09-29 max -16.5, 09-30 max -18.0), so at h = 15 the previous
+    # quarter (lag 1) is already out. Provisional on the value-revision poll
+    # (data/publication_mfrr_1005.csv, --revisions): the DB holds the final value.
+    publication_delay_min: -15
+    lags_q: [1, 2, 3, 4, 5, 96]
     columns: [total_up_mw, total_down_mw]
 
 # Future-known at the quarter: published day-ahead, so at-quarter is admissible

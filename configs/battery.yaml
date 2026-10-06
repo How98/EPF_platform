@@ -19,6 +19,14 @@ scenarios:                              # name: [run, column]; 'spot' = no imbal
   lightgbm: [lightgbm_h15_s30, y_pred]
   ddnn_median: [ddnn_row_h15_s30, y_pred]
   ddnn_mean: [ddnn_row_h15_s30, y_pred_mean]
+  lightgbm_e1: [lightgbm_h15_e1, y_pred]     # E1 (2026-10-05): + mFRR activation lag 1
+  lightgbm_e2: [lightgbm_h15_e2, y_pred]     # E2: + 1-minute real-time windows
+  # E3 two-stage (2026-10-05): quantile-grid run on E1, median-only run on E2.
+  ts_e1_weighted: [two_stage_h15_e1_grid, y_pred]       # probability-weighted medians (served)
+  ts_e1_mixmed: [two_stage_h15_e1_grid, y_pred_mixmed]  # exact mixture median
+  ts_e1_mean: [two_stage_h15_e1_grid, y_pred_mean]      # mixture mean
+  ts_e2_weighted: [two_stage_h15_e2, y_pred]
+  ts_e2_mean: [two_stage_h15_e2, y_pred_mean]
 
 regime_break: "2026-03-04"              # dominating direction follows satisfied demand
 

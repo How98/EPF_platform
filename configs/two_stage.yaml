@@ -1,0 +1,36 @@
+# Two-stage imbalance-price model (E3, 2026-10-05): regime classifier + spread
+# regressors per regime, recombined around the DA spot (epf/models/two_stage.py).
+#   python -m scripts.run_evaluation --config configs/evaluation_imbalance.yaml --model two_stage
+# Fixed params, no Optuna (first pass; tune if it competes). Values mirror the
+# moderate end of configs/lightgbm.yaml's search space.
+
+spot_col: da_price_eur_mwh   # the regime boundary: price == spot in ~20 % of quarters
+tol: 0.01                    # EUR/MWh; |y - spot| <= tol is the "at spot" regime
+# Spread quantile models per regime side. 0.5 is required (the served median).
+# More than one level (option E, 2026-10-05) also yields the mixture's quantile grid
+# (n_percentiles levels -> CRPS / coverage) and its exact median y_pred_mixmed.
+# Each level is one LightGBM per side per daily refit: 7 levels ~ 3.4x the cost of [0.5].
+side_levels: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+n_percentiles: 99
+validation_fraction: 0.10    # chronological tail, early stopping
+n_estimators: 5000
+early_stopping_rounds: 50
+seed: 42
+
+classifier:
+  learning_rate: 0.05
+  num_leaves: 63
+  min_data_in_leaf: 50
+  feature_fraction: 0.8
+  bagging_fraction: 0.8
+  bagging_freq: 1
+  num_threads: 22   # drop to 14 if a ddnn refit shares the CPU (~7 cores): LightGBM collapses when oversubscribed
+
+regressor:
+  learning_rate: 0.05
+  num_leaves: 63
+  min_data_in_leaf: 50
+  feature_fraction: 0.8
+  bagging_fraction: 0.8
+  bagging_freq: 1
+  num_threads: 22   # drop to 14 if a ddnn refit shares the CPU (~7 cores): LightGBM collapses when oversubscribed

@@ -7,7 +7,117 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
-## ▶ RESUME HERE — handoff 2026-10-01 00:15 CEST (all processes stopped)
+## ▶ RESUME HERE — 2026-10-05 update (read §0.5 first)
+
+Guillermo's literature recommendation (`docs/imbalance-forecasting-recommendation.md`)
+was evaluated against the project → **§0.5** (findings, item-by-item verdicts, E1–E4).
+**T7 paused** until the input set settles. Done 2026-10-05:
+- **E1** (previous quarter's mFRR activation, delay −15): revision poll 0/16 revised →
+  **adopted as the default config**. LightGBM MAE 46.26, rMAE 0.890; battery **289.7 €/day**
+  (+79.6 vs spot-only; previous best ddnn mean 246.5).
+- E4 (DK2 lags): no gain, dropped.
+- **E2** (`PowerSystemRightNow` 1-min, new table `power_system_rt`, delay 2): MAE **45.72**
+  (rMAE 0.880, better than E1 p 0.003); battery **296.4 €/day**, but +6.6 vs E1 not
+  significant (p 0.13). Not yet in the default config — Guillermo's call.
+- **E3** (`two_stage` model, untuned, on E1): MAE 47.67 (worse), best spike error and
+  best-calibrated mean; battery 274.5 €/day — below E1.
+- **Running:** `ddnn_row` retune on E1 (`ddnn_row_h15_e1`, started 12:20 CEST; block 110/301 at 16:02).
+**Decided 2026-10-05 17:30 (Guillermo):**
+1. `ddnn_row` crash (block 111, delta → 0 overflow): floor JSU's tail, `min_tail: 0.1`
+   in `configs/ddnn_row.yaml` (`_unpack`/`nll` take `min_tail`; day-ahead `ddnn`
+   unchanged; test `test_ddnn_row_tail_floor_keeps_quantiles_finite`; suite 140).
+   **Not rerun yet** (his call). Rerun: `EPF_PARAM_STORE=results/imbalance/best_params_h15_e1.yaml
+   ... --model ddnn_row --artifact data/features/features_dk1_imbalance_15min.parquet
+   --run-id h15_e1` (winter + spring params stored, tuned without the floor).
+2. E2 into the default: **deferred** — depends on the server cost of a 1-min feed.
+3. Two-stage: **investigate it next; evaluate it before T7.** → A/B/E/C done the same
+   evening (below): two-stage on E2 inputs = **best model: MAE 42.96, battery 308.0 €/day
+   (+18.3 vs LightGBM E1, p 0.012)**; exact-median variant on E1: MAE 42.67, CRPS 33.68.
+4. D1: **h stays 15** (wants margin; h = 5 not pursued for now).
+
+**Two-stage investigation A + B (approved 2026-10-05).** Runner hook `_last_extra_cols`
+(model diagnostics → forecasts.parquet); `two_stage` writes `p_down/p_at/p_up` and the
+per-side spread medians/means. Rerun `two_stage_h15_e1_diag` (22 threads, ~20 min):
+MAE 47.605 — identical to the 14-thread run.
+- **Classifier:** accuracy 0.656 (climatology 0.499), log loss 0.78 (climatology 1.04),
+  **well calibrated** (p_up 0.5–0.7 → 0.63 observed, 0.7–0.9 → 0.81). But only just
+  above the one-feature rule "direction of the previous quarter's activation" (0.651):
+  at h = 15 the regime is ~65 % predictable and lag 1 carries nearly all of it. The
+  at-spot regime is never predicted confidently (p_at > 0.5 in 129 quarters).
+- **Error decomposition:** 57 % of the MAE comes from the 36 % of quarters where the
+  wrong regime is picked; with a perfect regime the same spreads give MAE **30.9**
+  (served 47.6). Up-spreads: true median 48.8 / mean 93.3; the L2 up-mean overshoots
+  (139 on true-up rows) — the source of the mixture mean's +5 bias.
+- **B — the "pre-03-04 weakness" is not the rule change:** spot feature = Energinet
+  spot in 100 % of quarters every month; regime shares stable; the classifier is
+  *better* pre (0.678) than post (0.645). The loss is in the **combination**: the
+  three-atom median picks one regime all-or-nothing, and when the top probability is
+  0.5–0.7 it costs ~10 €/MWh vs LightGBM (61 vs 48.5).
+- **Post-hoc combination rules on the same forecasts** (no refit):
+  | rule | MAE | pre / post | 
+  |---|---|---|
+  | served: three-atom median | 47.61 | 42.88 / 49.76 |
+  | argmax regime | 53.02 | 47.64 / 55.47 |
+  | mixture mean | 50.24 | 46.18 / 52.09 |
+  | **probability-weighted medians** spot + p_down·med_down + p_up·med_up | **43.41** | **36.04 / 46.76** |
+  | LightGBM E1 | 46.21 | 37.92 / 49.99 |
+  The weighted rule: **rMAE 0.836**, DM vs LightGBM E1 −9.93 (p 3e-20, better on 74 %
+  of days), vs spot −15.4 (p 1e-39); spike 185.4 / rest **27.6** (LightGBM 185.8 / 30.7).
+  **Caveat:** chosen after seeing test results (3 rules compared) — nothing is fitted
+  on the test set, but it is a selection; and it is a hedge, not the true mixture
+  median (that needs a per-regime quantile grid, option E).
+
+**Steps 1–3 (approved 2026-10-05 evening): weighted rule served, E (quantile grid), C (E2 inputs).**
+Code: `two_stage` spread models are now LightGBM *quantile* regressors at `side_levels`
+(0.5 required = the median; the L1 models are gone) + one L2 per side; `y_pred` =
+probability-weighted medians; with > 1 level the mixture quantile grid
+(`mixture_quantiles`: down side holds the lowest P(down) of the mass, the at-spot atom
+the next P(at), the up side the rest; linear within a side, flat beyond the outer
+levels) → `_last_quantiles` (99 levels, CRPS/coverage) + `y_pred_mixmed`. Default
+`side_levels: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]` (~40 min per run vs ~20 at [0.5]).
+Runs: `two_stage_h15_e1_grid` (E), `two_stage_h15_e2` (C, `side_levels: [0.5]` via a
+scratch override). Suite 140.
+
+Forecasts, 28,308 common quarters (DM on daily MAE vs LightGBM E1):
+| run | MAE | rMAE | pre / post | DM vs LGBM E1 |
+|---|---|---|---|---|
+| LightGBM E1 | 46.23 | 0.890 | 0.913 / 0.883 | — |
+| LightGBM E2 | 45.69 | 0.880 | 0.852 / 0.889 | −2.96, p 0.003 |
+| two-stage E1, weighted (served) | 43.42 | 0.836 | 0.866 / 0.826 | −10.1, p 1e-20 |
+| **two-stage E1, exact mixture median** | **42.67** | **0.822** | 0.847 / 0.813 | −12.9, p 1e-30 |
+| two-stage E2, weighted | 42.96 | 0.827 | 0.851 / 0.819 | −11.7, p 4e-26 |
+| two-stage E1, mixture mean | 50.30 | 0.969 | 1.114 / 0.921 | +7.4 (worse) |
+- **The selection worry is resolved:** the exact mixture median (not chosen post hoc)
+  beats the weighted rule (DM −5.9, p 9e-9).
+- E2 inputs help the two-stage too (weighted E2 vs E1: DM −4.4, p 1.5e-5).
+- Probabilistic (E, E1): **CRPS 33.68** (best so far; `ddnn_row` s30 38.87, spot 51.97);
+  coverage 50 % **0.598**, 90 % **0.926** — still too wide, Kupiec rejects both.
+
+Battery, 244 days, 1 MW / 2 MWh / 90 % / 1 cycle:
+| scenario | €/day | pre / post | vs spot | days better | vs LGBM E1 |
+|---|---|---|---|---|---|
+| spot only | 210.1 | 89.3 / 263.8 | — | — | — |
+| LightGBM E1 | 289.7 | 138.4 / 356.9 | +79.6 | 0.72 | — |
+| LightGBM E2 | 296.4 | 144.5 / 363.8 | +86.2 | 0.73 | +6.6, p 0.13 |
+| two-stage E1 weighted | 292.4 | 125.3 / 366.6 | +82.3 | **0.79** | +2.7, p 0.73 |
+| two-stage E1 mixture median | 292.1 | 141.2 / 359.1 | +82.0 | **0.79** | +2.4, p 0.78 |
+| two-stage E1 mean | 274.5 | 125.9 / 340.4 | +64.3 | 0.66 | −15.2, p 0.10 |
+| **two-stage E2 weighted** | **308.0** | 149.3 / 378.5 | **+97.9** (p 2e-13) | 0.76 | **+18.3, p 0.012** |
+| two-stage E2 mean | 280.0 | 110.6 / 355.2 | +69.9 | 0.68 | −9.7, p 0.36 |
+| perfect foresight | 617.6 | | | | |
+Two-stage E2 weighted vs two-stage E1 weighted: +15.6 €/day, p 0.011. Sweep: the
+two-stage medians lead at 2 cycles/day (E1 weighted 433 / E2 434 vs LGBM E1 405 at RT 0.90).
+**Reading:**
+- On E1 inputs the two-stage's large MAE gain (−3 €/MWh) does **not** reach € (+2.7,
+  n.s.), but it is better on more days (79 % vs 72 % beat spot-only).
+- **With E2 inputs it is the first significant € gain over LightGBM E1 (+18.3/day)** —
+  and it makes E2 matter in € (LightGBM alone could not show it).
+- **The "mean for a linear payoff" argument fails here:** the mixture mean is the worst
+  two-stage dispatch input. Its up-side L2 regressor overshoots (avg 138.8 vs median 60.9
+  on E2; 139 vs a true conditional mean of 93 on E1), so it buys/sells on inflated
+  up-spikes. The mean is only as good as its calibration; a median is robust to the tail.
+
+## Handoff 2026-10-01 00:15 CEST (all processes stopped)
 
 > **FIRST ACTION OF THE NEXT SESSION (Guillermo's instruction, 2026-09-30):** read
 > `docs/`, then give Guillermo a **written status preview** of the project — where
@@ -295,6 +405,153 @@ underneath it, and what is left, in order.
 - [ ] **T9 — README caveats** (§7: BRP regulation, prequalification,
       efficiency/cycle assumptions next to every number).
 - [ ] *Optional* — DB compaction script (rewrite the file; recovers dead space).
+
+### 0.5 Literature recommendation vs this project — evaluated 2026-10-05
+
+Source: `docs/imbalance-forecasting-recommendation.md` (Guillermo's research of existing
+imbalance-forecasting implementations: Elia, Nordic TSOs, the academic literature). Each
+item checked against the code and, where it mattered, the dev DB (read-only) and the
+live Energinet API.
+
+**Three measurements that decide what transfers (dev DB, 53,636 DK1 quarters from 2025-03-19):**
+
+1. **The DK1 imbalance price is a formula of stored columns.** Neutral → spot;
+   up → max(spot, mFRR up marginal, aFRR up VWA); down → min(spot, mFRR down marginal,
+   aFRR down VWA) reproduces the price **exactly in 98.6 %** of quarters (up 99.8 %,
+   down 97.8 %, neutral 100 %), identical pre/post 2026-03-04. Directions: down 58 %,
+   up 30 %, neutral 12 %. The price setter: up — mFRR 68 % / aFRR 32 %; down — aFRR
+   56 % / mFRR 44 %. ⇒ the recommendation's **two-stage design (direction → component
+   prices → formula)** fits DK1 unusually well.
+2. **Direction persistence decays fast:** P(dir_q = dir_{q−k}) = 0.72 (k=1), 0.63 (k=2),
+   0.54 (k=4); the majority class alone is 0.58. The state features start at lag 4
+   (30-min delay at h = 15) — about the majority-class base rate. Freshness is the lever.
+3. **Energinet `PowerSystemRightNow`** (free, 1-minute, history from 2018-10-31) is
+   ~1–2 min behind real time (09:04 UTC record seen 09:05:39 on 10-05) and carries DK1
+   aFRR activation per minute, real-time wind/solar (→ errors of the TSO forecasts we use)
+   and every DK1 interconnector flow. Not ingested.
+   Also: `mfrr_energy_activation` totals agree with the quarter's direction in **99.8 %**
+   of quarters and its `sa_*_eur_mwh` *are* the mFRR marginals (100 % equal) — but the
+   totals are first seen ~4–9 min before the quarter **opens** (too late for h = 15) and
+   the SA prices ~36–41 min after it opens. The previous quarter's totals *are* out at
+   T−15; the config held that delay at 0 (lags from 2). → E1.
+
+| Recommendation | Here | Verdict |
+|---|---|---|
+| Probabilistic output; CRPS / pinball / coverage | `ddnn_row`; metrics + Kupiec | ✅ done |
+| Evaluate on value (replay through the asset) | T6 MPC, settled on realised | ✅ done |
+| Benchmarks: persistence + DA/intraday price | `persistence`, `da_spot` | ✅ done (intraday: no free DK1 data) |
+| Publication-timestamp discipline | measured delays + `assert_lead_time_admissible` | ✅ done |
+| Rolling-origin, daily recalibration | walk-forward, daily refit | ✅ done |
+| ~2 h lookback | lags 4–7 + 16, 24, 96, 672 | ✅ consistent |
+| Two-stage: regime/direction → price | one-stage | 🟢 E3 (finding 1) |
+| Per-minute system data (Tier 3) | — | 🟢 E2 (`PowerSystemRightNow`) |
+| RES forecast *errors* as features | TSO forecasts only | 🟢 E2 (real-time − forecast) |
+| Cross-zone flows / state (Nordic evidence) | — | 🟢 E4 (DK2 lags); flows with E2 |
+| Risk-aware (CVaR) dispatch / trade only above the band | expected value | 🟡 later; intervals still too wide |
+| Fallback chain, drift monitoring | — | 🟡 into T7 |
+| Output bundle (direction prob., price-setter label) | median/quantiles/mean | 🟡 free with E3; for T8 |
+| LSTM / Transformer < 4 h | per-row MLP + JSU | 🔴 not now: cost; the h15 gain is in the inputs; per-row is the leakage-safe design (§0.2 #7) |
+| One model per minute within the QH (Elia) | h = 15 | 🔴 n/a: within-quarter nowcasting |
+| Intraday trades/order book; LOLP; de-rated margin | — | 🔴 not available for DK1 / GB-only |
+| ≥ 1 y calibration **and** ≥ 1 y test | ~10-month test | 🔴 clash with the data: single pricing rule only from 2025-03-19 — state as a limitation |
+| "Nordics: gate closure 60 min" | — | ⚪ irrelevant to passive imbalance; h is an operating choice |
+| Settlement logic in config | regime flag in config | 🟡 keep the formula in one place, with the 2026-03-04 break |
+
+**Plan (approved 2026-10-05: E1 + E4 now):** T7 paused — E2/E3 change what the live job
+fetches. Order E1, E4 → E2 (new source + table, needs approval) → E3 (new model family,
+needs approval). **D1 note:** at h = 5 the target quarter's activation totals (99.8 %
+direction) would be admissible — an operating question for Guillermo once E1 says
+whether pre-delivery values are revised.
+
+- **E1** — `scripts/measure_publication_delay.py` now also logs every value change to
+  `<out>.values.csv`, `--revisions` reports pre-open vs final value per field;
+  `--poll-sec` / `--datasets`. Poll 2026-10-05 from 09:20 UTC, 4 h, 1-min,
+  `MfrrEnergyActivationMarket`: `data/publication_mfrr_1005.csv`. Config
+  `configs/dk1_imbalance_features_e1.yaml`: activation delay −15, lags `[1, 2, 3, 4, 5, 96]`.
+- **E4** — a `realized` entry may name its `region:` (columns get the `_dk2` suffix;
+  test `test_second_region_source_reads_its_own_rows`; suite 136). Config
+  `configs/dk1_imbalance_features_e4.yaml`: DK2 price + (satisfied demand, direction),
+  delay 30 (DK1's, same Energinet records), lags `[4, 5, 6, 7, 96]`. `_e14.yaml` = both.
+- Runs: LightGBM, h60 params (as `lightgbm_h15_s30`), `results/imbalance/lightgbm_h15_{e1,e4,e14}/`
+  (~10 min each; `run_evaluation --run-id X` writes `lightgbm_X/` — renamed). 28,457
+  common quarters, DM on daily MAE (`compare_runs.py E1=lightgbm_h15_e1 ...`):
+  | run | MAE | rMAE | DM vs spot | days beat spot | pre / post 03-04 | spike / rest |
+  |---|---|---|---|---|---|---|
+  | `da_spot` | 51.99 | 1.000 | — | — | — | 231.0 / 32.1 |
+  | LightGBM h15 s30 (baseline) | 50.33 | 0.968 | −2.75, p 0.006 | 0.54 | 0.955 / 0.972 | 211.2 / 32.5 |
+  | `ddnn_row` h15 (previous best) | 49.73 | 0.957 | −3.71, p 2e-4 | 0.56 | 0.955 / 0.957 | 210.0 / 31.9 |
+  | **E1** (+ activation lag 1) | **46.23** | **0.889** | **−9.18, p 7e-18** | **0.72** | 0.914 / 0.881 | 185.9 / 30.7 |
+  | E4 (+ DK2 lags) | 50.56 | 0.973 | −2.24, p 0.026 | 0.55 | 0.954 / 0.979 | 211.8 / 32.6 |
+  | E1 + E4 | 46.19 | 0.889 | −9.44, p 1e-18 | 0.72 | 0.906 / 0.883 | 187.6 / 30.5 |
+  E1 vs baseline DM −15.5 (p 4e-40); E1 vs `ddnn_row` −10.7 (p 8e-23). **E4 adds nothing**
+  (alone +2.05 vs baseline, p 0.041 — slightly worse; E1+E4 vs E1 p 0.81) → drop E4;
+  the `region:` key stays (needed for E2's cross-zone work anyway). The gain is mostly in
+  the spike quarters (185.9 vs 211.2) — direction persistence at lag 1 (0.72) vs lag 4
+  (0.54), finding 2.
+  **E1 revision poll ✅** (09:20–13:20 UTC, 1-min, 16 observable quarters):
+  `TotalmFRRUp/DownMW` seen before the quarter opened = final value in **16/16** (0
+  revisions); first seen 21.4–23.6 min before the quarter closes (6.4 min margin over
+  −15). The 75 multi-value entries are all null → value (late first publication of
+  offered volumes / SA prices), never a changed value. Consistent with 09-29/09-30.
+  Small sample — re-check with a longer poll before going live (T7).
+
+**Approved 2026-10-05 (Guillermo): steps 1–3 — adopt E1, E2, E3.**
+
+- **Step 1 — E1 is the default** (`configs/dk1_imbalance_features.yaml`; the pre-E1
+  default kept as `_h15_s30.yaml` / `.parquet`). `ddnn_row` retune on it started 12:20
+  (store `results/imbalance/best_params_h15_e1.yaml`, run `ddnn_row_h15_e1`) — **running**.
+- **Step 2 — E2, Energinet `PowerSystemRightNow`** (1 min): `EDS_DATASETS` entry →
+  table `power_system_rt` (DK1 aFRR, the 6 DK1 borders, DK-wide wind/solar/production;
+  `EdsDataset.chunk_months` = 1). Dev DB: **831,870 minutes**, 2025-03-01 → 2026-10-05
+  (~4 days missing: Sep-25 ~1, Nov-25 ~3). Delay: first seen **0.22–0.44 min** after the
+  minute ends (20-s poll, 19 minutes) → set **2 min**. Features: `realtime:` section
+  (`epf/features/imbalance.py: realtime_windows`) — 5/15/60-min means ending at the last
+  minute visible at T−h (test: later minutes cannot leak). `configs/dk1_imbalance_features_e2.yaml`
+  → 51,443 rows × 117 features (603 quarters dropped for feed gaps). No explicit
+  forecast-error feature yet (real-time wind is DK-wide, the TSO forecast DK1-only).
+- **Step 3 — E3, `two_stage`** (`epf/models/two_stage.py`, `configs/two_stage.yaml`,
+  `tests/test_two_stage.py`): LightGBM regime classifier (price below / at / above the DA
+  spot, labelled from the target; at-spot = 20.4 % of quarters) + L1 and L2 spread
+  regressors per side; `y_pred_mean` = mixture mean, `y_pred` = weighted median of the
+  three atoms. Fixed params, no tuning (first pass). On the E1 artifact.
+
+Forecasts (28,308 common quarters, DM on daily MAE vs `da_spot`):
+| run | MAE | rMAE | DM vs spot | beat days | pre / post | spike / rest |
+|---|---|---|---|---|---|---|
+| LightGBM E1 | 46.26 | 0.890 | −9.02, p 2e-17 | 0.72 | 0.913 / 0.882 | 186.3 / 30.7 |
+| **LightGBM E2** | **45.72** | **0.880** | −9.97, p 2e-20 | 0.72 | 0.852 / 0.889 | 186.8 / **30.0** |
+| two_stage (median) | 47.67 | 0.917 | −5.45, p 1e-7 | 0.66 | **1.033** / 0.879 | **173.7** / 33.7 |
+E2 vs E1: DM −2.96, p 0.003 (MAE 45.58 vs 46.11 on their common quarters). Two-stage:
+median loses to E1 on MAE (DM +3.62, p 3e-4) but has the **best spike error** and its
+**mean has the lowest RMSE of any model** (112.4 vs E1 114.2) and bias +5.1 (E1 −23.8:
+L1 targets the median of a right-skewed price); squared-error DM vs E1 −2.26, p 0.025.
+Its weak spot is pre-2026-03-04 (rMAE 1.033): the regime boundary moved with the rule.
+
+Battery (`results/imbalance/battery/`, **244 complete days** — fewer than 273 because
+the E2 gaps drop days for every scenario; 1 MW / 2 MWh / 90 % / 1 cycle):
+| scenario | €/day | pre / post | vs spot | days better | p |
+|---|---|---|---|---|---|
+| spot only | 210.1 | 89.3 / 263.8 | — | — | — |
+| ddnn mean (s30, previous best) | 246.5 | 116.9 / 304.1 | +36.4 | 0.57 | 0.005 |
+| LightGBM E1 | 289.7 | 138.4 / 356.9 | +79.6 | 0.72 | 3e-9 |
+| **LightGBM E2** | **296.4** | 144.5 / 363.8 | **+86.2** | **0.73** | **3e-10** |
+| two_stage mean | 274.5 | 125.9 / 340.4 | +64.4 | 0.66 | 2e-6 |
+| two_stage median | 273.6 | 113.5 / 344.7 | +63.5 | 0.66 | 5e-6 |
+| perfect foresight | 617.6 | 447.6 / 693.0 | — | — | — |
+Paired: E2 vs E1 +6.6 €/day (p 0.13, not significant); two_stage mean vs E1 −15.2
+(p 0.095); E1 vs ddnn mean (s30) +43.2 (p 3e-5). Sweep: at 2 cycles/day E1 edges E2
+(405 vs 396 at RT 0.90) — **E2's forecast gain does not reliably reach €.**
+**Reading:** E1 (fresher activation) is the big step in both MAE and €; E2 is a small
+MAE gain, € not significant; the two-stage structure, untuned, does not beat a
+direct LightGBM on E1 — though its spike accuracy and calibrated mean are the right
+properties, so a tuned version / E2 inputs / a per-regime quantile grid remain open.
+
+Housekeeping: `run_evaluation --run-id X` writes `<model>_X/` (pass `h15_e2`, not
+`lightgbm_h15_e2`). **LightGBM at 22 threads must not share the CPU** — with the `ddnn`
+refit (~7 cores) the two-stage run fell from ~25 s to ~9 min per block; it was
+restarted at 14 threads (`configs/two_stage.yaml`), E2 ran at 14 via a scratch copy
+of the evaluation config (`deterministic: true`; thread count may shift results at
+rounding level).
 
 
 ---

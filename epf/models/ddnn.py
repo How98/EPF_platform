@@ -49,9 +49,12 @@ _EPS = 1e-6
 _LOG_2PI = float(np.log(2.0 * np.pi))
 
 
-def _unpack(raw: torch.Tensor, distribution: str) -> tuple[torch.Tensor, ...]:
+def _unpack(raw: torch.Tensor, distribution: str,
+            min_tail: float = _EPS) -> tuple[torch.Tensor, ...]:
     """Flat head (..., 24*k) -> per-hour parameter tensors, each (..., 24).
-    Softplus enforces positivity of the scale (and JSU's tail) parameter."""
+    Softplus enforces positivity of the scale (and JSU's tail) parameter.
+    `min_tail` floors JSU's delta: as delta -> 0 the median sinh(-gamma/delta)
+    overflows (ddnn_row on the imbalance price, 2026-10-05)."""
     k = PARAM_COUNT[distribution]
     p = raw.reshape(*raw.shape[:-1], raw.shape[-1] // k, k)
     if distribution == "normal":
@@ -61,11 +64,12 @@ def _unpack(raw: torch.Tensor, distribution: str) -> tuple[torch.Tensor, ...]:
         p[..., 0],
         torch.nn.functional.softplus(p[..., 1]) + _EPS,
         p[..., 2],
-        torch.nn.functional.softplus(p[..., 3]) + _EPS,
+        torch.nn.functional.softplus(p[..., 3]) + min_tail,
     )
 
 
-def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str) -> torch.Tensor:
+def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str,
+        min_tail: float = _EPS) -> torch.Tensor:
     """Mean negative log-likelihood of `target` (batch, 24) under the distribution
     parameterised by the flat head `raw` (batch, 24*k). This is the paper's
     training loss; it also drives early stopping and the Optuna objective, so
@@ -75,7 +79,7 @@ def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str) -> torch.Ten
         z = (target - mu) / sigma
         log_pdf = -0.5 * _LOG_2PI - torch.log(sigma) - 0.5 * z * z
     else:
-        xi, lam, gamma, delta = _unpack(raw, distribution)
+        xi, lam, gamma, delta = _unpack(raw, distribution, min_tail)
         z = (target - xi) / lam
         r = gamma + delta * torch.asinh(z)
         log_pdf = (
@@ -274,13 +278,14 @@ class DDNNRowForecaster(DNNForecaster):
             config = ModelConfig(name=self.name)
         super().__init__(config)
         self._distribution, self._levels = _distribution_settings(config.params)
+        self._min_tail = float((config.params or {}).get("min_tail", _EPS))
         self._last_quantiles: dict[float, np.ndarray] = {}
         self._last_mean_pred: np.ndarray | None = None
 
     def _loss_fn(self) -> Any:
-        dist = self._distribution
+        dist, floor = self._distribution, self._min_tail
         # Head (batch, k) reads as (batch, 1, k): one "hour" per row.
-        return lambda raw, target: nll(raw, target.unsqueeze(-1), dist)
+        return lambda raw, target: nll(raw, target.unsqueeze(-1), dist, floor)
 
     def _new_y_scaler(self) -> Any:
         return StandardScaler()   # linear, for the reason given in DDNNForecaster
@@ -307,7 +312,7 @@ class DDNNRowForecaster(DNNForecaster):
             with torch.no_grad():
                 raw = model(X_t)
             params = tuple(t.cpu().numpy().astype(np.float64)[:, 0]
-                           for t in _unpack(raw, self._distribution))
+                           for t in _unpack(raw, self._distribution, self._min_tail))
             member_q.append(quantiles_np(params, self._levels, self._distribution))
             member_mean.append(mean_np(params, self._distribution))
             member_median[int(seed)] = inv(

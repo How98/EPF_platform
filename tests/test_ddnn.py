@@ -332,3 +332,14 @@ def test_ddnn_row_per_row_distribution_contract():
     np.testing.assert_allclose(y_pred, q[:, 49])                      # median served
     assert np.corrcoef(y_pred, test["x"])[0, 1] > 0.8                 # learned the signal
     assert model._last_mean_pred.shape == (100,)
+
+
+def test_ddnn_row_tail_floor_keeps_quantiles_finite():
+    """2026-10-05 crash: delta -> 0 overflowed the median. The floor bounds it."""
+    raw = torch.tensor([[0.0, 0.0, 30.0, -1e4]], dtype=torch.float64)   # delta logit -> 0
+    xi, lam, gamma, delta = _unpack(raw, "jsu", min_tail=0.1)
+    assert delta.item() >= 0.1
+    params = tuple(t.numpy()[:, 0] if t.dim() > 1 else t.numpy() for t in (xi, lam, gamma, delta))
+    from epf.models.ddnn import quantiles_np
+    assert np.isfinite(quantiles_np(params, np.array([0.01, 0.5, 0.99]), "jsu")).all()
+    assert np.isfinite(mean_np(params, "jsu")).all()

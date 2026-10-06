@@ -189,6 +189,9 @@ def run_evaluation(
         base_preds = getattr(model, "_last_base_pred", None)
         if base_preds is not None:
             block_df["y_pred_base"] = base_preds
+        # Model-specific diagnostics (two_stage: regime probabilities, per-regime spreads).
+        for col, values in (getattr(model, "_last_extra_cols", None) or {}).items():
+            block_df[col] = values
         block_records.append(block_df)
 
         # Per-block metrics - only computed if there is something to score

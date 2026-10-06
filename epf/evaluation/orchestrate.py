@@ -16,7 +16,7 @@ from epf.models.base import _REGISTRY, ModelConfig, get_forecaster
 from epf.models.residual import DEFAULT_LAGS, ResidualCorrector
 # Imported for their @register side effect — this is what populates the registry.
 from epf.models import (ddnn, dnn, dnn_multi, lear,  # noqa: F401
-                        lightgbm_model, xgboost_model)
+                        lightgbm_model, two_stage, xgboost_model)
 from . import benchmarks  # noqa: F401 — registers the naive
 from .reports import write_evaluation_result
 from .runner import EvaluationResult, ModelProtocol, run_evaluation

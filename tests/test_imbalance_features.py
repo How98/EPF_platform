@@ -45,6 +45,10 @@ def test_lead_time_profile():
     assert_lead_time_admissible({"imb": (60, [9, 96])}, lead_time_min=60)
     with pytest.raises(AssertionError, match="imb"):
         assert_lead_time_admissible({"imb": (60, [8, 96])}, lead_time_min=60)
+    # A source published before its quarter closes (mFRR activation, E1): delay < 0.
+    assert_lead_time_admissible({"act": (-15, [1])}, lead_time_min=15)
+    with pytest.raises(AssertionError, match="act"):
+        assert_lead_time_admissible({"act": (-10, [1])}, lead_time_min=15)
 
 
 @pytest.fixture
@@ -104,6 +108,29 @@ def test_one_table_split_into_delay_groups(setup, tmp_path):
         build_imbalance_frame(ImbalanceConfig.from_yaml(path), db)
 
 
+def test_second_region_source_reads_its_own_rows(setup, tmp_path):
+    _, db, last = setup
+    import duckdb
+    with duckdb.connect(str(db)) as con:
+        q = pd.date_range(pd.Timestamp("2025-03-01", tz="UTC"), last, freq="15min")
+        _insert_df(con, "imbalance_prices", pd.DataFrame({
+            "timestamp_utc": q, "region": "DK2",
+            "imbalance_price_eur_mwh": np.arange(len(q), dtype=float)}), ["timestamp_utc", "region"])
+    path = tmp_path / "dk2.yaml"
+    path.write_text(CFG.replace("future_known:", """  price_dk2:
+    table: imbalance_prices
+    region: DK2
+    publication_delay_min: 60
+    lags_q: [9]
+    columns: [imbalance_price_eur_mwh]
+future_known:""").format(out=tmp_path / "c.parquet"))
+    df = build_imbalance_frame(ImbalanceConfig.from_yaml(path), db)
+    lag = df["imbalance_price_eur_mwh_dk2_lag_9q"]
+    expected = pd.Series(np.arange(len(q), dtype=float), index=q).shift(9, freq="15min")
+    assert (lag == expected.reindex(lag.index)).all()          # DK2's rows, not DK1's
+    assert "imbalance_price_eur_mwh_lag_9q" in df.columns       # DK1's own lag untouched
+
+
 def test_tail_rebuild_matches_full_build(setup):
     cfg, db, _ = setup
     full = build_imbalance_frame(cfg, db)
@@ -160,3 +187,17 @@ def test_per_day_families_refused_on_a_lead_time_artifact(tmp_path):
            "model": {"name": "ddnn"}, "output": {"root": str(tmp_path)}}
     with pytest.raises(ValueError, match="per-day"):
         run_from_config(cfg)
+
+
+def test_realtime_window_sees_only_minutes_published_by_t_minus_h():
+    from epf.features.imbalance import RealtimeSource, realtime_windows
+    m = pd.date_range("2025-03-01 10:00", "2025-03-01 12:00", freq="1min", tz="UTC")
+    raw = pd.DataFrame({"x": np.arange(len(m), dtype=float)}, index=m)
+    src = RealtimeSource(publication_delay_min=2, windows_min=(5,), columns=("x",))
+    grid = pd.DatetimeIndex([pd.Timestamp("2025-03-01 11:00", tz="UTC")])
+    out = realtime_windows(raw, src, grid, lead_time_min=15)
+    # Issued 10:45; minute m is out at m + 1 + 2 -> last visible 10:42; window 10:38..10:42.
+    expected = raw.loc["2025-03-01 10:38":"2025-03-01 10:42", "x"].mean()
+    assert out["x_rt5m"].iloc[0] == expected
+    raw.loc["2025-03-01 10:43":, "x"] = 1e9                    # later minutes cannot leak
+    assert realtime_windows(raw, src, grid, 15)["x_rt5m"].iloc[0] == expected

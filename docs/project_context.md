@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-02_
+_Last updated: 2026-10-05_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -504,6 +504,20 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   retuned at h15 is the best model (MAE 49.72, rMAE 0.957, DM vs spot p 3e-4, CRPS
   38.87). T6 done: `epf/battery.py` MPC — ddnn mean +35.8 €/day over spot-only
   (247 vs 211, p 0.003). Next: T7 live job. Suite 135.
+  **2026-10-05:** literature recommendation evaluated (imbalance doc §0.5): the DK1
+  imbalance price is a formula of direction + spot + mFRR/aFRR components (98.6 %
+  exact) → two-stage model (E3) and the 1-min `PowerSystemRightNow` feed (E2) proposed.
+  E1 (activation lag 1, delay −15; 0/16 revisions) **adopted as default**: LightGBM
+  rMAE 0.890, battery 289.7 €/day (spot-only 210.1). E4 (DK2 lags) no gain. E2
+  (`PowerSystemRightNow` 1-min → table `power_system_rt`, `realtime:` window features):
+  rMAE 0.880, battery 296.4 (vs E1 n.s.), not default yet. E3 `two_stage` model: below
+  E1 as first built; after the A/B diagnosis (the three-atom median was the problem)
+  its spread models became per-regime quantile regressors: **two-stage on E2 inputs is
+  the best model — MAE 42.96 (rMAE 0.827), battery 308.0 €/day (+18.3 vs LightGBM E1,
+  p 0.012)**; on E1 with the quantile grid: exact median MAE 42.67, CRPS 33.68. The
+  mixture mean is a worse dispatch input than the medians (up-side L2 overshoots).
+  `ddnn_row` crashed (JSU delta → 0) → `min_tail: 0.1` added, not rerun. T7 paused.
+  `realized` entries take `region:`; runner writes `_last_extra_cols`. Suite 140.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.

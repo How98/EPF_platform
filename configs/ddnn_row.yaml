@@ -13,6 +13,13 @@
 
 distribution: jsu
 n_percentiles: 99
+# DEVIATION (2026-10-05, Guillermo): floor on JSU's tail parameter delta (paper:
+# softplus + 1e-6). The 10-05 retune on the E1 artifact crashed at block 111
+# (2026-03-21): delta -> 0 made the median sinh(-gamma/delta) overflow. Likely cause:
+# the price equals the spot in ~20 % of quarters, and a continuous density fitted to
+# that point mass turns ever more peaked with ever heavier tails. 0.1 still allows
+# very heavy tails while keeping every quantile finite. Day-ahead ddnn: unchanged.
+min_tail: 0.1
 
 tuning:
   n_trials: 50          # DEVIATION: ddnn 100. A per-row trial trains on ~50k rows

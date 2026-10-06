@@ -5,7 +5,9 @@ The information set is "everything published h minutes before the quarter
 opens" (configs/<region>_imbalance_features.yaml: `lead_time_min`):
 - realized balancing series enter lagged-only, in quarter steps, and every lag
   must clear its source's publication delay + h (validation.assert_lead_time_admissible);
-- day-ahead series (spot, load and RES forecasts) are future-known at the quarter.
+- day-ahead series (spot, load and RES forecasts) are future-known at the quarter;
+- 1-minute real-time series (E2) enter as window means ending at the last minute
+  published at T−h: minute m (covering [m, m+1)) is visible once m + 1 + delay <= T−h.
 
 Reads the DB with plain SELECTs and writes nothing to it, so it needs no view and
 no DB lock. Same standing rules as the hourly pipeline: drop, don't impute; no
@@ -36,6 +38,20 @@ class RealizedSource:
     publication_delay_min: int
     lags_q: tuple[int, ...]
     columns: tuple[str, ...]
+    region: str | None = None    # None = the config's region
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        """Column names in the frame: another region's columns carry its suffix."""
+        return tuple(f"{c}_{self.region.lower()}" for c in self.columns) \
+            if self.region else self.columns
+
+
+@dataclass(frozen=True)
+class RealtimeSource:
+    publication_delay_min: int
+    windows_min: tuple[int, ...]
+    columns: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -50,18 +66,19 @@ class ImbalanceConfig:
     regime_breaks: Mapping[str, str]
     realized: Mapping[str, RealizedSource]            # group -> source (table defaults to the key)
     future_known: Mapping[str, Mapping[str, str]]     # table -> {DB column: feature}
+    realtime: Mapping[str, RealtimeSource] = None     # table -> 1-minute source (E2)
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> "ImbalanceConfig":
         with open(path, encoding="utf-8") as fh:
             raw: dict[str, Any] = yaml.safe_load(fh)
         realized = {t: RealizedSource(s.get("table", t), int(s["publication_delay_min"]),
-                                      tuple(s["lags_q"]), tuple(s["columns"]))
+                                      tuple(s["lags_q"]), tuple(s["columns"]), s.get("region"))
                     for t, s in raw["realized"].items()}
-        cols = [c for s in realized.values() for c in s.columns]
+        cols = [c for s in realized.values() for c in s.features]
         if len(cols) != len(set(cols)):
             raise ValueError(f"A column appears in two realized sources: {cols}")
-        if not any(raw["target_col"] in s.columns for s in realized.values()):
+        if not any(raw["target_col"] in s.features for s in realized.values()):
             raise ValueError("target_col must be one of the realized columns.")
         return cls(
             region=raw["region"], holiday_country=raw["holiday_country"],
@@ -70,6 +87,9 @@ class ImbalanceConfig:
             target_col=raw["target_col"], lead_time_min=int(raw["lead_time_min"]),
             regime_breaks=raw.get("regime_breaks") or {},
             realized=realized, future_known=raw.get("future_known") or {},
+            realtime={t: RealtimeSource(int(s["publication_delay_min"]), tuple(s["windows_min"]),
+                                        tuple(s["columns"]))
+                      for t, s in (raw.get("realtime") or {}).items()},
         )
 
     @property
@@ -102,6 +122,20 @@ def _read(con, table: str, cols, region: str, start: pd.Timestamp) -> pd.DataFra
     return df.set_index(pd.to_datetime(df.pop("timestamp_utc"), utc=True))
 
 
+def realtime_windows(raw: pd.DataFrame, src: RealtimeSource, grid: pd.DatetimeIndex,
+                     lead_time_min: int) -> pd.DataFrame:
+    """Per quarter q: the mean of each column over the `w` minutes ending at the last
+    minute visible at q − h, i.e. minute q − h − delay − 1. A window needs >= 80 % of
+    its minutes; otherwise NaN (and the row is dropped — no fill)."""
+    minutes = raw.asfreq("1min")
+    last_visible = grid - pd.Timedelta(minutes=lead_time_min + src.publication_delay_min + 1)
+    out = {}
+    for w in src.windows_min:
+        roll = minutes.rolling(f"{w}min", min_periods=max(1, int(0.8 * w))).mean()
+        out.update({f"{c}_rt{w}m": roll[c].reindex(last_visible).to_numpy() for c in src.columns})
+    return pd.DataFrame(out, index=grid)
+
+
 def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
                           since: str | pd.Timestamp | None = None) -> pd.DataFrame:
     """The artifact from `since` (default: cfg.start) to the last quarter with a
@@ -114,10 +148,13 @@ def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
     # Plain read-write open on purpose: DuckDB refuses mixed read-only/read-write
     # configs in one process, and this runs next to the app (see feature_view).
     with duckdb.connect(str(db_path)) as con:
-        realized = [_read(con, s.table, s.columns, cfg.region, load_from)
-                    for s in cfg.realized.values()]
+        realized = [_read(con, s.table, s.columns, s.region or cfg.region, load_from)
+                    .set_axis(s.features, axis=1) for s in cfg.realized.values()]
         future = {t: _read(con, t, list(m), cfg.region, load_from).rename(columns=m)
                   for t, m in cfg.future_known.items()}
+        rt_from = load_from - pd.Timedelta(hours=3)  # covers h + delay + the longest window
+        realtime = {t: _read(con, t, s.columns, cfg.region, rt_from)
+                    for t, s in (cfg.realtime or {}).items()}
 
     da = future.get("day_ahead_prices")
     last = (da if da is not None and not da.empty else realized[0]).index.max()
@@ -130,14 +167,16 @@ def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
         if future else pd.DataFrame(index=grid)
 
     lags = build_lag_features(
-        base, {c: s.lags_q for s in cfg.realized.values() for c in s.columns},
+        base, {c: s.lags_q for s in cfg.realized.values() for c in s.features},
         step=QUARTER, suffix="q")
     cal = build_calendar_features(grid, cfg.holiday_country, cfg.local_tz)
     cal["quarter_of_hour"] = (grid.minute // 15).astype("int8")
     for name, date in cfg.regime_breaks.items():
         cal[name] = (grid >= pd.Timestamp(date, tz="UTC")).astype("int8")
 
-    out = pd.concat([base[[cfg.target_col]], lags, fk, cal], axis=1)
+    rt = [realtime_windows(realtime[t], s, grid, cfg.lead_time_min)
+          for t, s in (cfg.realtime or {}).items()]
+    out = pd.concat([base[[cfg.target_col]], lags, fk, *rt, cal], axis=1)
     out = out.loc[out.index >= max(first, load_from + cfg.max_lag_q * QUARTER)]
     out = out.dropna(subset=[c for c in out.columns if c != cfg.target_col])
 
@@ -145,11 +184,11 @@ def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
         {t: (s.publication_delay_min, s.lags_q) for t, s in cfg.realized.items()},
         cfg.lead_time_min)
     run_all_gates(out, target_col=cfg.target_col,
-                  actuals_lagged_only=[c for s in cfg.realized.values() for c in s.columns])
+                  actuals_lagged_only=[c for s in cfg.realized.values() for c in s.features])
     # Recorded with the artifact so every run on it can state its h (acceptance §10).
     out.attrs["lead_time_min"] = cfg.lead_time_min
     out.attrs["publication_delay_min"] = {t: s.publication_delay_min
-                                          for t, s in cfg.realized.items()}
+                                          for t, s in {**cfg.realized, **(cfg.realtime or {})}.items()}
     return out
 
 
