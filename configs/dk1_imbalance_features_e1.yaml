@@ -1,4 +1,5 @@
-# EXPERIMENT E2 (2026-10-05, docs/imbalance-battery-project.md §0.5): the default (E1) config + the 1-minute real-time feed.
+# PRE-E2 DEFAULT (E1, 2026-10-05 -> 2026-10-06): kept as the live fallback input set
+# (no 1-minute feed) — the two-stage E1 model runs on it when power_system_rt has a gap.
 # =============================================================================
 # DK1 imbalance-price features — 15-minute target, forecast issued h minutes
 # before each quarter (docs/imbalance-battery-project.md §0, T4).
@@ -14,7 +15,7 @@ local_tz: Europe/Copenhagen
 
 # Single pricing rule from 2025-03-19 (decided 2026-09-15); ~18 months.
 start: "2025-03-19T00:00:00Z"
-output_path: data/features/features_dk1_imbalance_15min_e2.parquet
+output_path: data/features/features_dk1_imbalance_15min_e1.parquet
 target_col: imbalance_price_eur_mwh
 
 # D1 — operating lead time h, minutes before the quarter opens.
@@ -77,19 +78,3 @@ future_known:
   day_ahead_load_forecast: {load_mw: load_forecast_mw}
   day_ahead_solar_wind: {solar: rf_solar_mw, wind_offshore: rf_wind_offshore_mw,
                          wind_onshore: rf_wind_onshore_mw}
-
-# E2 (2026-10-05): Energinet PowerSystemRightNow, 1-minute real-time state (table
-# power_system_rt). Window means ending at the last minute published at T−h
-# (epf/features/imbalance.py: realtime_windows). Delay 2: first seen 0.22-0.44 min
-# after the minute ends (20-s poll, 19 minutes, 2026-10-05 10:26-10:45 UTC); rounded
-# up with margin for the label convention (minute start vs end).
-# DK1 aFRR + DK1 borders; wind/solar/production are all-Denmark.
-# ponytail: real-time level only, no explicit forecast error (the TSO RES forecast in
-# future_known is DK1-only, the real-time wind is DK-wide); add a DK2 forecast if needed.
-realtime:
-  power_system_rt:
-    publication_delay_min: 2
-    windows_min: [5, 15, 60]
-    columns: [afrr_activated_mw, exchange_de_mw, exchange_nl_mw, exchange_gb_mw,
-              exchange_no_mw, exchange_se_mw, exchange_dk2_mw, dk_wind_onshore_mw,
-              dk_wind_offshore_mw, dk_solar_mw, dk_prod_ge100_mw, dk_prod_lt100_mw]

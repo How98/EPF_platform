@@ -518,6 +518,17 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   mixture mean is a worse dispatch input than the medians (up-side L2 overshoots).
   `ddnn_row` crashed (JSU delta → 0) → `min_tail: 0.1` added, not rerun. T7 paused.
   `realized` entries take `region:`; runner writes `_last_extra_cols`. Suite 140.
+  **2026-10-06:** E2 live cost measured (cheap: +1 call/quarter, 59 MB/yr, +56 MB RSS;
+  the risk is feed gaps → E1 fallback). Two-stage gained per-stage Optuna (3b) and
+  `scripts/recalibrate_quantiles.py` (3c, rolling PIT remap / CQR). Tuned two-stage E2:
+  battery **309.4 €/day** (+19.7 vs LightGBM E1, p 0.001; 80 % of days beat spot), tuned
+  mixture median MAE 42.15; PIT remap → CRPS 32.92, PIT coverage 0.498 / 0.895. Closed-
+  interval coverage overstates here (22.6 % of prices sit on the spot). Suite 142.
+  **Decided 2026-10-06:** served model = tuned two-stage on E2 (weighted rule for
+  dispatch, PIT-remapped quantiles); E2 is the default feature config, E1 kept as the
+  fallback (`dk1_imbalance_features_e1.yaml`). **Next (to present, not run):** step 5
+  (longer E1 revision poll) → T7 live job — the checklist is in the imbalance doc's
+  RESUME HERE block.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.

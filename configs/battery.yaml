@@ -27,6 +27,13 @@ scenarios:                              # name: [run, column]; 'spot' = no imbal
   ts_e1_mean: [two_stage_h15_e1_grid, y_pred_mean]      # mixture mean
   ts_e2_weighted: [two_stage_h15_e2, y_pred]
   ts_e2_mean: [two_stage_h15_e2, y_pred_mean]
+  # 2026-10-06: 3a quantile grid on E2, 3b tuned per stage, 3c rolling recalibration (60 d).
+  ts_e2_grid_weighted: [two_stage_h15_e2_grid, y_pred]
+  ts_e2_grid_mixmed: [two_stage_h15_e2_grid, y_pred_mixmed]
+  ts_e2_tuned_weighted: [two_stage_h15_e2_tuned, y_pred]
+  ts_e2_tuned_mixmed: [two_stage_h15_e2_tuned, y_pred_mixmed]
+  ts_e2_tuned_med_pit: [two_stage_h15_e2_tuned_recal, y_med_pit]
+  ts_e2_tuned_med_cqr: [two_stage_h15_e2_tuned_recal, y_med_cqr]
 
 regime_break: "2026-03-04"              # dominating direction follows satisfied demand
 

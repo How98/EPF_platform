@@ -7,7 +7,94 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
-## ▶ RESUME HERE — 2026-10-05 update (read §0.5 first)
+## ▶ RESUME HERE — 2026-10-06 update (then the 10-05 block below, and §0.5)
+
+Approved 2026-10-06 (Guillermo): steps 2, 3a, 3b, 3c. Nothing committed; suite 142.
+
+**Step 2 — live cost of E2 (`PowerSystemRightNow`)** (`results/imbalance/e2_cost_probe.py {api,e1,e2,storage}`, dev DB):
+per-quarter fetch of the last 75 min = 75 rows, 44 KiB, 0.35 s (ImbalancePrice 7 KiB,
+mFRR 8 KiB — one paced call more per quarter, well inside 1 req/s); incremental build
+(10-day tail) 0.20 s vs 0.17 s on E1, peak RSS 264 vs 208 MB (+56 MB); storage **59 MB
+per year** (519k rows incl. PK index). Backtest refit 117 vs 82 features: ~12 vs ~10 s
+per daily block at 22 threads. **The feed is cheap; the real cost is availability** —
+~4 days of feed gaps dropped 603 quarters in the history, and live such a gap means no
+E2 forecast → T7 needs the E1 model as fallback (fallback chain two-stage E2 → E1 → spot).
+
+**3a — two-stage E2 with the quantile grid** (`two_stage_h15_e2_grid`, 22 threads, 46 min):
+weighted MAE 42.92, exact mixture median 42.33, CRPS **33.24** (E1 grid 33.68).
+
+**3b — per-stage Optuna** (`two_stage._tuned`; `configs/two_stage.yaml` `tuning` +
+`search_space` = LightGBM's; 50 trials, 10 % tail; store
+`results/imbalance/best_params_h15_e2_ts.yaml`; test
+`test_two_stage_tunes_each_stage_once_per_season`). 4 seasons × 3 searches took ~2 min
+each; blocks fell to ~5 s (run `two_stage_h15_e2_tuned`, 30 min). Up-side winter params
+are aggressive (lr 0.22, tuned on ~490 validation rows) — watch.
+
+**3c — rolling recalibration** (`scripts/recalibrate_quantiles.py`, test
+`tests/test_recalibrate_quantiles.py`; 60-day window, ≥ 14 days, day d from earlier
+days only; writes `<run>_recal/`). PIT remap (Kuleshov) and per-level CQR. **Coverage
+finding:** y = spot exactly in 22.6 % of quarters and 46 % of 50 % intervals have an edge
+on the spot, so closed-interval coverage overstates (50 %: off-spot 0.548, on-spot 0.761);
+`pit_coverage_*` (randomised PIT) is the fair measure and is now reported.
+
+Forecasts (28,280 common quarters; DM on daily MAE; `results/imbalance/compare_two_stage_1006.py`):
+| run | MAE | rMAE | DM vs LGBM E1 | DM vs grid weighted |
+|---|---|---|---|---|
+| LightGBM E1 | 46.25 | 0.890 | — | |
+| ts E2 grid weighted | 42.94 | 0.827 | −11.8 | — |
+| ts E2 grid mixmed | 42.33 | 0.815 | −14.5 | −5.0 |
+| ts E2 tuned weighted | 42.85 | 0.825 | −12.1 | −0.75, p 0.45 |
+| **ts E2 tuned mixmed** | **42.15** | **0.811** | −15.5 | −5.7 (vs untuned mixmed −2.0, p 0.047) |
+| ts E2 tuned median, PIT / CQR | 42.15 / 42.11 | 0.811 | −13.8 / −15.4 | |
+
+Probabilistic, tuned run (raw → PIT → CQR): CRPS 33.29 → **32.92** → 33.23; PIT coverage
+50 % 0.556 → **0.498** → 0.511, 90 % 0.926 → **0.895** → 0.901 (closed-interval 90 %:
+0.929 → 0.899, Kupiec p 0.78 on the grid run). Same picture on E1 and the untuned E2 grid.
+
+Battery (244 days, base spec; earlier results kept in `results/imbalance/battery_20261005/`):
+| scenario | €/day | pre / post | days > spot | vs LGBM E1 | vs ts E2 weighted (10-05) |
+|---|---|---|---|---|---|
+| LightGBM E1 | 289.7 | 138.4 / 356.9 | 0.72 | — | |
+| ts E2 weighted (10-05) | 308.0 | 149.3 / 378.5 | 0.76 | +18.3, p 0.012 | — |
+| ts E2 grid weighted | 309.3 | 153.1 / 378.7 | 0.76 | +19.6, p 0.008 | +1.3, p 0.11 |
+| ts E2 grid mixmed | 292.5 | 132.2 / 363.7 | 0.79 | +2.8, p 0.69 | −15.5, p 0.03 |
+| **ts E2 tuned weighted** | **309.4** | 154.9 / 378.0 | **0.80** | **+19.7, p 0.001** | +1.4, p 0.68 |
+| ts E2 tuned mixmed | 308.0 | 171.4 / 368.6 | 0.78 | +18.3, p 0.07 | 0.0 |
+| ts E2 tuned median PIT / CQR | 304.6 / 307.3 | | 0.79 / 0.78 | +14.8 / +17.6, n.s. | |
+**Reading:** tuning helps the forecast a little (mixmed −0.18 €/MWh, p 0.047) but not €
+(+1.4/day, n.s.); it makes the served weighted rule *steadier* (80 % of days beat spot,
+p vs LGBM 0.001 from 0.012). The exact mixture median wins on MAE but is unstable in €
+(untuned 292.5 vs tuned 308.0) — **the weighted rule stays the dispatch input.**
+Recalibration fixes the intervals (PIT remap best on CRPS and coverage) but does not move
+€ — it matters for the probabilistic output (T8, CVaR later), not for dispatch.
+
+**DECIDED 2026-10-06 (Guillermo):**
+1. **Served model = two-stage E2, tuned** — `configs/evaluation_imbalance.yaml` `model.name:
+   two_stage`; `y_pred` (weighted medians) is the dispatch input; the quantile grid is
+   served after the rolling PIT remap. Params: `EPF_PARAM_STORE=results/imbalance/best_params_h15_e2_ts.yaml`.
+2. **E2 is the default input set** — `configs/dk1_imbalance_features.yaml` →
+   `features_dk1_imbalance_15min.parquet` (51,443 × 118); `_e2.yaml` removed (it is the
+   default now). The E1 set is kept as the **fallback** for feed gaps:
+   `configs/dk1_imbalance_features_e1.yaml` → `_e1.parquet` (52,046 × 82). Both verified:
+   a tail rebuild matches the stored artifact's columns and attrs.
+
+**▶ NEXT (decision 3, noted for the next session — present first, run nothing before approval):**
+- **Step 5 — longer E1 revision poll** (1 day, 1-min, `MfrrEnergyActivationMarket`;
+  `scripts/measure_publication_delay.py --revisions`), background, ~no CPU. The E1
+  "0/16 revised" rests on 16 quarters; re-check before going live.
+- **T7 — live job** (2–3 days): third scheduler thread in `run.py` + shared DB-write lock;
+  each quarter: Energinet refresh (incl. `PowerSystemRightNow`) → incremental build of
+  **both** artifacts (E2 + E1 fallback) → predict → MPC dispatch. Must carry:
+  - fallback chain **two-stage E2 → two-stage E1 → DA spot** (E1 needs its own tuned
+    store — not tuned yet; the fixed-param E1 grid run is the reference);
+  - the PIT remap as a live step (60-day window of the model's own past forecasts +
+    realised prices — needs a forecast log);
+  - the tuned param store on the Railway volume (or each season's first refit searches);
+  - drift monitoring on regime frequencies; the `ddnn` subprocess cost is moot if
+    `ddnn_row` is retired (open — Guillermo's call, step 4 of 2026-10-06).
+- Then T8 (app pages: forecast + direction probability, dispatch & SoC, revenue), T9.
+
+## 2026-10-05 update
 
 Guillermo's literature recommendation (`docs/imbalance-forecasting-recommendation.md`)
 was evaluated against the project → **§0.5** (findings, item-by-item verdicts, E1–E4).

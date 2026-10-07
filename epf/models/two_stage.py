@@ -16,17 +16,24 @@ Served:
   * with more than one side level (E): the mixture's quantile grid (CRPS, coverage)
     and its exact median `y_pred_mixmed`. Within a side, quantiles are interpolated
     linearly and held flat beyond the outermost level.
-ponytail: fixed LightGBM params from configs/two_stage.yaml, no Optuna.
+Tuning (3b, decided 2026-10-06): with a `tuning` block, three Optuna searches per
+season — the classifier on validation log loss, each side's spread model on its median
+pinball (that side's MAE); all quantile levels and the L2 of a side share its params.
+Stored as {classifier, down, up} in the best-params store, so each season is tuned once.
 """
 
 from __future__ import annotations
+
+import logging
 
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from epf.models.base import ModelConfig, register
+from epf.models.base import ModelConfig, register, run_search, suggest_param
+from epf.models.param_store import load_best, save_best, season_of
 
+LOG = logging.getLogger(__name__)
 DOWN, AT, UP = 0, 1, 2
 
 
@@ -69,17 +76,65 @@ class TwoStageForecaster:
         self._levels = np.arange(1, n + 1) / (n + 1)
         self._last_mean_pred: np.ndarray | None = None
         self._last_quantiles: dict[float, np.ndarray] = {}
+        self._season: str | None = None
+        self._best_params: dict | None = None          # {classifier, down, up}; for metadata.yaml
+        self._best_params_history: list[dict] = []
+        self._n_fits = -1
 
-    def _train(self, params: dict, X: pd.DataFrame, y: np.ndarray) -> lgb.Booster:
+    def _split(self, X: pd.DataFrame, y: np.ndarray) -> tuple[lgb.Dataset, lgb.Dataset]:
+        """Chronological tail as validation (early stopping and the search)."""
+        n_val = max(int(len(X) * self.config.params.get("validation_fraction", 0.10)), 1)
+        # feature_pre_filter off: search trials reuse the Dataset with varying min_data_in_leaf
+        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val], params={"feature_pre_filter": False})
+        return tr, lgb.Dataset(X.iloc[-n_val:], label=y[-n_val:], reference=tr)
+
+    def _train(self, params: dict, X: pd.DataFrame, y: np.ndarray,
+               data: tuple[lgb.Dataset, lgb.Dataset] | None = None) -> lgb.Booster:
         """Fit with early stopping on the chronological tail."""
         p = self.config.params
-        n_val = max(int(len(X) * p.get("validation_fraction", 0.10)), 1)
-        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val])
-        va = lgb.Dataset(X.iloc[-n_val:], label=y[-n_val:], reference=tr)
+        tr, va = data or self._split(X, y)
         return lgb.train({"seed": self.config.seed, "verbose": -1, **params}, tr,
                          num_boost_round=p.get("n_estimators", 5000), valid_sets=[va],
                          callbacks=[lgb.early_stopping(p.get("early_stopping_rounds", 50),
                                                        verbose=False)])
+
+    def _stage_specs(self, X: pd.DataFrame, r: np.ndarray, spread: np.ndarray) -> dict:
+        """Per stage: (base LightGBM params, X, y, validation metric of the search)."""
+        p = self.config.params
+        side = lambda s: ({**p["regressor"], "objective": "quantile", "alpha": 0.5,
+                           "metric": "quantile"}, X.loc[r == s], spread[r == s], "quantile")
+        return {"classifier": ({**p["classifier"], "objective": "multiclass", "num_class": 3,
+                                "metric": "multi_logloss"}, X, r, "multi_logloss"),
+                "down": side(DOWN), "up": side(UP)}
+
+    def _tuned(self, X: pd.DataFrame, r: np.ndarray, spread: np.ndarray) -> dict:
+        """Stored per-stage params for the upcoming block's season; one search if none."""
+        p = self.config.params
+        if "tuning" not in p:
+            return {"classifier": {}, "down": {}, "up": {}}
+        season = season_of(X.index.max() + pd.Timedelta(hours=1))  # as BaseForecaster
+        if season == self._season:
+            return self._best_params
+        self._season = season
+        self._best_params = load_best(self.name, self.config.region, season)
+        if self._best_params is None:
+            self._best_params = {}
+            for stage, (base, Xs, ys, metric) in self._stage_specs(X, r, spread).items():
+                LOG.info("two_stage tuning %s at block %d: season=%s, %d rows, %d trials",
+                         stage, self._n_fits, season, len(Xs), p["tuning"].get("n_trials", 50))
+                data = self._split(Xs, ys)
+                objective = lambda trial: float(self._train(
+                    {**base, **{k: suggest_param(trial, k, v)
+                                for k, v in p["search_space"].items()}},
+                    Xs, ys, data).best_score["valid_0"][metric])
+                self._best_params[stage] = run_search(objective, p["tuning"], LOG)
+            save_best(self.name, self.config.region, season, self._best_params)
+            self._best_params_history.append(
+                {"block_idx": self._n_fits, "season": season, "params": self._best_params})
+        else:
+            LOG.info("two_stage block %d: stored params for %s/%s", self._n_fits,
+                     self.config.region or "default", season)
+        return self._best_params
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "TwoStageForecaster":
         p = self.config.params
@@ -87,12 +142,16 @@ class TwoStageForecaster:
         ok = np.isfinite(spread)
         X, spread = X.loc[ok], spread[ok]
         r = regimes(spread, p.get("tol", 0.01))
-        self._clf = self._train({**p["classifier"], "objective": "multiclass", "num_class": 3},
-                                X, r)
+        self._n_fits += 1
+        tuned = self._tuned(X, r, spread)
+        self._clf = self._train({**p["classifier"], **tuned["classifier"],
+                                 "objective": "multiclass", "num_class": 3}, X, r)
         objectives = [("q", float(a)) for a in self._side_levels] + [("l2", None)]
+        side_name = {DOWN: "down", UP: "up"}
         self._reg = {
             (side, obj): self._train(
-                {**p["regressor"], "objective": "quantile" if obj[0] == "q" else "l2",
+                {**p["regressor"], **tuned[side_name[side]],
+                 "objective": "quantile" if obj[0] == "q" else "l2",
                  **({"alpha": obj[1]} if obj[0] == "q" else {})},
                 X.loc[r == side], spread[r == side])
             for side in (DOWN, UP) for obj in objectives}

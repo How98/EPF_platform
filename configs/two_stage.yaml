@@ -1,8 +1,10 @@
 # Two-stage imbalance-price model (E3, 2026-10-05): regime classifier + spread
 # regressors per regime, recombined around the DA spot (epf/models/two_stage.py).
 #   python -m scripts.run_evaluation --config configs/evaluation_imbalance.yaml --model two_stage
-# Fixed params, no Optuna (first pass; tune if it competes). Values mirror the
-# moderate end of configs/lightgbm.yaml's search space.
+# classifier/regressor below are the base params; with `tuning` (3b, 2026-10-06,
+# Guillermo: per stage, 50 trials, 10 % tail) the searched ones override them per stage.
+# Tuned params go to the best-params store (EPF_PARAM_STORE) per season, as other
+# families. Delete the `tuning` block to get the fixed-param model of 2026-10-05.
 
 spot_col: da_price_eur_mwh   # the regime boundary: price == spot in ~20 % of quarters
 tol: 0.01                    # EUR/MWh; |y - spot| <= tol is the "at spot" regime
@@ -34,3 +36,20 @@ regressor:
   bagging_fraction: 0.8
   bagging_freq: 1
   num_threads: 22   # drop to 14 if a ddnn refit shares the CPU (~7 cores): LightGBM collapses when oversubscribed
+
+# Per-stage Optuna (two_stage._tuned): classifier on multi_logloss, down/up spread
+# models on their median pinball. Space = configs/lightgbm.yaml's.
+tuning:
+  n_trials: 50
+  sampler: tpe
+  sampler_seed: 42
+search_space:
+  learning_rate:    {distribution: log_uniform, low: 0.01, high: 0.3}
+  num_leaves:       {distribution: int_log_uniform, low: 16, high: 256}
+  max_depth:        {distribution: int_uniform, low: 4, high: 12}
+  min_data_in_leaf: {distribution: int_log_uniform, low: 10, high: 200}
+  feature_fraction: {distribution: uniform, low: 0.5, high: 1.0}
+  bagging_fraction: {distribution: uniform, low: 0.5, high: 1.0}
+  bagging_freq:     {distribution: int_uniform, low: 1, high: 10}
+  lambda_l1:        {distribution: log_uniform, low: 0.001, high: 10.0}
+  lambda_l2:        {distribution: log_uniform, low: 0.001, high: 10.0}

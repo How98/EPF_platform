@@ -43,8 +43,13 @@ model_overrides:
 
 model:
   # Per-row families only: 'da_spot', 'persistence', 'lightgbm', 'xgboost', 'dnn',
-  # 'ddnn_row' (the distributional headline model).
+  # 'ddnn_row', 'two_stage'.
   # dnn_multi / ddnn are per-day and refused on this artifact (orchestrate.PER_DAY_FAMILIES).
-  name: 'ddnn_row'
+  # SERVED MODEL, decided 2026-10-06 (Guillermo): two_stage, tuned per stage, on the E2
+  # artifact. y_pred (probability-weighted medians) is the dispatch input; the quantile
+  # grid is served after the rolling PIT remap (scripts/recalibrate_quantiles.py).
+  # Tuned params: EPF_PARAM_STORE=results/imbalance/best_params_h15_e2_ts.yaml
+  # (without it, the first block of each season runs the ~6-min per-stage search).
+  name: 'two_stage'
   residual_correction: false
   random_seed: 42

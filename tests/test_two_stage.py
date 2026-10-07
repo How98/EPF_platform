@@ -36,3 +36,21 @@ def test_two_stage_learns_regime_and_spreads():
     assert set(m._last_extra_cols) >= {"p_down", "p_at", "p_up"}
     q = np.column_stack([m._last_quantiles[l] for l in sorted(m._last_quantiles)])
     assert len(m._last_quantiles) == 9 and (np.diff(q, axis=1) >= -1e-9).all()  # monotone
+
+
+def test_two_stage_tunes_each_stage_once_per_season(tmp_path, monkeypatch):
+    from epf.models import param_store
+    monkeypatch.setattr(param_store, "STORE_PATH", tmp_path / "store.yaml")
+    rng = np.random.default_rng(1)
+    n = 3000
+    idx = pd.date_range("2026-01-01", periods=n, freq="15min", tz="UTC")
+    X = pd.DataFrame({"spot": rng.normal(80, 20, n), "state": rng.integers(-1, 2, n)}, index=idx)
+    y = pd.Series(X["spot"] + np.select([X["state"] > 0, X["state"] < 0], [50.0, -30.0], 0.0))
+    params = {**PARAMS, "side_levels": [0.5], "tuning": {"n_trials": 2},
+              "search_space": {"num_leaves": {"distribution": "int_uniform", "low": 4, "high": 8}}}
+    cfg = ModelConfig(name="two_stage", region="r", params=params)
+    m = TwoStageForecaster(cfg).fit(X, y).fit(X, y)              # same season: one search
+    assert len(m._best_params_history) == 1
+    stored = param_store.load_best("two_stage", "r", "winter")
+    assert set(stored) == {"classifier", "down", "up"} and 4 <= stored["up"]["num_leaves"] <= 8
+    assert not TwoStageForecaster(cfg).fit(X, y)._best_params_history  # a new model loads it
