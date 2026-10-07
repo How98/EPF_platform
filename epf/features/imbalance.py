@@ -142,7 +142,9 @@ def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
     published day-ahead price. Future quarters carry a NaN target and survive
     only while every lag is already published — which is exactly the set a live
     run at T−h can forecast."""
-    first = _utc(since or cfg.start)
+    # On the quarter grid: an unaligned `since` (the live job's now − 2 d) shifts
+    # every grid point off the data and the build comes back empty.
+    first = _utc(since or cfg.start).floor(QUARTER)
     load_from = max(first - cfg.max_lag_q * QUARTER, _utc(cfg.start))
 
     # Plain read-write open on purpose: DuckDB refuses mixed read-only/read-write
@@ -199,15 +201,27 @@ def update_imbalance_artifact(cfg: ImbalanceConfig, db_path: Path | str = DB_PAT
     The tail must reach back past any row an earlier build dropped for a late feed."""
     path = cfg.output_path
     if tail_days is None or not path.exists():
-        out = build_imbalance_frame(cfg, db_path)
-    else:
-        old = pd.read_parquet(path)
-        since = old.index.max() - pd.Timedelta(days=tail_days)
-        new = build_imbalance_frame(cfg, db_path, since=since)
-        if list(new.columns) != list(old.columns) or old.attrs != new.attrs:
-            raise ValueError("Config changed since the artifact was built: run a full build.")
-        out = pd.concat([old.loc[old.index < since], new])
-        out.attrs = new.attrs
+        return write_artifact(build_imbalance_frame(cfg, db_path), path)
+    since = pd.read_parquet(path, columns=[cfg.target_col]).index.max() - pd.Timedelta(days=tail_days)
+    return splice_artifact(path, build_imbalance_frame(cfg, db_path, since=since))
+
+
+def write_artifact(df: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """Temp file + rename: a reader in another process never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    out.to_parquet(path, engine="pyarrow", compression="zstd", index=True)
-    return out
+    tmp = path.with_suffix(".tmp")
+    df.to_parquet(tmp, engine="pyarrow", compression="zstd", index=True)
+    tmp.replace(path)
+    return df
+
+
+def splice_artifact(path: Path, new: pd.DataFrame) -> pd.DataFrame:
+    """Replace the artifact's rows from new's first row on with `new`. The live job
+    builds `new` from the DB in the server process and splices it in a subprocess:
+    reading and rewriting the full parquet leaves ~500 MB resident (measured 2026-10-07)."""
+    old = pd.read_parquet(path)
+    if list(new.columns) != list(old.columns) or old.attrs != new.attrs:
+        raise ValueError("Config changed since the artifact was built: run a full build.")
+    out = pd.concat([old.loc[old.index < new.index.min()], new]) if len(new) else old
+    out.attrs = old.attrs
+    return write_artifact(out, path)

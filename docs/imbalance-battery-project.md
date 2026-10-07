@@ -7,7 +7,270 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
-## ▶ RESUME HERE — 2026-10-06 update (then the 10-05 block below, and §0.5)
+## ▶ RESUME HERE — handoff 2026-10-08 00:15 CEST (session cut by Guillermo)
+
+> **First action next session (his standing instruction):** read `docs/`, give Guillermo a
+> written status preview, then present the open decisions below — run nothing before he
+> approves. Nothing is committed (git is manual); no process is running.
+
+**Where T7 stands:** steps 1–10 done (details in the 2026-10-07 block below; suite 152).
+The live job runs end to end: `run.py` thread (opt-in `EPF_ENABLE_IMBALANCE=1`) →
+`scripts/imbalance_update.py` (feeds, tails, fallback E2 → E1 → spot, PIT remap, MPC
+dispatch on the local delivery day, drift) + `scripts/imbalance_live.py` subprocess
+(daily fit 00:35 UTC, per-quarter predict). Live = backtest exactly (parity checks);
+local trial 20/20 quarters, 32 s each, memory flat (~410 MB parent, 1.18 GB child peak).
+**Step 5 closed:** 12-h E1 revision poll (`data/publication_mfrr_1007.csv`, 11:16 → 23:14
+CEST): **0 / 48** activation totals revised (plus 0 / 16 on 10-05); first seen 18.1–23.5 min
+before the quarter closes → ≥ 3.1 min margin over the −15 setting.
+
+**Left behind for inspection:** the trial's tables in the **dev DB** (`imbalance_forecasts`
+incl. the seeded backtests, `imbalance_pit_map`, `battery_dispatch`, `imbalance_drift`) and
+`data/live_trial/` (artifacts, models, `run.log`, `rss.log`, `dev_refresh.log`). Delete or
+keep: Guillermo's call. Battery € numbers everywhere are now the **local-day restatement**
+(served model 297.2 €/day, +23.0 vs LightGBM E1).
+
+**Open decisions for the next session:**
+1. **Step 11 — Railway rollout, decision 5:** the volume still holds the shifted pre-09-22
+   ENTSO-E A03 data, and the imbalance features use ENTSO-E RES/load forecasts → (a) repair
+   the volume (overwrite re-ingest, as dev; recommended), (b) upload the dev DB's tables,
+   (c) ship locally built artifacts only (breaks the incremental build).
+2. **Step 11 mechanics** (after 1): backfill the balancing history onto the volume
+   (6 Energinet datasets + `power_system_rt` from 2025-03; ~1.5 y), upload the tuned store
+   (`EPF_PARAM_STORE`), seed the log, measure the fit on Railway's vCPUs, check the memory
+   limit (web ~410 MB + child 1.2 GB per quarter + the daily `ddnn` subprocess at ~09:10 UTC),
+   then deploy with `EPF_ENABLE_IMBALANCE=1`.
+3. **Untested paths** — a second local run past 00:45 CEST before Railway? It would cover
+   the 00:35 UTC fit, the new day's PIT map, the battery reset at local midnight (22:00 UTC
+   in summer), and the daily-job thread alongside. The E1 fallback has only been exercised
+   on a historical gap.
+4. **Drift warning (real):** the at-spot regime is 36 % of the last 7 days vs 21 % in the
+   training sample (Aug 27 %, Sep 32 %). Watch, or act (retune / a recency-weighted fit /
+   a shorter training window) — a modelling call.
+5. **Housekeeping:** commit today's work; keep or drop the trial tables and
+   `data/live_trial/`; then T8 (app pages) and T9 (README caveats).
+
+## 2026-10-07 session log (then the 10-06 block below)
+
+**Decided 2026-10-07 (Guillermo):**
+- **`ddnn_row` retired** — not served, not in T7 (no torch subprocess in the live job).
+  Code, config and tests stay (the `min_tail` fix is never rerun); best was MAE 49.7 vs
+  the served two-stage 42.2.
+- **Step 5 started** — 12 h (the machine is off at midnight), 1-min, 11:16 → ~23:16 CEST:
+  `python -m scripts.measure_publication_delay --hours 12 --poll-sec 60 --datasets
+  MfrrEnergyActivationMarket --out data/publication_mfrr_1007.csv` (log `.log`). Report:
+  `--report --revisions --out data/publication_mfrr_1007.csv`.
+- **E1 fallback tuned** — two-stage, per-stage Optuna, on the E1 artifact (as of 10-05):
+  store `results/imbalance/best_params_h15_e1_ts.yaml`, run `two_stage_h15_e1_tuned`.
+  Then recalibrate and compare against the E1 grid run.
+  **Result (11:15 → 11:42, 27 min):** 28,280 common quarters, DM on daily MAE
+  (scratch script, same as `compare_two_stage_1006.py`):
+  | run | MAE | rMAE | DM vs E1 grid weighted | DM vs E1 grid mixmed |
+  |---|---|---|---|---|
+  | LightGBM E1 | 46.25 | 0.890 | | |
+  | E1 grid weighted (fixed params) | 43.45 | 0.836 | — | |
+  | E1 grid mixmed | 42.69 | 0.822 | | — |
+  | E1 tuned weighted | 43.68 | 0.841 | **+2.62, p 0.009 (worse)** | |
+  | E1 tuned mixmed | 42.80 | 0.824 | | +1.37, p 0.17 |
+  | E2 tuned weighted (served) | 42.85 | 0.825 | −4.90, p 2e-6 | |
+  Probabilistic, tuned E1 (raw → PIT): CRPS 33.89 → 33.62, PIT coverage 0.559 / 0.924 →
+  0.502 / 0.898 (fixed-param E1 grid: 33.68 → **33.44**, 0.499 / 0.898).
+  Battery (`results/imbalance/battery_20261007_e1fb/`, 244 days, base spec; config in
+  the scratchpad, scenarios as listed): spot 210.1, LGBM E1 289.7, E1 grid weighted
+  292.4, E1 grid mixmed 292.1, **E1 tuned weighted 293.3**, E1 tuned mixmed 288.4, E2
+  tuned weighted 309.4. Paired: E1 tuned − grid weighted **+0.9 €/day, p 0.88**; E2 tuned
+  − E1 tuned +16.2, p 0.001 (the fallback costs ~16 €/day while it is active). 2 cycles:
+  E1 grid weighted 432.6 vs tuned 422.6.
+  **Reading:** tuning does nothing for E1 (MAE slightly worse, CRPS slightly worse, €
+  equal) → fixed-param E1 grid is the natural fallback (no store to ship). Guillermo's call.
+  **Decided:** E1 fallback = untuned (fixed-param) two-stage grid.
+
+**T7 roadmap approved 2026-10-07** (steps 1 refresh · 2 lock · 3 incremental build ·
+4 daily fit / per-quarter predict subprocess · 5 fallback + forecast log · 6 live PIT
+remap · 7 simulated MPC dispatch · 8 `run.py` thread · 9 drift · 10 local trial run · 11 Railway;
+~4–5 days). Decisions: (1) fit once a day, predict per quarter from saved models;
+(2) quarter job waits ≤ 3 min for the DB lock, else uses stored data; (3) forecast log =
+**DuckDB table** (written by the parent; the predict subprocess cannot open the DB);
+(4) seed the log with the backtest forecasts so the PIT remap works from day 1;
+(5) Railway A03 data — open, needed at step 11.
+
+**Steps 1–3 done (2026-10-07), suite 144:**
+- `epf/data/database.py: WRITE_LOCK` (RLock), taken **inside `_insert_df`** and around the
+  view DDL in `build_feature_view` — per write, not per refresh: Railway logs show the
+  daily refresh holds its connection 09:00 → 09:10 UTC (7.5 min of it the ENTSO-E
+  download), so a function-level lock would cost the quarter job ≥ 1 quarter a day.
+- `scripts/imbalance_update.py`: `refresh_balancing()` (3 feeds, DK1, trailing 75 min +
+  60 min ahead, catches up to the last stored row after downtime, ≤ 7 days; download
+  outside the lock, upsert under it with the 3-min timeout) and `update_artifacts()`
+  (incremental rebuild of E2 + E1, 2-day tail, `FEATURES_DIR`-relative, one failing
+  build does not stop the other). Test `tests/test_imbalance_update.py`.
+- Live run on the dev DB (artifacts copied to the scratchpad): 32 s wall (30 s is the
+  15-s API pacing × 2), +671 / +673 / +2,908 rows. Artifacts did **not** advance past
+  2026-09-27 21:45: the dev DB's ENTSO-E day-ahead tables stop there (the daily job
+  never ran on it) → the step-10 trial needs a daily refresh of the dev DB first.
+- **Memory problem:** refresh peaks at 243 MB, but the incremental build leaves
+  **~500 MB resident** (reading and rewriting the full 22 MB parquets; the build itself
+  is 0.1 s / 193 rows). pyarrow `release_unused` + `malloc_trim` do not fix it. Open
+  for Guillermo: move the splice + write into the step-4 subprocess (parent builds
+  only the tail). → **Approved**, done in step 4.
+
+**Step 4 done (2026-10-07), suite 145.** Decisions: fit daily at **00:35 UTC** (the 23:45
+price is out by ~00:30 → same training set as the backtest block); LightGBM threads
+`min(config, cpu_count)`; models pickled to `OPERATIONAL_DIR/imbalance/{e2,e1}.pkl`.
+- `epf/features/imbalance.py`: `splice_artifact` / `write_artifact` (temp + rename) split
+  out of `update_imbalance_artifact` (behaviour unchanged).
+- `scripts/imbalance_update.py`: `update_artifacts` → `build_tails(now)` (rows from
+  now − 2 d, built in the server from the DB, written to `LIVE_DIR/tail_<name>.parquet`).
+- `scripts/imbalance_live.py` (subprocess): `fit` (E2 tuned store, E1 `tuning` removed;
+  rows before `day` 00:00 with a target; atomic save; one failing fit leaves the old
+  model), `predict --target` (splices the tails, predicts **both** models →
+  `LIVE_DIR/prediction.parquet`, status `ok` / `no_row` / `error: …`), `parity --day`.
+  Test `test_predict_splices_tail_and_reports_feed_gap`.
+- **Parity exact:** E2 vs `two_stage_h15_e2_tuned` on 2026-06-15 and E1 vs
+  `two_stage_h15_e1_grid` on 2026-01-20 — max |diff| **0** over all 109 forecast columns.
+  End to end (dev-DB tail → splice → predict 2026-09-27 12:15): E2 −3.30 / mixmed −4.14 =
+  the backtest.
+- Cost (22 threads locally): fit both 15.8 s, peak 1.37 GB; predict child 1.8 s, peak
+  1.32 GB (full artifact reads; transient, freed on exit); models e2 5.4 MB, e1 14.8 MB.
+
+**Step 5 done (2026-10-07), suite 146.** `scripts/imbalance_update.py`:
+- Table **`imbalance_forecasts`** (created on first write, PK `(timestamp_utc, model)`;
+  `timestamp_utc` = the target quarter, as every table): rows `e2`, `e1` (subprocess
+  output: status, model_day, trained_through, y_pred, mixmed, mean, p_*, spreads, 99
+  raw quantiles `y_q010…y_q990`) and `served` (`source` = e2 / e1 / spot, `status` = ok or
+  `fallback: <why>`). Fill-missing upsert → a re-run keeps the forecast as first issued.
+  No realised price stored (joined from `imbalance_prices` later).
+- `serve()`: E2 → E1 → DA spot (`spot_price`: the quarter's DA price, hourly hold before
+  2025-10). `run_predict()`: a crashed/timed-out child or a stale prediction file
+  becomes `error: subprocess` rows → spot. `run_quarter(now)`: refresh → tails →
+  predict → serve → log; target = floor(now, 15 min) + 15 min.
+- **Bug found and fixed:** `build_imbalance_frame(since=…)` with a `since` off the
+  quarter grid (the live `now − 2 d`) shifted the grid and returned **0 rows**; `since`
+  is now floored to the quarter (regression check in `test_tail_rebuild_matches_full_build`).
+- Dev DB end to end, backdated (log table dropped afterwards): 2026-09-27 12:15 → served
+  e2 −3.30 (= backtest), 33 s (30 s API pacing); 2025-12-01 20:15 (a real E2 feed gap) →
+  `e2 no_row`, served **e1** 69.18, status `fallback: e2 no_row`.
+
+**Step 6 done (2026-10-07), suite 147.** Decisions: one map per model; maps in a table;
+seed the log from the backtests; statistical (not exact) check.
+- `scripts/recalibrate_quantiles.py: pit_tau()` — τ′ of one window (shared helper).
+- `scripts/imbalance_update.py`: table **`imbalance_pit_map`** (day, model, n_days, n_rows,
+  99 `tau_y_q…`); `pit_map()` returns the stored map or computes it from the model's
+  `ok`/`backtest` log rows in [day − 60 d, day) joined to `imbalance_prices` (< 14 UTC
+  days → raw grid, warning); `remap_served()` applies it to the served row only
+  (`pit_day` column in the log; `y_pred` untouched; spot has no grid); a day's map is
+  used from **00:35 UTC** (same rollover as the fit). `--seed-backtest` loads
+  `two_stage_h15_e2_tuned` (28,308 rows) and `two_stage_h15_e1_grid` (28,505) as status
+  `backtest`. Test `test_live_pit_map_calibrates_from_past_days_only`.
+- **Check through the DB path** (dev DB seeded, a map per backtest day, tables dropped
+  afterwards): E2 CRPS 33.29 → **32.92**, PIT coverage 0.497 / 0.895; E1 33.68 → **33.44**,
+  0.500 / 0.897 — the 10-06 offline remap gave 32.92 / 0.498 / 0.895 and 33.44 / 0.499 / 0.898.
+  Bug caught: DuckDB's `.df()` returns TIMESTAMPTZ in local time → window days were
+  counted on CET boundaries (max 61); now UTC.
+
+**Step 7 done (2026-10-07), suite 148.** `scripts/imbalance_update.py`: table
+**`battery_dispatch`** (one row per quarter: source, status, forecast, charge/discharge/net
+MW, SoC and cycle budget before/after); `dispatch()` = `mpc_day` one quarter at a time
+(plan on [served y_pred, DA spot of the rest of the UTC day] from the day's last committed
+state, soc0 + full budget at 00:00 UTC; a decided quarter is never recomputed; no row =
+idle; no forecast / missing spot / infeasible MILP → idle with a status); `day_spot()`
+(hourly price held within its hour); battery from `configs/battery.yaml`; revenue not
+stored. `run_quarter` now ends with the dispatch. Test
+`test_dispatch_state_carries_resets_and_survives_gaps`.
+- **Parity exact** vs `mpc_day` (two-stage E2 tuned forecasts, DB spot = the backtest's
+  spot): 2026-06-15, 2026-01-20, 2026-03-10 — max |net diff| 0; € 345.32 / 321.74 equal.
+- **⚠ Finding — the spot of the UTC day's last hours is not published in the morning.**
+  The DA auction is per *local* day: local day D ends 21:45 UTC (CEST) / 22:45 UTC (CET);
+  the UTC day's last 8 / 4 quarters belong to local D+1, published ~10:45–11:45 UTC on D.
+  Live, every quarter decided 00:00 → ~11:00 UTC lacks those planning prices (`dispatch`
+  goes idle: "spot missing"). The backtest (`mpc_day`, all T6/E-step battery € numbers)
+  planned with them → a small look-ahead (planning prices only; settlement is on
+  realised imbalance prices). Fix and backtest restatement: Guillermo's call.
+- **Decided (Guillermo): option B** — no proxy prices (option A would have planned on
+  yesterday's spot for unpublished quarters: an invented input). **The battery day is
+  the local delivery day** (Europe/Copenhagen; 92 / 96 / 100 quarters): soc0 + full
+  budget at local midnight, terminal SoC at the next; its whole spot is published the
+  day before. `epf/battery.py: delivery_day()`; `backtest` groups by local date;
+  `dispatch`/`day_spot` use it. Tests `test_delivery_day_is_local_and_dst_aware` + the
+  dispatch test on local days. Suite 149.
+- **Backtest restated** (`results/imbalance/battery/`, 245 complete local days; the
+  UTC-day results kept in `battery_20261006_utcday/`; run 25 min). €/day UTC → local:
+  | scenario | UTC day | local day | vs spot | days better | p |
+  |---|---|---|---|---|---|
+  | spot only | 210.1 | 208.3 | — | — | — |
+  | ddnn mean (s30) | 246.5 | 235.6 | +27.3 | 0.56 | 0.03 |
+  | LightGBM E1 | 289.7 | 274.2 | +65.9 | 0.72 | 1e-6 |
+  | LightGBM E2 | 296.4 | 285.6 | +77.3 | 0.72 | 8e-9 |
+  | ts E1 grid weighted (fallback) | 292.4 | 278.4 | +70.0 | 0.80 | 1e-8 |
+  | ts E2 grid weighted | 309.3 | 294.5 | +86.2 | 0.74 | 2e-11 |
+  | **ts E2 tuned weighted (served)** | 309.4 | **297.2** | **+88.9** | 0.78 | 3e-12 |
+  | ts E2 tuned mixmed | 308.0 | 290.9 | +82.5 | 0.75 | 3e-12 |
+  | perfect foresight | 617.6 | 608.5 | | | |
+  Paired: served − LightGBM E1 **+23.0 €/day, p 0.001** (was +19.7); LightGBM E2 − E1
+  +11.4, p 0.011 (was +6.6, n.s.); E1 fallback tuned − untuned +4.1, p 0.48
+  (`battery_20261007_e1fb_localday/`; the untuned choice stands); served − E1 fallback
+  +18.8, p 0.002. **Reading:** forecast scenarios lose 9–19 €/day, spot only 1.8; the
+  change mixes the look-ahead removal with the moved day boundary (foresight, which has
+  no look-ahead, lost 9.1), so the look-ahead share cannot be isolated without an
+  invented proxy. Ranking and every decision unchanged.
+
+**Step 8 done (2026-10-07), suite 150.** `run.py`: third thread `_imbalance_scheduler`,
+**opt-in `EPF_ENABLE_IMBALANCE=1`** (off by default — Railway has no balancing history
+yet; also off under `EPF_DISABLE_SCHEDULER`). Wakes at every quarter boundary + 5 s →
+`run_quarter()`; an overrunning run makes it skip to the next boundary (logged; the
+skipped quarter has no forecast and the battery idles); never dies on an error. Daily
+fit `_fit_if_due`: subprocess `imbalance_live fit` at **00:35 UTC** (after the 00:30
+quarter), at boot when the models are missing/stale, and after every quarter while a
+fit keeps failing (yesterday's models serve). Model age is read from the files' mtime,
+not by unpickling (LightGBM stays out of the web process). Test `test_scheduler_clock`.
+Drift monitoring stays step 9. Not yet run as a live thread (step 10 — the dev DB's
+ENTSO-E day-ahead data stops 2026-09-27, so it needs a daily refresh first).
+
+**Step 9 done (2026-10-07), suite 152.** Decided (Guillermo): reference = the served
+model's **training sample**, warn beyond **10 pp**; plus performance drift (7-day MAE vs
+backtest, warn > 1.25×). `scripts/imbalance_live.py fit` writes `LIVE_DIR/<model>.json`
+(training-sample regime shares; the server never reads the artifact or unpickles).
+`scripts/imbalance_update.py: check_drift()` → table **`imbalance_drift`** (one row per
+day, from the 00:35 rollover, over the 7 days before): realised regime shares from
+`imbalance_prices` (price − Energinet spot, tol 0.01) vs training, served (non-spot)
+forecasts' MAE / ratio to 42.85 / randomised-PIT coverage; `status` ok or `warn: …`;
+report only. Called after each quarter's dispatch, computed once a day. Test
+`test_drift_warns_on_regime_shift_and_poor_mae`.
+- **Bug found and fixed (since step 5):** `run_predict` imported its output path from
+  `scripts.imbalance_live`, which imports the model registry → the first quarter would
+  have loaded **LightGBM and torch into the web process** (the cost the subprocess design
+  avoids). The path now lives in `imbalance_update`; test
+  `test_server_side_never_imports_the_model_stack`.
+
+**Step 10 — local trial run (2026-10-07 18:09 → 23:00 CEST), all in `data/live_trial/`.**
+Prep: dev DB refreshed (Energinet 3 live feeds 09-28 → 10-01 gap; `refresh_database(12)`:
+ENTSO-E/weather/fuel, no errors; DA prices now through local 10-08); both artifacts fully
+rebuilt from it into `data/live_trial/features/` (columns + attrs = the backtest
+artifacts); log seeded. `run.py` with `EPF_ENABLE_IMBALANCE=1`, `EPF_READONLY=1`, port 8599,
+dev DB, `EPF_OPERATIONAL_DIR=data/live_trial/operational`, the E2 tuned store.
+- **20 / 20 quarters** (targets 16:30 → 21:15 UTC), all served by **E2**, no fallback, error
+  or skip; every quarter **32 s** wake → log (30 s = API pacing). Boot fit 15 s (both).
+- **Memory:** parent 403–420 MB between quarters, transient peaks ≤ 631 MB during a
+  quarter, back to 412 MB at the end — **no growth** (2,970 samples, 18:52 → 23:00; the
+  first sampler tracked the launcher shell, not Python: no data 18:09–18:52). Predict
+  child peak 1.18 GB, freed on exit.
+- **Live = rebuilt afterwards:** both artifacts rebuilt at 23:00 with all late values,
+  same saved models → **identical forecasts in 20/20 quarters** (E2 and E1, max |diff| 0)
+  — no input the live job used was later revised.
+- **Realised (16 quarters published by 23:05):** served MAE **137.0** vs spot 150.3 — an
+  evening spike (realised 507 → 736 → 535 → **1,071 €/MWh** at 17:45–18:30 UTC vs
+  spot ~200–225); the forecast rose with it (245 → 314) but far below. Battery: charged
+  16:30, discharged 17:00–17:45 (254–507 €/MWh), was **empty for the 736 / 1,071 peak**,
+  recharged 19:45–20:30; **+249.7 €** over the 16 quarters (one evening, not evidence).
+- **PIT map** e2 for 10-07: 51 days / 4,880 rows (seeded backtest ends 09-27); all 20
+  served rows remapped. **Drift row 10-07: warn — at-spot share 35.9 % vs 20.7 % in
+  training (+15.2 pp), down −14.4 pp; verified real** (Energinet spot over the training
+  window gives 20.6 %; the artifact's DA spot gives the same 7-day shares). Monthly
+  at-spot share: Aug 27 %, Sep 32 %, last 7 days 36 %.
+- **Not tested:** the midnight rollover (00:35 fit, new PIT map, new battery day at local
+  midnight = 22:00 UTC — the trial stopped at 21:15 UTC), the E1 fallback live, the
+  daily-job thread running alongside.
+
+## 2026-10-06 update (then the 10-05 block below, and §0.5)
 
 Approved 2026-10-06 (Guillermo): steps 2, 3a, 3b, 3c. Nothing committed; suite 142.
 

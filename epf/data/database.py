@@ -7,6 +7,7 @@ Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 
 import duckdb
@@ -377,6 +378,14 @@ REPORT_SPECS = {
 }
 
 
+# One writer at a time inside this process (run.py: the daily job, the price top-up
+# and the quarter-hourly imbalance job share one DuckDB file). Taken around each
+# write, not around a whole refresh: the daily ENTSO-E download holds its
+# connection ~10 min, and the quarter job must not wait on network time.
+# Reentrant, so a caller may hold it around a batch of writes.
+WRITE_LOCK = threading.RLock()
+
+
 def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
                pk_cols: list[str], overwrite: bool = False) -> int:
     """Insert a DataFrame; on PK conflict keep existing non-null values and only
@@ -399,12 +408,13 @@ def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
     else:
         on_conflict = f"ON CONFLICT ({conflict}) DO NOTHING"
 
-    before = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    con.register("_staging", df)
     col_list = ", ".join(cols)
-    con.execute(f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM _staging {on_conflict};")
-    con.unregister("_staging")
-    after = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    with WRITE_LOCK:
+        before = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        con.register("_staging", df)
+        con.execute(f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM _staging {on_conflict};")
+        con.unregister("_staging")
+        after = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     return after - before
 
 

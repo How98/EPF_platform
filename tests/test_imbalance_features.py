@@ -138,6 +138,9 @@ def test_tail_rebuild_matches_full_build(setup):
     full.iloc[:-500].to_parquet(cfg.output_path)                 # a stale artifact
     spliced = update_imbalance_artifact(cfg, db, tail_days=1)
     pd.testing.assert_frame_equal(spliced, full, check_freq=False)
+    since = full.index[-200]                                     # the live job's since is never on the grid
+    pd.testing.assert_frame_equal(build_imbalance_frame(cfg, db, since=since + pd.Timedelta(seconds=20)),
+                                  build_imbalance_frame(cfg, db, since=since), check_freq=False)
 
 
 def test_benchmarks_read_the_admissible_columns():

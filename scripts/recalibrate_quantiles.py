@@ -42,6 +42,13 @@ def read_at_levels(Q: np.ndarray, levels: np.ndarray, tau: np.ndarray) -> np.nda
     return Q[:, k - 1] * (1 - w) + Q[:, k] * w
 
 
+def pit_tau(y: np.ndarray, Q: np.ndarray, levels: np.ndarray, seed: int) -> np.ndarray:
+    """The PIT remap of one calibration window: level tau is served at tau' =
+    the tau-quantile of the window's PIT values. Used live (scripts.imbalance_update)
+    once a day; `recalibrate` below computes the same per day from one run-wide draw."""
+    return np.quantile(pit_values(y, Q, np.random.default_rng(seed)), levels)
+
+
 def recalibrate(y: np.ndarray, Q: np.ndarray, levels: np.ndarray, day: np.ndarray,
                 window_days: int = 60, min_days: int = 14,
                 seed: int = 0) -> dict[str, np.ndarray]:

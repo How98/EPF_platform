@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-05_
+_Last updated: 2026-10-08_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -529,6 +529,24 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   fallback (`dk1_imbalance_features_e1.yaml`). **Next (to present, not run):** step 5
   (longer E1 revision poll) → T7 live job — the checklist is in the imbalance doc's
   RESUME HERE block.
+  **2026-10-07:** `ddnn_row` retired (not served, not in T7). Step 5 (12 h E1 revision
+  poll) and the E1 two-stage fallback tuning started — see the imbalance doc.
+  Same day: E1 fallback = untuned (tuning gave nothing); **T7 steps 1–7 built**
+  (`scripts/imbalance_update.py` server side: feeds, tails, fallback chain E2 → E1 →
+  spot, DuckDB tables `imbalance_forecasts` / `imbalance_pit_map` / `battery_dispatch`,
+  live PIT remap, simulated MPC; `scripts/imbalance_live.py` subprocess: daily fit at
+  00:35 UTC, per-quarter predict) — live = backtest exactly (parity checks). **Battery
+  day is now the local delivery day** (the UTC day's last hours had no published spot
+  in the morning — a backtest look-ahead); battery € restated: served model 297.2 €/day
+  (+23.0 vs LightGBM E1, p 0.001). Next: step 8 (`run.py` thread), 9 (drift), 10–11.
+  Suite 149.
+  **End of 2026-10-07 (handoff):** T7 steps 1–10 done — drift monitoring (step 9) and a
+  5-h local trial run on the dev DB (20/20 quarters served by E2, 32 s each, no memory
+  growth, live = rebuilt afterwards in 20/20); step 5 closed (0/48 activation revisions).
+  Drift warns, and it is real: at-spot regime 36 % last week vs 21 % in training. **Open
+  for the next session** (listed in the imbalance doc's RESUME HERE): Railway rollout +
+  decision 5 (A03 data on the volume), an optional run past midnight, the drift response,
+  commit/housekeeping. Suite 152.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.

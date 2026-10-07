@@ -1,0 +1,452 @@
+DB /home/guillermo/Documents/python_projects/master_thesis/data/database_dev/energy.duckdb
+2026-10-07 17:46:56,006 daily_update: Refreshing database 2026-09-25 .. 2026-10-09 (end exclusive)
+2026-10-07 17:46:56,026 daily_update: ENTSO-E: all reports, all zones
+2026-10-07 18:05:51,013 daily_update: Weather: forecast (through 2026-10-08)
+2026-10-07 18:06:55,703 daily_update: Weather: actuals (through 2026-10-07)
+2026-10-07 18:07:59,582 daily_update: Fuel & carbon
+  Downloading Energinet ImbalancePrice -> imbalance_prices ...
+    ImbalancePrice  2026-09-28..2026-10-01
+      -> 288 rows
+  Downloading Energinet MfrrEnergyActivationMarket -> mfrr_energy_activation ...
+    MfrrEnergyActivationMarket  2026-09-28..2026-10-01
+      -> 288 rows
+  Downloading Energinet PowerSystemRightNow -> power_system_rt ...
+    PowerSystemRightNow  2026-09-28..2026-10-01
+      -> 4,317 rows
+  imbalance_prices                 +171 rows
+  mfrr_energy_activation           +169 rows
+  power_system_rt                  +0 rows
+
+=== day_ahead_prices ===
+    day_ahead_prices DK1  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_prices DK2  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_prices DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_prices NO2  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_prices NL  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_prices GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    day_ahead_prices SE3  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+
+=== day_ahead_load_forecast ===
+    day_ahead_load_forecast DK1  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    day_ahead_load_forecast DK2  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    day_ahead_load_forecast DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_load_forecast NO2  20260925-20261009  (chunk 1/1)
+      -> 1,344 rows
+    day_ahead_load_forecast NL  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_load_forecast GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    day_ahead_load_forecast SE3  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+
+=== total_load ===
+    total_load DK1  20260925-20261009  (chunk 1/1)
+      -> 284 rows
+    total_load DK2  20260925-20261009  (chunk 1/1)
+      -> 284 rows
+    total_load DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    total_load NO2  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    total_load NL  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    total_load GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    total_load SE3  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+
+=== generation_by_type ===
+    generation_by_type DK1  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    generation_by_type DK2  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    generation_by_type DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    generation_by_type NO2  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    generation_by_type NL  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    generation_by_type GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    generation_by_type SE3  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+
+=== day_ahead_solar_wind ===
+    day_ahead_solar_wind DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_solar_wind DK2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_solar_wind DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,240 rows
+    day_ahead_solar_wind NO2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_solar_wind NL  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    day_ahead_solar_wind GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    day_ahead_solar_wind SE3  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+
+=== water_reservoirs ===
+    water_reservoirs DK1  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    water_reservoirs DK2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    water_reservoirs DE_LU  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    water_reservoirs NO2  20260925-20261009  (chunk 1/1)
+      -> 2 rows
+    water_reservoirs NL  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    water_reservoirs GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    water_reservoirs SE3  20260925-20261009  (chunk 1/1)
+      -> 2 rows
+
+=== balancing_energy_prices ===
+    balancing_energy_prices DK1  20260925-20261009  (chunk 1/1)
+  [error] balancing_energy_prices DK1 202609250000-202610090000: ENTSO-E API returned 400: <?xml version="1.0" encoding="UTF-8"?>
+<Acknowledgement_MarketDocument
+	xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+	<mRID>cbd92457-b89c-4</mRID>
+	<createdDateTime>2026-10-07T15:53:28Z</createdDateTime>
+	<sender_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</sender_MarketParticipant.mRID>
+	<sender_MarketParticipant.marketRole.type>A32</sender_MarketParticipant.marketRole.type>
+	<receiver_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</receiver_Ma
+    balancing_energy_prices DK2  20260925-20261009  (chunk 1/1)
+  [error] balancing_energy_prices DK2 202609250000-202610090000: ENTSO-E API returned 400: <?xml version="1.0" encoding="UTF-8"?>
+<Acknowledgement_MarketDocument
+	xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+	<mRID>1c85b490-4d02-4</mRID>
+	<createdDateTime>2026-10-07T15:53:34Z</createdDateTime>
+	<sender_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</sender_MarketParticipant.mRID>
+	<sender_MarketParticipant.marketRole.type>A32</sender_MarketParticipant.marketRole.type>
+	<receiver_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</receiver_Ma
+    balancing_energy_prices DE_LU  20260925-20261009  (chunk 1/1)
+  [error] balancing_energy_prices DE_LU 202609250000-202610090000: ENTSO-E API returned 400: <?xml version="1.0" encoding="UTF-8"?>
+<Acknowledgement_MarketDocument
+	xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+	<mRID>f7d0a5c8-5419-4</mRID>
+	<createdDateTime>2026-10-07T15:53:51Z</createdDateTime>
+	<sender_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</sender_MarketParticipant.mRID>
+	<sender_MarketParticipant.marketRole.type>A32</sender_MarketParticipant.marketRole.type>
+	<receiver_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</receiver_Ma
+    balancing_energy_prices NO2  20260925-20261009  (chunk 1/1)
+  [error] balancing_energy_prices NO2 202609250000-202610090000: ENTSO-E API returned 400: <?xml version="1.0" encoding="UTF-8"?>
+<Acknowledgement_MarketDocument
+	xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+	<mRID>3b8739cc-c388-4</mRID>
+	<createdDateTime>2026-10-07T15:54:06Z</createdDateTime>
+	<sender_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</sender_MarketParticipant.mRID>
+	<sender_MarketParticipant.marketRole.type>A32</sender_MarketParticipant.marketRole.type>
+	<receiver_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</receiver_Ma
+    balancing_energy_prices NL  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    balancing_energy_prices GB  20260925-20261009  (chunk 1/1)
+  [error] balancing_energy_prices GB 202609250000-202610090000: ENTSO-E API returned 400: <?xml version="1.0" encoding="UTF-8"?>
+<Acknowledgement_MarketDocument
+	xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+	<mRID>0dcc2471-4089-4</mRID>
+	<createdDateTime>2026-10-07T15:54:45Z</createdDateTime>
+	<sender_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</sender_MarketParticipant.mRID>
+	<sender_MarketParticipant.marketRole.type>A32</sender_MarketParticipant.marketRole.type>
+	<receiver_MarketParticipant.mRID codingScheme="A01">10X1001A1001A450</receiver_Ma
+    balancing_energy_prices SE3  20260925-20261009  (chunk 1/1)
+      -> 1,240 rows
+
+=== physical_flows ===
+    physical_flows DK1->DK2  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    physical_flows DK2->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,212 rows
+    physical_flows DK1->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows DE_LU->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows DK1->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NO2->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows DK1->SE3  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows SE3->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows DK1->NL  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NL->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows DK1->GB  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    physical_flows GB->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,213 rows
+    physical_flows DK2->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows DE_LU->DK2  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows DE_LU->NL  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows NL->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows DE_LU->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NO2->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NO2->NL  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NL->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,215 rows
+    physical_flows NO2->GB  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows GB->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows NL->GB  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+    physical_flows GB->NL  20260925-20261009  (chunk 1/1)
+      -> 1,214 rows
+
+=== scheduled_transmissions ===
+    scheduled_transmissions DK1->DK2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK2->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK1->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DE_LU->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK1->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NO2->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK1->SE3  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions SE3->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK1->NL  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NL->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DK1->GB  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    scheduled_transmissions GB->DK1  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    scheduled_transmissions DK2->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DE_LU->DK2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DE_LU->NL  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NL->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions DE_LU->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NO2->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NO2->NL  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NL->NO2  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    scheduled_transmissions NO2->GB  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    scheduled_transmissions GB->NO2  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    scheduled_transmissions NL->GB  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    scheduled_transmissions GB->NL  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+
+=== forecasted_transfer_capacities ===
+    forecasted_transfer_capacities DK1->DK2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DK2->DK1  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DK1->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    forecasted_transfer_capacities DE_LU->DK1  20260925-20261009  (chunk 1/1)
+      -> 1,336 rows
+    forecasted_transfer_capacities DK1->NO2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities NO2->DK1  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DK1->SE3  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities SE3->DK1  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DK1->NL  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities NL->DK1  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities DK1->GB  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities GB->DK1  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities DK2->DE_LU  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DE_LU->DK2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities DE_LU->NL  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities NL->DE_LU  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities DE_LU->NO2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities NO2->DE_LU  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities NO2->NL  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities NL->NO2  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities NO2->GB  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities GB->NO2  20260925-20261009  (chunk 1/1)
+  WARNING: No time series found in API response
+    forecasted_transfer_capacities NL->GB  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+    forecasted_transfer_capacities GB->NL  20260925-20261009  (chunk 1/1)
+      -> 334 rows
+  day_ahead_prices                 +6,336 rows
+  day_ahead_prices_other_sequences +2,016 rows
+  day_ahead_load_forecast          +4,752 rows
+  total_load                       +4,690 rows
+  generation_by_type               +6,301 rows
+  day_ahead_solar_wind             +6,240 rows
+  water_reservoirs                 +4 rows
+  balancing_energy_prices          +1,752 rows
+  physical_flows                   +25,208 rows
+  scheduled_transmissions          +20,592 rows
+  forecasted_transfer_capacities   +4,752 rows
+  Downloading DK1/horns_rev ...
+  Downloading DK1/anholt ...
+  Downloading DK1/mid_west_jutland_wind ...
+  Downloading DK1/esbjerg ...
+  Downloading DK1/aarhus ...
+  Downloading DK1/aalborg ...
+  Downloading DK1/odense ...
+  Downloading DK1/jutland_solar ...
+  Downloading DK2/kriegers_flak ...
+  Downloading DK2/rodsand ...
+  Downloading DK2/zealand_wind ...
+  Downloading DK2/copenhagen ...
+  Downloading DK2/zealand_solar ...
+  Downloading DE_LU/german_bight ...
+  Downloading DE_LU/baltic_offshore ...
+  Downloading DE_LU/schleswig_holstein_wind ...
+  Downloading DE_LU/lower_saxony_wind ...
+  Downloading DE_LU/brandenburg_wind ...
+  Downloading DE_LU/bavaria_solar ...
+  Downloading DE_LU/ruhr ...
+  Downloading DE_LU/rhine_main ...
+  Downloading DE_LU/berlin ...
+  Downloading DE_LU/munich ...
+  Downloading NO2/blasjo ...
+  Downloading NO2/setesdal ...
+  Downloading NO2/tokke_telemark ...
+  Downloading NO2/sira_kvina ...
+  Downloading NO2/bjerkreim_wind ...
+  Downloading NO2/lista_wind ...
+  Downloading NO2/stavanger ...
+  Downloading NO2/kristiansand ...
+  Downloading NL/hollandse_kust ...
+  Downloading NL/borssele ...
+  Downloading NL/gemini ...
+  Downloading NL/flevoland_wind ...
+  Downloading NL/randstad ...
+  Downloading NL/eindhoven ...
+  Downloading NL/gelderland_solar ...
+  Downloading GB/dogger_bank ...
+  Downloading GB/hornsea ...
+  Downloading GB/east_anglia ...
+  Downloading GB/moray_firth ...
+  Downloading GB/whitelee_wind ...
+  Downloading GB/london ...
+  Downloading GB/birmingham ...
+  Downloading GB/manchester ...
+  Downloading GB/south_england_solar ...
+  Downloading SE3/stockholm ...
+  Downloading SE3/gothenburg ...
+  Downloading SE3/baltic_offshore ...
+  Downloading SE3/gavleborg_wind ...
+  Downloading SE3/smaland_wind ...
+  Downloading SE3/dalalven_hydro ...
+  Downloading SE4/lillgrund ...
+  Downloading SE4/kriegers_flak_se ...
+  Downloading SE4/skane_wind ...
+  Downloading SE4/blekinge_wind ...
+  Downloading SE4/malmo ...
+  Downloading SE4/skane_solar ...
+  weather_forecast                 +11,328 rows
+  Downloading DK1/horns_rev ...
+  Downloading DK1/anholt ...
+  Downloading DK1/mid_west_jutland_wind ...
+  Downloading DK1/esbjerg ...
+  Downloading DK1/aarhus ...
+  Downloading DK1/aalborg ...
+  Downloading DK1/odense ...
+  Downloading DK1/jutland_solar ...
+  Downloading DK2/kriegers_flak ...
+  Downloading DK2/rodsand ...
+  Downloading DK2/zealand_wind ...
+  Downloading DK2/copenhagen ...
+  Downloading DK2/zealand_solar ...
+  Downloading DE_LU/german_bight ...
+  Downloading DE_LU/baltic_offshore ...
+  Downloading DE_LU/schleswig_holstein_wind ...
+  Downloading DE_LU/lower_saxony_wind ...
+  Downloading DE_LU/brandenburg_wind ...
+  Downloading DE_LU/bavaria_solar ...
+  Downloading DE_LU/ruhr ...
+  Downloading DE_LU/rhine_main ...
+  Downloading DE_LU/berlin ...
+  Downloading DE_LU/munich ...
+  Downloading NO2/blasjo ...
+  Downloading NO2/setesdal ...
+  Downloading NO2/tokke_telemark ...
+  Downloading NO2/sira_kvina ...
+  Downloading NO2/bjerkreim_wind ...
+  Downloading NO2/lista_wind ...
+  Downloading NO2/stavanger ...
+  Downloading NO2/kristiansand ...
+  Downloading NL/hollandse_kust ...
+  Downloading NL/borssele ...
+  Downloading NL/gemini ...
+  Downloading NL/flevoland_wind ...
+  Downloading NL/randstad ...
+  Downloading NL/eindhoven ...
+  Downloading NL/gelderland_solar ...
+  Downloading GB/dogger_bank ...
+  Downloading GB/hornsea ...
+  Downloading GB/east_anglia ...
+  Downloading GB/moray_firth ...
+  Downloading GB/whitelee_wind ...
+  Downloading GB/london ...
+  Downloading GB/birmingham ...
+  Downloading GB/manchester ...
+  Downloading GB/south_england_solar ...
+  Downloading SE3/stockholm ...
+  Downloading SE3/gothenburg ...
+  Downloading SE3/baltic_offshore ...
+  Downloading SE3/gavleborg_wind ...
+  Downloading SE3/smaland_wind ...
+  Downloading SE3/dalalven_hydro ...
+  Downloading SE4/lillgrund ...
+  Downloading SE4/kriegers_flak_se ...
+  Downloading SE4/skane_wind ...
+  Downloading SE4/blekinge_wind ...
+  Downloading SE4/malmo ...
+  Downloading SE4/skane_solar ...
+  weather_actuals                  +15,576 rows
+  Downloading fuel series ttf_gas (TTF=F) ...
+    9 daily closes
+  Downloading fuel series eua_co2 (CO2.L) ...
+    8 daily closes
+  fuel_prices                      +16 rows
+REFRESH DONE

@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 
 from epf.battery import DT, Battery, foresight_day, mpc_day, plan, settle
 
@@ -49,3 +50,12 @@ def test_foresight_bounds_mpc_and_end_state():
     net = mpc_day(fc, spot, B)
     assert abs(_soc_path(net)[-1] - B.soc0 * B.energy_mwh) < 1e-5
     assert settle(foresight_day(realised, B), realised).sum() >= settle(net, realised).sum() - 1e-6
+
+
+def test_delivery_day_is_local_and_dst_aware():
+    from epf.battery import delivery_day
+    q = lambda d: (lambda s, e: (e - s) // pd.Timedelta(minutes=15))(
+        *delivery_day(pd.Timestamp(d, tz="UTC")))
+    assert delivery_day(pd.Timestamp("2026-10-07 21:59", tz="UTC"))[0] == pd.Timestamp("2026-10-06 22:00", tz="UTC")
+    assert delivery_day(pd.Timestamp("2026-10-07 22:00", tz="UTC"))[0] == pd.Timestamp("2026-10-07 22:00", tz="UTC")
+    assert (q("2026-10-07 12:00"), q("2026-03-29 12:00"), q("2026-10-25 12:00")) == (96, 92, 100)

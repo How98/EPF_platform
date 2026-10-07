@@ -26,6 +26,7 @@ import duckdb
 import pandas as pd
 import yaml
 
+from epf.data.database import WRITE_LOCK
 from epf.data.entsoe import REAL_BORDERS
 from epf.data.fuel import FUEL_SERIES
 from epf.data.weather import DEFAULT_CONFIG_PATH, OPEN_METEO_COL_MAP, load_weather_points
@@ -360,7 +361,8 @@ def build_feature_view(spec: ViewSpec, db_path: Path | str = DB_PATH,
                      _weather_point_vars(spec.weather_zones, weather_config))
     name = view_name(spec.region)
     with duckdb.connect(str(db_path)) as con:
-        con.execute(sql)
+        with WRITE_LOCK:
+            con.execute(sql)
         n_rows, n_unique = con.execute(
             f"SELECT COUNT(*), COUNT(DISTINCT timestamp_utc) FROM {name}").fetchone()
     if n_rows != n_unique:

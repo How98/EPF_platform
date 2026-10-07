@@ -9,7 +9,11 @@ those prices, commits only quarter q, and re-plans a quarter later. The realised
 price never enters a decision — `mpc_day` does not receive it; `settle` does.
 
 Every day starts and ends at `soc0` (the terminal constraint), so days are
-independent and the backtest parallelises over them.
+independent and the backtest parallelises over them. A day is the DA auction's
+LOCAL delivery day (92 / 96 / 100 quarters): its whole spot is published the day
+before (~12:45 CET), so every planning price is a real published one. With UTC days
+(until 2026-10-07) the last 4-8 quarters' spot was not yet published for decisions
+before ~11 UTC — a look-ahead in the backtest, and live there was nothing to plan on.
 """
 
 from __future__ import annotations
@@ -23,6 +27,13 @@ import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 DT = 0.25  # hours per quarter
+LOCAL_TZ = "Europe/Copenhagen"   # the DA auction's delivery day
+
+
+def delivery_day(ts: pd.Timestamp) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """[start, end) in UTC of the local delivery day holding `ts`."""
+    start = ts.tz_convert(LOCAL_TZ).normalize()
+    return start.tz_convert("UTC"), (start + pd.DateOffset(days=1)).tz_convert("UTC")
 
 
 @dataclass(frozen=True)
@@ -112,12 +123,13 @@ def _day(day: pd.DataFrame, scenarios: dict[str, str], b: Battery) -> pd.DataFra
 def backtest(df: pd.DataFrame, scenarios: dict[str, str], b: Battery,
              workers: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """`df`: quarter index (UTC) with `y_true`, `spot` and one column per scenario
-    (`scenarios`: name -> column). Only complete UTC days (96 quarters) are run.
-    ponytail: UTC days, not local delivery days — avoids 92/100-quarter DST days;
-    the next day's spot is known by then either way.
-    Returns (net injection MW per quarter and scenario, revenue EUR per day and scenario)."""
-    days = [g for _, g in df.groupby(df.index.date) if len(g) == 96]
+    (`scenarios`: name -> column). Only complete local delivery days are run.
+    Returns (net injection MW per quarter and scenario, revenue EUR per delivery day
+    and scenario)."""
+    local = df.index.tz_convert(LOCAL_TZ).date
+    days = [g for _, g in df.groupby(local)
+            if len(g) == (lambda s, e: (e - s) // pd.Timedelta(minutes=15))(*delivery_day(g.index[0]))]
     with ProcessPoolExecutor(workers) as ex:
         net = pd.concat(ex.map(partial(_day, scenarios=scenarios, b=b), days))
     rev = net.mul(DT * df.loc[net.index, "y_true"], axis=0)
-    return net, rev.groupby(rev.index.date).sum()
+    return net, rev.groupby(rev.index.tz_convert(LOCAL_TZ).date).sum()
