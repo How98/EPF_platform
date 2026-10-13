@@ -1,0 +1,37 @@
+walk_forward:
+  train_start: '2025-03-26'
+  test_start: '2025-12-01'
+  test_end: '2026-10-07 20:15:00'
+  recalibration_step_hours: 24
+  min_train_hours: 8760
+  train_window_hours: 6480
+artifact:
+  path: data/features/features_dk1_imbalance_15min.parquet
+  target_col: imbalance_price_eur_mwh
+  region: dk1_imbalance
+  benchmark: da_spot
+  metadata_cols: []
+output:
+  root: results/imbalance/drift_1013
+  run_id: null
+model_overrides:
+  lightgbm:
+    fixed_params:
+      objective: regression_l1
+      metric: mae
+  xgboost:
+    fixed_params:
+      objective: reg:absoluteerror
+      eval_metric: mae
+  dnn:
+    training:
+      loss: l1
+  two_stage:
+    classifier:
+      num_threads: 3
+    regressor:
+      num_threads: 3
+model:
+  name: two_stage
+  residual_correction: false
+  random_seed: 42

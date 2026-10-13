@@ -547,6 +547,13 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   for the next session** (listed in the imbalance doc's RESUME HERE): Railway rollout +
   decision 5 (A03 data on the volume), an optional run past midnight, the drift response,
   commit/housekeeping. Suite 152.
+  **2026-10-13:** Railway volume verified already free of the A03 bug (ENTSO-E tables
+  equal the repaired dev copy); rollout package built and handed to Guillermo (balancing
+  history, seeded log, artifacts, merged store); LightGBM thread cap for the live fit
+  (`EPF_IMBALANCE_THREADS`, default 4); live paths simulated incl. both DST days — the
+  autumn repeated hour has no `PowerSystemRightNow`, E1 covers it; drift experiments: no
+  variant helps on the drift weeks. Railway deploys `prod` (no imbalance job yet) —
+  merge plan and details in the imbalance doc's RESUME HERE. Suite 152.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.
@@ -985,8 +992,8 @@ repair it, so `add_entsoe_reports(..., overwrite=True)` (Data Manager: "Overwrit
 existing values (repair)") was added and the dev copy re-ingested 2019-12-31 → now
 (~3 h, 0 failed chunks; verified 0 wrong / 0 missing DK1 prices). Artifact 27,947 →
 **43,057 rows**, NaN drop 43.8% → **14.0%**; the live run reaches the full delivery day
-(24 forward hours, was 2–3). The original `data/database/` and the Railway volume are
-**not** repaired yet. Several 2026-09-16/21 observations were symptoms of this bug, not
+(24 forward hours, was 2–3). The original `data/database/` is **not** repaired yet; the Railway volume was found
+already repaired (verified 2026-10-13, 0 wrong / 0 missing vs the dev copy). Several 2026-09-16/21 observations were symptoms of this bug, not
 publication facts — flows "~36–48h late" (they are near real time), the offshore RES
 forecast "stopping at 19:30 UTC", idle plants "reading as NULL" — so the decisions
 built on them (`flow_lags_h: [72]`, option A, the coalesce-to-zero list) deserve a

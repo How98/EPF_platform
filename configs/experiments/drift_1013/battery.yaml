@@ -1,0 +1,16 @@
+battery: {power_mw: 1.0, energy_mwh: 2.0, round_trip: 0.90, cycles_per_day: 1.0, soc0: 0.5}
+runs_root: results/imbalance/drift_1013
+spot: [two_stage_base, y_naive]
+scenarios:
+  spot: [two_stage_base, y_naive]
+  base: [two_stage_base, y_pred]
+  retune_m: [two_stage_retune_m, y_pred]
+  hl30: [two_stage_hl30, y_pred]
+  hl90: [two_stage_hl90, y_pred]
+  hl180: [two_stage_hl180, y_pred]
+  w90: [two_stage_w90, y_pred]
+  w180: [two_stage_w180, y_pred]
+  w270: [two_stage_w270, y_pred]
+regime_break: "2026-03-04"
+sweep: {cycles_per_day: [1.0]}
+output: results/imbalance/drift_1013/battery

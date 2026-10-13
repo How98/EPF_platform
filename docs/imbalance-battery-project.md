@@ -7,47 +7,92 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
-## ▶ RESUME HERE — handoff 2026-10-08 00:15 CEST (session cut by Guillermo)
+## ▶ RESUME HERE — handoff 2026-10-13 (rollout in progress)
 
 > **First action next session (his standing instruction):** read `docs/`, give Guillermo a
-> written status preview, then present the open decisions below — run nothing before he
-> approves. Nothing is committed (git is manual); no process is running.
+> written status preview, then present the open items below — run nothing before he
+> approves. Git is manual.
 
-**Where T7 stands:** steps 1–10 done (details in the 2026-10-07 block below; suite 152).
-The live job runs end to end: `run.py` thread (opt-in `EPF_ENABLE_IMBALANCE=1`) →
-`scripts/imbalance_update.py` (feeds, tails, fallback E2 → E1 → spot, PIT remap, MPC
-dispatch on the local delivery day, drift) + `scripts/imbalance_live.py` subprocess
-(daily fit 00:35 UTC, per-quarter predict). Live = backtest exactly (parity checks);
-local trial 20/20 quarters, 32 s each, memory flat (~410 MB parent, 1.18 GB child peak).
-**Step 5 closed:** 12-h E1 revision poll (`data/publication_mfrr_1007.csv`, 11:16 → 23:14
-CEST): **0 / 48** activation totals revised (plus 0 / 16 on 10-05); first seen 18.1–23.5 min
-before the quarter closes → ≥ 3.1 min margin over the −15 setting.
+**Where T7 stands:** steps 1–10 done; step 11 (Railway rollout) is mid-way, done by
+Guillermo by hand from the runbook in the 2026-10-13 log below. **Railway deploys the
+`prod` branch**, which has no imbalance job: the volume can take the new data under
+`prod`, the job starts only once `Battery_implementation` is merged into `prod`.
 
-**Left behind for inspection:** the trial's tables in the **dev DB** (`imbalance_forecasts`
-incl. the seeded backtests, `imbalance_pit_map`, `battery_dispatch`, `imbalance_drift`) and
-`data/live_trial/` (artifacts, models, `run.log`, `rss.log`, `dev_refresh.log`). Delete or
-keep: Guillermo's call. Battery € numbers everywhere are now the **local-day restatement**
-(served model 297.2 €/day, +23.0 vs LightGBM E1).
+**Rollout order (2026-10-13):**
+1. Upload the package `data/database_dev/railway_upload/` (DB gz, both artifacts, merged
+   store; `SHA256SUMS`), swap on the volume (no `energy.duckdb.wal` present), restart.
+   Still on `prod` code — day-ahead unaffected.
+2. Commit on `Battery_implementation`: thread cap, drift switches + test, `.gitignore`
+   (`data/database_dev/`, `data/live_trial`, `data/features_dev`, `data/features_live`),
+   `configs/experiments/drift_1013/`, docs; `git rm -r --cached data/live_trial
+   data/features_dev data/features_live data/features/features_dk1_hourly.parquet`
+   (prod reads artifacts from the volume, `EPF_FEATURES_DIR=/app/data/features`).
+3. Merge `prod` → `Battery_implementation` (one commit, `0464ca3` gate-closure fix;
+   `git merge-tree` dry run: no conflicts), full suite, then fast-forward `prod` and push.
+   `EPF_ENABLE_IMBALANCE=1` is already set on Railway → the thread fits at boot.
+4. Check on Railway: `Fitted e2/e1` in the logs (~20 s expected at 4 threads), quarters
+   `served e2 (ok)`, memory (fit child peaks ~1.3 GB on top of the web process).
 
-**Open decisions for the next session:**
-1. **Step 11 — Railway rollout, decision 5:** the volume still holds the shifted pre-09-22
-   ENTSO-E A03 data, and the imbalance features use ENTSO-E RES/load forecasts → (a) repair
-   the volume (overwrite re-ingest, as dev; recommended), (b) upload the dev DB's tables,
-   (c) ship locally built artifacts only (breaks the incremental build).
-2. **Step 11 mechanics** (after 1): backfill the balancing history onto the volume
-   (6 Energinet datasets + `power_system_rt` from 2025-03; ~1.5 y), upload the tuned store
-   (`EPF_PARAM_STORE`), seed the log, measure the fit on Railway's vCPUs, check the memory
-   limit (web ~410 MB + child 1.2 GB per quarter + the daily `ddnn` subprocess at ~09:10 UTC),
-   then deploy with `EPF_ENABLE_IMBALANCE=1`.
-3. **Untested paths** — a second local run past 00:45 CEST before Railway? It would cover
-   the 00:35 UTC fit, the new day's PIT map, the battery reset at local midnight (22:00 UTC
-   in summer), and the daily-job thread alongside. The E1 fallback has only been exercised
-   on a historical gap.
-4. **Drift warning (real):** the at-spot regime is 36 % of the last 7 days vs 21 % in the
-   training sample (Aug 27 %, Sep 32 %). Watch, or act (retune / a recency-weighted fit /
-   a shorter training window) — a modelling call.
-5. **Housekeeping:** commit today's work; keep or drop the trial tables and
-   `data/live_trial/`; then T8 (app pages) and T9 (README caveats).
+**Open after the rollout:** T8 (app pages), T9 (README caveats); decision 5 option A
+(separate `forecasts.duckdb`, proposed, not approved); purge old binaries from git
+history (optional, `git filter-repo` + force push); E2 over the autumn DST hole (below).
+
+## 2026-10-13 session log
+
+**Railway volume (snapshot `snap_1013.duckdb`, 12:26 UTC, sha256-verified download):**
+- **No A03 repair needed:** all 10 ENTSO-E tables before 2026-09-20 equal the repaired dev
+  copy — 0 wrong, 0 missing rows (DE_LU sequences split too). The volume had already been
+  repaired. Decision 1a's 3-h re-ingest skipped.
+- Since 09-24 the volume's `day_ahead_load_forecast` and DE_LU `total_load` differ from a
+  fresh download (DK1 forecast 3/312 hours equal vs dev 252/312; not shifted — levels
+  ~450 MW lower at night): the volume keeps the first published version (fill-missing
+  upsert), a fresh download gets revisions. First-published is what the live model sees
+  at decision time, so it was left as is.
+- Package built on a work copy (`data/database_dev/railway_1013_work.duckdb`, frozen):
+  Energinet 6 datasets + `power_system_rt` + A84 `balancing_energy_prices` copied from dev
+  (insert-or-ignore, the volume's rows kept) and downloaded to now — quarter series
+  complete 2025-03 → 10-13 (`power_system_rt` 8k source-missing minutes); log seeded
+  (e2 28,308 / e1 28,505 backtest rows); artifacts E2 52,959 rows, E1 53,564; store =
+  volume store + `two_stage/dk1_imbalance` (the rest was already identical to
+  `configs/best_params.yaml`). DB 1.94 GB → 450 MB gzip. Smoke test on a copy: fit 16 s,
+  1.33 GB peak RSS; one quarter served E2 with the PIT remap and dispatched.
+- Transfer speed ~105–140 KB/s each way (download 2 h 50 min).
+
+**Thread cap (approved):** `scripts/imbalance_live.py::model_config` caps LightGBM at
+`min(config, EPF_IMBALANCE_THREADS (default 4), os.cpu_count())` — in a container
+`os.cpu_count()` is the host's cores. Found when a loaded CPU stretched the fit from 15 s
+to > 30 min (every quarter then fell back to spot; the fit blocks the quarter thread).
+Fit (E2 + E1) on the package: 2 threads 27.8 s, 3 22.0 s, **4 18.8 s**, 6 15.9 s; RSS
+1.3 GB at every count. Railway plan: 8 vCPU, ~2 in use.
+
+**Live paths simulated** (`run._imbalance_scheduler` under a simulated clock, real
+Energinet downloads, DB copies):
+- Spring DST 2026-03-28 21:00 → 03-29 03:00 UTC: boot fit and 00:35 refit (~45 s each),
+  model day/PIT day roll at the refit; PIT map rows for 03-29 (e2 + e1); battery reset at
+  local midnight (23:00 UTC: budget 2.0, SoC 1.0; the 22:45 quarter lands SoC on the
+  target); UTC targets continuous over the lost hour; a 15-min `PowerSystemRightNow` gap
+  → 4 quarters served by E1, battery uninterrupted, E2 back after.
+- Autumn DST 2025-10-25 21:00 → 10-26 02:00 UTC: cold PIT map → raw grid with a warning
+  (as designed); battery reset at 22:00 UTC. **Energinet publishes no `PowerSystemRightNow`
+  for the repeated hour** (`Minutes1UTC` jumps 23:59 → 01:00; the backfill has the same
+  hole) → E2 has no row for 7 quarters (00:30–02:00 UTC), E1 serves them. Next: 2026-10-25.
+  Bridging the hole for E2 is a design call, not taken.
+- Not run: the daily job concurrently with the quarters (real-time run on a copy).
+
+**Drift response (step 9; recommended: keep the served setup — Guillermo's call).** Eight walk-forward runs,
+2025-12-01 → 2026-10-07, configs and results table in
+`configs/experiments/drift_1013/README.md`, output `results/imbalance/drift_1013/`.
+Switches added to `two_stage` (off unless set): `recency_half_life_days` (exponential
+training weights; validation tail unweighted) and `tuning.period: month` (store keyed by
+month). Whole-window MAE improves ~1 % (base 43.14 → w180 42.59, retune_m 42.76, both
+DM p ≤ 0.001), mostly in winter; on the drift weeks (Sep–Oct 7, last 28 d) nothing beats
+base significantly, and no battery difference is significant (w180 +2.2, retune_m +2.4
+€/day). Revisit with October's data.
+
+**Decision 5 (forecasts DB) — options given, none approved:** (A) `forecasts.duckdb` on
+the volume, ATTACHed in-process (recommended: a market-DB repair or swap no longer touches
+forecast history); (B) Railway Postgres; (C) bucket parquet; (D) status quo. The repo's
+weight is tracked artifacts, not forecasts — untracked in this commit.
 
 ## 2026-10-07 session log (then the 10-06 block below)
 
