@@ -18,3 +18,7 @@ operational/*
 epf.egg-info/
 graphify-out/
 portfolio-projects.md
+data/live_trial
+data/features_dev
+data/features_live
+data/database_dev/

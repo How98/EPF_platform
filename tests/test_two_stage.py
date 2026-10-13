@@ -54,3 +54,24 @@ def test_two_stage_tunes_each_stage_once_per_season(tmp_path, monkeypatch):
     stored = param_store.load_best("two_stage", "r", "winter")
     assert set(stored) == {"classifier", "down", "up"} and 4 <= stored["up"]["num_leaves"] <= 8
     assert not TwoStageForecaster(cfg).fit(X, y)._best_params_history  # a new model loads it
+
+
+def test_recency_weights_follow_a_level_shift_and_month_keys_the_store(tmp_path, monkeypatch):
+    from epf.models import param_store
+    monkeypatch.setattr(param_store, "STORE_PATH", tmp_path / "store.yaml")
+    rng = np.random.default_rng(2)
+    n = 6000                                                   # ~62 days
+    idx = pd.date_range("2026-01-01", periods=n, freq="15min", tz="UTC")
+    X = pd.DataFrame({"spot": rng.normal(80, 20, n), "state": np.ones(n)}, index=idx)
+    X.iloc[::3, 1] = 0                                         # keep an at-spot regime
+    up = np.where(np.arange(n) < n // 2, 50.0, 10.0)           # the up spread drops mid-sample
+    y = pd.Series(X["spot"] + np.where(X["state"] > 0, up, 0.0) + rng.normal(0, 1, n), index=idx)
+    head = X.iloc[[-1]].assign(state=1.0)
+    lift = lambda p: float(TwoStageForecaster(ModelConfig(name="two_stage", params={
+        **PARAMS, "side_levels": [0.5], **p})).fit(X, y).predict(head)[0] - head["spot"].iloc[0])
+    recent, flat = lift({"recency_half_life_days": 3}), lift({})
+    assert abs(recent - 10) < 1 and abs(recent - 10) < abs(flat - 10)   # recent level dominates
+    params = {**PARAMS, "side_levels": [0.5], "tuning": {"n_trials": 1, "period": "month"},
+              "search_space": {"num_leaves": {"distribution": "int_uniform", "low": 4, "high": 8}}}
+    TwoStageForecaster(ModelConfig(name="two_stage", region="r", params=params)).fit(X, y)
+    assert param_store.load_best("two_stage", "r", "2026-03") is not None

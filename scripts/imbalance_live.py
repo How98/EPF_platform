@@ -50,9 +50,11 @@ def model_config(name: str) -> dict:
     if name == "e1":
         params.pop("tuning", None)      # fixed-param fallback (2026-10-07)
     # The config's 22 threads would oversubscribe a small container; results may
-    # then differ from the backtest at rounding level.
+    # then differ from the backtest at rounding level. In a container os.cpu_count()
+    # is the host's cores, not the plan's vCPUs, hence the cap (2026-10-13).
+    cap = int(os.environ.get("EPF_IMBALANCE_THREADS", 4))
     for stage in ("classifier", "regressor"):
-        params[stage]["num_threads"] = min(params[stage].get("num_threads", 1), os.cpu_count() or 1)
+        params[stage]["num_threads"] = min(params[stage].get("num_threads", 1), cap, os.cpu_count() or 1)
     return cfg
 
 

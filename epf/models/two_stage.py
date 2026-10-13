@@ -83,9 +83,18 @@ class TwoStageForecaster:
 
     def _split(self, X: pd.DataFrame, y: np.ndarray) -> tuple[lgb.Dataset, lgb.Dataset]:
         """Chronological tail as validation (early stopping and the search)."""
-        n_val = max(int(len(X) * self.config.params.get("validation_fraction", 0.10)), 1)
+        p = self.config.params
+        n_val = max(int(len(X) * p.get("validation_fraction", 0.10)), 1)
+        # Drift experiment (2026-10-13): exponential recency weights on the training
+        # rows, halving every `recency_half_life_days` back from the newest; the
+        # validation tail stays unweighted. Off unless set.
+        w = None
+        if p.get("recency_half_life_days"):
+            age = (X.index[-1] - X.index[:-n_val]) / pd.Timedelta(days=1)
+            w = 0.5 ** (np.asarray(age, dtype=float) / p["recency_half_life_days"])
         # feature_pre_filter off: search trials reuse the Dataset with varying min_data_in_leaf
-        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val], params={"feature_pre_filter": False})
+        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val], weight=w,
+                         params={"feature_pre_filter": False})
         return tr, lgb.Dataset(X.iloc[-n_val:], label=y[-n_val:], reference=tr)
 
     def _train(self, params: dict, X: pd.DataFrame, y: np.ndarray,
@@ -112,7 +121,9 @@ class TwoStageForecaster:
         p = self.config.params
         if "tuning" not in p:
             return {"classifier": {}, "down": {}, "up": {}}
-        season = season_of(X.index.max() + pd.Timedelta(hours=1))  # as BaseForecaster
+        nxt = X.index.max() + pd.Timedelta(hours=1)               # as BaseForecaster
+        # `period: month` (drift experiment, 2026-10-13) keys the store by month: one search a month.
+        season = f"{nxt:%Y-%m}" if p["tuning"].get("period") == "month" else season_of(nxt)
         if season == self._season:
             return self._best_params
         self._season = season
