@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-09-26_
+_Last updated: 2026-10-08_
 
 Handoff document: what this project is, how it is structured, and what to do next.
 Sections 1–10 are durable reference. **Section 11 (Roadmap) is what to work on**;
@@ -492,9 +492,75 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
 ### 11.3b Imbalance-market battery project (`docs/imbalance-battery-project.md`)
 
 - **Phase 0 ✅ (2026-09-15)** — target = hourly mean, all series (§6, §12).
+- **▶ To continue: open `docs/imbalance-battery-project.md` → "RESUME HERE"**
+  (handoff 2026-10-01). **First give Guillermo a written status preview and proposed
+  experiments; run nothing until he approves** (his instruction). State: T1–T5 done;
+  T2 delays measured (price 30, state 15 → proposed 30, mFRR activation 0 min); the
+  h sweep found LightGBM at **h = 15 beats the DA spot** (rMAE 0.962, DM p 0.0015),
+  h30/h60 do not; **D1 open**. New since 2026-09-29: per-group delays (`table:` key
+  in `realized`), `configs/dk1_imbalance_features_h{15,30}.yaml`,
+  `run_evaluation --artifact`. Suite 131.
+  **2026-10-02:** D1 = h15 / state delay 30 (default config now h15). `ddnn_row`
+  retuned at h15 is the best model (MAE 49.72, rMAE 0.957, DM vs spot p 3e-4, CRPS
+  38.87). T6 done: `epf/battery.py` MPC — ddnn mean +35.8 €/day over spot-only
+  (247 vs 211, p 0.003). Next: T7 live job. Suite 135.
+  **2026-10-05:** literature recommendation evaluated (imbalance doc §0.5): the DK1
+  imbalance price is a formula of direction + spot + mFRR/aFRR components (98.6 %
+  exact) → two-stage model (E3) and the 1-min `PowerSystemRightNow` feed (E2) proposed.
+  E1 (activation lag 1, delay −15; 0/16 revisions) **adopted as default**: LightGBM
+  rMAE 0.890, battery 289.7 €/day (spot-only 210.1). E4 (DK2 lags) no gain. E2
+  (`PowerSystemRightNow` 1-min → table `power_system_rt`, `realtime:` window features):
+  rMAE 0.880, battery 296.4 (vs E1 n.s.), not default yet. E3 `two_stage` model: below
+  E1 as first built; after the A/B diagnosis (the three-atom median was the problem)
+  its spread models became per-regime quantile regressors: **two-stage on E2 inputs is
+  the best model — MAE 42.96 (rMAE 0.827), battery 308.0 €/day (+18.3 vs LightGBM E1,
+  p 0.012)**; on E1 with the quantile grid: exact median MAE 42.67, CRPS 33.68. The
+  mixture mean is a worse dispatch input than the medians (up-side L2 overshoots).
+  `ddnn_row` crashed (JSU delta → 0) → `min_tail: 0.1` added, not rerun. T7 paused.
+  `realized` entries take `region:`; runner writes `_last_extra_cols`. Suite 140.
+  **2026-10-06:** E2 live cost measured (cheap: +1 call/quarter, 59 MB/yr, +56 MB RSS;
+  the risk is feed gaps → E1 fallback). Two-stage gained per-stage Optuna (3b) and
+  `scripts/recalibrate_quantiles.py` (3c, rolling PIT remap / CQR). Tuned two-stage E2:
+  battery **309.4 €/day** (+19.7 vs LightGBM E1, p 0.001; 80 % of days beat spot), tuned
+  mixture median MAE 42.15; PIT remap → CRPS 32.92, PIT coverage 0.498 / 0.895. Closed-
+  interval coverage overstates here (22.6 % of prices sit on the spot). Suite 142.
+  **Decided 2026-10-06:** served model = tuned two-stage on E2 (weighted rule for
+  dispatch, PIT-remapped quantiles); E2 is the default feature config, E1 kept as the
+  fallback (`dk1_imbalance_features_e1.yaml`). **Next (to present, not run):** step 5
+  (longer E1 revision poll) → T7 live job — the checklist is in the imbalance doc's
+  RESUME HERE block.
+  **2026-10-07:** `ddnn_row` retired (not served, not in T7). Step 5 (12 h E1 revision
+  poll) and the E1 two-stage fallback tuning started — see the imbalance doc.
+  Same day: E1 fallback = untuned (tuning gave nothing); **T7 steps 1–7 built**
+  (`scripts/imbalance_update.py` server side: feeds, tails, fallback chain E2 → E1 →
+  spot, DuckDB tables `imbalance_forecasts` / `imbalance_pit_map` / `battery_dispatch`,
+  live PIT remap, simulated MPC; `scripts/imbalance_live.py` subprocess: daily fit at
+  00:35 UTC, per-quarter predict) — live = backtest exactly (parity checks). **Battery
+  day is now the local delivery day** (the UTC day's last hours had no published spot
+  in the morning — a backtest look-ahead); battery € restated: served model 297.2 €/day
+  (+23.0 vs LightGBM E1, p 0.001). Next: step 8 (`run.py` thread), 9 (drift), 10–11.
+  Suite 149.
+  **End of 2026-10-07 (handoff):** T7 steps 1–10 done — drift monitoring (step 9) and a
+  5-h local trial run on the dev DB (20/20 quarters served by E2, 32 s each, no memory
+  growth, live = rebuilt afterwards in 20/20); step 5 closed (0/48 activation revisions).
+  Drift warns, and it is real: at-spot regime 36 % last week vs 21 % in training. **Open
+  for the next session** (listed in the imbalance doc's RESUME HERE): Railway rollout +
+  decision 5 (A03 data on the volume), an optional run past midnight, the drift response,
+  commit/housekeeping. Suite 152.
+  **2026-10-13:** Railway volume verified already free of the A03 bug (ENTSO-E tables
+  equal the repaired dev copy); rollout package built and handed to Guillermo (balancing
+  history, seeded log, artifacts, merged store); LightGBM thread cap for the live fit
+  (`EPF_IMBALANCE_THREADS`, default 4); live paths simulated incl. both DST days — the
+  autumn repeated hour has no `PowerSystemRightNow`, E1 covers it; drift experiments: no
+  variant helps on the drift weeks. Railway deploys `prod` (no imbalance job yet) —
+  merge plan and details in the imbalance doc's RESUME HERE. Suite 152.
+- **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
+  status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
+  `docs/imbalance-battery-project.md` §0 — that list is authoritative.
 - **Phase 1 ✅ code (2026-09-15)** — `energinet.py` + A84 `balancing_energy_prices`, Data
   Manager section, offline tests. Smoke-tested live on one day into the DB copy. The full
-  history download (2025-03-04 → now) is a user Data Manager action on the copy.
+  history download (2025-03-04 → now) is a user Data Manager action on the copy —
+  **done in the dev copy** (verified 2026-09-28, T1: ~55k 15-min rows per zone).
 - **Phase 2 next** — 15-minute feature view + artifact + T−h leakage profile. **Open
   decision:** operating lead time `h`. Measure the publication delay of `imbalance_prices`
   first (on 2026-09-15 18:16 UTC the 17:30 quarter's price was published and the 17:45
@@ -609,6 +675,21 @@ container disk and is wiped on the next deploy; `echo $RAILWAY_VOLUME_MOUNT_PATH
 `railway volume files upload` to a `.part` name, sha256-verified, then `mv`'d into place.
 **Afternoon settled-price top-up (2026-09-26, user):** the morning job runs before the auction clears, so tomorrow's forecast had no settled price beside it until the next morning. `run.py` now also runs `daily_update.refresh_prices()` at `EPF_PRICES_UTC_HOUR` (default 13, after the ~10:42/11:42 UTC publication year-round; -1 = off): `day_ahead_prices` for every zone, today → tomorrow, nothing else — no rebuild, no models (the page reads the DB). ~3 s. Manual: `python -m scripts.daily_update --prices-only`. **Targeted retry (2026-09-26, user):** when the scheduled run leaves tomorrow short (`daily_update.missing_inputs` — any consumed column whose freshness reach stops before the end of the next market-time delivery day), `run.py` calls `retry_missing` `EPF_DAILY_RETRY_MINUTES` (default 40, 0 = off) after the *scheduled start*. It re-downloads only the feeds behind those columns (`sources_for`: column → ENTSO-E report + zones, or weather forecast / fuel; 3 days back covers every lag ≤ 72 h), rebuilds, and reruns the models only if the last unpriced hour moved later. Motivated by 2026-09-24 (four zones' load forecasts absent at 09:05 UTC, 0 forward hours). Verified on a scratch DB copy with DK2's load forecast and DK1's prices removed: 0 → 24 forward hours, one 2 s download, LEAR re-forecast. Manual: `python -m scripts.daily_update --retry`. `scripts.operational_forecast --trailing-days` now defaults to **1** (today + the unpriced tail = 2 refits; was 2 → 3), to cut server time (user, 2026-09-26). `EPF_DAILY_MODELS=lear` until ddnn has an **autumn** entry in the param store (Sep–Nov
 is autumn; a missing season starts a 100-trial Optuna search on Railway).
+
+**Degraded runs (2026-09-28, user: option 1).** Every consumed column used to be
+mandatory: one missing neighbour feed deleted all 24 forward hours (2 of the 6 runs
+since the A03 fix: 09-24 four zones' load forecasts, 09-28 DE_LU's — still absent at
+09:36 UTC, so no retry could help). `build_feature_frame(..., forward_until=)` —
+passed only by `daily_update.rebuild_artifact`, up to `next_day_end` — now **drops a
+feature column with any gap in the hours to forecast** instead of those hours;
+nothing is imputed, the daily refit simply runs without it. Backtest builds are
+unchanged. The dropped names ride in the parquet's `attrs["forward_dropped"]` →
+`degraded_without` in the run's `metadata.yaml` → a warning on the Day-ahead page.
+The retry still fires on a short feed and re-forecasts when the dropped set shrinks
+at the same reach (the feed arrived). Verified live on a dev-DB copy, 2026-09-28:
+0 → 24 forward hours without `load_forecast_mw_de_lu`; on today's 22 settled hours
+LEAR+AR degraded 57.63 vs full 59.41 €/MWh MAE (naive 113.69), forecasts 3.6 €/MWh
+apart — one volatile day, not a measurement of the degradation cost.
 
 **Remaining:** a working `ENTSOE_API_TOKEN` (the old key's account was terminated);
 push the option-A feature change (§12, 2026-09-21); `EPF_DAILY_UTC_HOUR` must be a
@@ -790,6 +871,17 @@ scatter) — they are styled for the thesis and must not drift from it.
 
 Condensed; superseded detail lives in git history.
 
+**2026-09-30 — imbalance publication delays (T2) and lead time.** Energinet,
+two polls (2026-09-29 14–18 UTC, 16 quarters; 2026-09-30 10:53–22:15 UTC, ~45
+quarters; 5-min poll, minutes after quarter close, upper bounds): imbalance price
+and mFRR marginal/SA prices median 24.6, max 28.4; satisfied demand, dominating
+direction, aFRR volumes median 9.7, max 24.2 (one late quarter; otherwise ≤ 13);
+mFRR total activation published ~20 min *before* the quarter opens. The DB keeps
+the last value, first sighting is what the delay measures — revisions are
+unmeasured. LightGBM L1 backtest (2025-12-01 → 2026-09-27) with these delays: rMAE vs
+the DA spot 1.075 at h = 60, 1.025 at h = 30, **0.962 at h = 15** (DM p 0.0015);
+the legacy 60-min-delay setup was 1.092. Details: `docs/imbalance-battery-project.md`.
+
 **2026-09-26 — all families, same 2026 periods (first tuned headline run).** Same
 artifact and periods as the 2026-09-24 LEAR test (`data/features_dev/features_dk1_hourly.parquet`;
 B = 2025-10-01 → 2026-06-22, hold-out 2026-06-23 → 2026-09-25), one walk-forward
@@ -900,8 +992,8 @@ repair it, so `add_entsoe_reports(..., overwrite=True)` (Data Manager: "Overwrit
 existing values (repair)") was added and the dev copy re-ingested 2019-12-31 → now
 (~3 h, 0 failed chunks; verified 0 wrong / 0 missing DK1 prices). Artifact 27,947 →
 **43,057 rows**, NaN drop 43.8% → **14.0%**; the live run reaches the full delivery day
-(24 forward hours, was 2–3). The original `data/database/` and the Railway volume are
-**not** repaired yet. Several 2026-09-16/21 observations were symptoms of this bug, not
+(24 forward hours, was 2–3). The original `data/database/` is **not** repaired yet; the Railway volume was found
+already repaired (verified 2026-10-13, 0 wrong / 0 missing vs the dev copy). Several 2026-09-16/21 observations were symptoms of this bug, not
 publication facts — flows "~36–48h late" (they are near real time), the offshore RES
 forecast "stopping at 19:30 UTC", idle plants "reading as NULL" — so the decisions
 built on them (`flow_lags_h: [72]`, option A, the coalesce-to-zero list) deserve a

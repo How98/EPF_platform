@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -28,6 +30,13 @@ LOG = logging.getLogger("run")
 # Day-ahead auction results publish ~12:42 CET (10:42/11:42 UTC depending on DST);
 # 13:00 UTC clears it year-round.
 DEFAULT_HOUR_UTC = 13
+
+
+# Imbalance job (T7 step 8): every quarter at its boundary + a few seconds, and the
+# daily model fit at 00:35 UTC (the 23:45 price is out by ~00:30; decided 2026-10-07).
+QUARTER = timedelta(minutes=15)
+QUARTER_OFFSET_SEC = 5
+IMBALANCE_FIT_UTC = (0, 35)
 
 
 def _truthy(name: str) -> bool:
@@ -50,6 +59,70 @@ DEFAULT_PRICES_HOUR_UTC = 13
 # day-ahead load forecasts missing at 09:05 UTC) gets one targeted second try this
 # many minutes after the scheduled start. 0 disables it.
 DEFAULT_RETRY_MINUTES = 30
+
+
+def _next_quarter(now: datetime) -> datetime:
+    """The next quarter boundary strictly after `now`."""
+    floor = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
+    return floor + QUARTER
+
+
+def _fit_due(t: datetime) -> datetime:
+    """The latest scheduled fit time at or before `t`."""
+    due = t.replace(hour=IMBALANCE_FIT_UTC[0], minute=IMBALANCE_FIT_UTC[1], second=0, microsecond=0)
+    return due if due <= t else due - timedelta(days=1)
+
+
+def _models_fitted_at() -> datetime | None:
+    """Oldest model file's mtime (None if one is missing). Read from the file, not by
+    unpickling: that would load LightGBM into the web process."""
+    from scripts.imbalance_update import ARTIFACT_CONFIGS, LIVE_DIR
+    paths = [LIVE_DIR / f"{name}.pkl" for name in ARTIFACT_CONFIGS]
+    if not all(p.exists() for p in paths):
+        return None
+    return datetime.fromtimestamp(min(p.stat().st_mtime for p in paths), timezone.utc)
+
+
+def _fit_if_due(before: datetime) -> None:
+    """Fit when the models predate the last fit time due by `before` — normally at
+    00:35, at boot when the container starts with stale or no models, and again after
+    each quarter while a fit keeps failing (yesterday's models serve meanwhile)."""
+    due = _fit_due(before)
+    fitted = _models_fitted_at()
+    if fitted is not None and fitted >= due:
+        return
+    wait = (due - datetime.now(timezone.utc)).total_seconds()
+    if wait > 0:
+        time.sleep(wait)
+    LOG.info("Imbalance models: daily fit (last %s).", fitted)
+    try:
+        proc = subprocess.run([sys.executable, "-m", "scripts.imbalance_live", "fit"],
+                              cwd=PROJECT_ROOT, timeout=1800)
+        if proc.returncode:
+            LOG.error("Imbalance fit exited %d; the previous models keep serving.", proc.returncode)
+    except Exception:
+        LOG.exception("Imbalance fit failed; the previous models keep serving.")
+
+
+def _imbalance_scheduler() -> None:
+    """Every quarter: run_quarter (feeds -> forecast -> log -> dispatch). A run that
+    overran its quarter makes the thread skip to the next boundary rather than issue
+    a late forecast; the skipped quarter has no row (no forecast, battery idle)."""
+    from scripts.imbalance_update import run_quarter
+    _fit_if_due(_next_quarter(datetime.now(timezone.utc)))
+    last = None
+    while True:
+        boundary = _next_quarter(datetime.now(timezone.utc))
+        time.sleep(max(0.0, (boundary - datetime.now(timezone.utc)).total_seconds() + QUARTER_OFFSET_SEC))
+        if last is not None and boundary - last > QUARTER:
+            LOG.warning("Imbalance job: %d quarter(s) skipped (previous run overran).",
+                        (boundary - last) // QUARTER - 1)
+        last = boundary
+        try:
+            run_quarter()
+        except Exception:
+            LOG.exception("Imbalance quarter %s failed; next quarter as usual.", boundary)
+        _fit_if_due(boundary + QUARTER)
 
 
 def _run_once() -> bool:
@@ -120,6 +193,12 @@ def main() -> None:
         if prices_hour >= 0:
             LOG.info("Settled-price top-up scheduled for %02d:00 UTC.", prices_hour)
             threading.Thread(target=_prices_scheduler, args=(prices_hour,), daemon=True).start()
+
+    # Opt-in (decided 2026-10-07): a deployment without the balancing history would
+    # only log errors every quarter.
+    if _truthy("EPF_ENABLE_IMBALANCE") and not _truthy("EPF_DISABLE_SCHEDULER"):
+        LOG.info("Imbalance job: every quarter; daily fit %02d:%02d UTC.", *IMBALANCE_FIT_UTC)
+        threading.Thread(target=_imbalance_scheduler, daemon=True).start()
 
     flag_options = {
         "server.port": int(os.environ.get("PORT", 8501)),

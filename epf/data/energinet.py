@@ -32,7 +32,6 @@ EDS_REGIONS = ("DK1", "DK2")
 # Documented as 1 req/s, but ~8 calls within a minute already earned a 120-300 s
 # HTTP 429 ban (measured 2026-09-15), so calls are paced and a 429 sleeps it out.
 REQUEST_INTERVAL_SEC = 15
-CHUNK_MONTHS = 6  # ~35k quarter-hour rows per call for two price areas
 
 
 class EdsDataset(NamedTuple):
@@ -40,6 +39,7 @@ class EdsDataset(NamedTuple):
     time_col: str
     columns: dict[str, str]      # API column -> DB column
     region: str | None = None    # fixed region for single-area datasets (no PriceArea)
+    chunk_months: int = 6        # months per request (~35k quarter-hour rows, two areas)
 
 
 # The Nordic capacity-market datasets share one hourly layout (prices per MW).
@@ -84,6 +84,18 @@ EDS_DATASETS = {
         "FCRdomestic_MW": "domestic_mw", "FCRabroad_MW": "abroad_mw",
         "FCRdk_EUR": "dk_price_eur_mw", "FCRcross_EUR": "cross_price_eur_mw",
     }, region="DK1"),
+    # 1 min, from 2018-10 (E2, 2026-10-05): real-time system state ~1-2 min behind
+    # real time. No PriceArea: DK1 aFRR and DK1 borders; production/wind/solar are
+    # all-Denmark. 1-month chunks: ~44k rows per call.
+    "PowerSystemRightNow": EdsDataset("power_system_rt", "Minutes1UTC", {
+        "aFRR_ActivatedDK1": "afrr_activated_mw",
+        "Exchange_DK1_DE": "exchange_de_mw", "Exchange_DK1_NL": "exchange_nl_mw",
+        "Exchange_DK1_GB": "exchange_gb_mw", "Exchange_DK1_NO": "exchange_no_mw",
+        "Exchange_DK1_SE": "exchange_se_mw", "Exchange_DK1_DK2": "exchange_dk2_mw",
+        "OnshoreWindPower": "dk_wind_onshore_mw", "OffshoreWindPower": "dk_wind_offshore_mw",
+        "SolarPower": "dk_solar_mw",
+        "ProductionGe100MW": "dk_prod_ge100_mw", "ProductionLt100MW": "dk_prod_lt100_mw",
+    }, region="DK1", chunk_months=1),
 }
 
 _session = requests.Session()
@@ -123,7 +135,7 @@ def parse_records(name: str, records: list[dict]) -> pd.DataFrame:
 def download_dataset(name: str, start_date: str, end_date: str,
                      regions: tuple[str, ...] = EDS_REGIONS) -> pd.DataFrame:
     """One dataset over [start_date, end_date) for the given price areas, in
-    CHUNK_MONTHS requests. Errors are logged per chunk and skipped."""
+    `chunk_months` requests. Errors are logged per chunk and skipped."""
     ds = EDS_DATASETS[name]
     empty = pd.DataFrame(columns=["timestamp_utc", "region", *ds.columns.values()])
     if ds.region is not None and ds.region not in regions:
@@ -132,7 +144,7 @@ def download_dataset(name: str, start_date: str, end_date: str,
     frames = []
     cur, end = pd.Timestamp(start_date), pd.Timestamp(end_date)
     while cur < end:
-        nxt = min(cur + pd.DateOffset(months=CHUNK_MONTHS), end)
+        nxt = min(cur + pd.DateOffset(months=ds.chunk_months), end)
         # start/end default to Danish local time; timezone=UTC keeps the project's UTC windows
         params = {"start": f"{cur:%Y-%m-%dT%H:%M}", "end": f"{nxt:%Y-%m-%dT%H:%M}",
                   "timezone": "UTC", "limit": 0}

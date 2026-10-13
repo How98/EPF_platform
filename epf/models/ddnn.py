@@ -36,6 +36,7 @@ from scipy.stats import norm
 from sklearn.preprocessing import StandardScaler
 
 from epf.models.base import ModelConfig, register, subset_prepared
+from epf.models.dnn import DNNForecaster
 from epf.models.dnn_multi import DNNMultiForecaster
 
 LOG = logging.getLogger(__name__)
@@ -48,9 +49,12 @@ _EPS = 1e-6
 _LOG_2PI = float(np.log(2.0 * np.pi))
 
 
-def _unpack(raw: torch.Tensor, distribution: str) -> tuple[torch.Tensor, ...]:
+def _unpack(raw: torch.Tensor, distribution: str,
+            min_tail: float = _EPS) -> tuple[torch.Tensor, ...]:
     """Flat head (..., 24*k) -> per-hour parameter tensors, each (..., 24).
-    Softplus enforces positivity of the scale (and JSU's tail) parameter."""
+    Softplus enforces positivity of the scale (and JSU's tail) parameter.
+    `min_tail` floors JSU's delta: as delta -> 0 the median sinh(-gamma/delta)
+    overflows (ddnn_row on the imbalance price, 2026-10-05)."""
     k = PARAM_COUNT[distribution]
     p = raw.reshape(*raw.shape[:-1], raw.shape[-1] // k, k)
     if distribution == "normal":
@@ -60,11 +64,12 @@ def _unpack(raw: torch.Tensor, distribution: str) -> tuple[torch.Tensor, ...]:
         p[..., 0],
         torch.nn.functional.softplus(p[..., 1]) + _EPS,
         p[..., 2],
-        torch.nn.functional.softplus(p[..., 3]) + _EPS,
+        torch.nn.functional.softplus(p[..., 3]) + min_tail,
     )
 
 
-def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str) -> torch.Tensor:
+def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str,
+        min_tail: float = _EPS) -> torch.Tensor:
     """Mean negative log-likelihood of `target` (batch, 24) under the distribution
     parameterised by the flat head `raw` (batch, 24*k). This is the paper's
     training loss; it also drives early stopping and the Optuna objective, so
@@ -74,7 +79,7 @@ def nll(raw: torch.Tensor, target: torch.Tensor, distribution: str) -> torch.Ten
         z = (target - mu) / sigma
         log_pdf = -0.5 * _LOG_2PI - torch.log(sigma) - 0.5 * z * z
     else:
-        xi, lam, gamma, delta = _unpack(raw, distribution)
+        xi, lam, gamma, delta = _unpack(raw, distribution, min_tail)
         z = (target - xi) / lam
         r = gamma + delta * torch.asinh(z)
         log_pdf = (
@@ -114,6 +119,23 @@ def mean_np(params: tuple[np.ndarray, ...], distribution: str) -> np.ndarray:
     )
 
 
+def _distribution_settings(params) -> tuple[str, np.ndarray]:
+    """(distribution, quantile levels) from a ddnn/ddnn_row config."""
+    params = params or {}
+    distribution = str(params.get("distribution", "jsu")).lower()
+    if distribution not in PARAM_COUNT:
+        raise ValueError(
+            f"ddnn: unknown distribution {distribution!r}; "
+            f"choose one of {sorted(PARAM_COUNT)}.")
+    n_pct = int(params.get("n_percentiles", 99))
+    # Upper bound: the runner names quantile columns in per-mille, so levels
+    # denser than 1/1000 would collide.
+    if not 3 <= n_pct <= 999:
+        raise ValueError(f"ddnn: n_percentiles must be in [3, 999]; got {n_pct}.")
+    # Evaluation grid: the paper's 99 percentiles (CRPS = 2 x mean pinball).
+    return distribution, np.arange(1, n_pct + 1) / (n_pct + 1)
+
+
 @register("ddnn")
 class DDNNForecaster(DNNMultiForecaster):
     """Distributional per-day DNN. Inherits dnn_multi's per-day pipeline and
@@ -125,20 +147,7 @@ class DDNNForecaster(DNNMultiForecaster):
             config = ModelConfig(name=self.name)
         super().__init__(config)
 
-        params = config.params or {}
-        self._distribution = str(params.get("distribution", "jsu")).lower()
-        if self._distribution not in PARAM_COUNT:
-            raise ValueError(
-                f"ddnn: unknown distribution {self._distribution!r}; "
-                f"choose one of {sorted(PARAM_COUNT)}."
-            )
-        n_pct = int(params.get("n_percentiles", 99))
-        # Upper bound: the runner names quantile columns in per-mille, so levels
-        # denser than 1/1000 would collide.
-        if not 3 <= n_pct <= 999:
-            raise ValueError(f"ddnn: n_percentiles must be in [3, 999]; got {n_pct}.")
-        # Evaluation grid: the paper's 99 percentiles (CRPS = 2 x mean pinball).
-        self._levels = np.arange(1, n_pct + 1) / (n_pct + 1)
+        self._distribution, self._levels = _distribution_settings(config.params)
 
         self._last_quantiles: dict[float, np.ndarray] = {}
         self._last_mean_pred: np.ndarray | None = None
@@ -252,3 +261,65 @@ class DDNNForecaster(DNNMultiForecaster):
         if n_levels % 2 == 1:                 # odd grid -> the middle level IS 0.5
             return scatter(q_days[..., mid])
         return scatter(0.5 * (q_days[..., mid] + q_days[..., mid + 1]))
+
+
+@register("ddnn_row")
+class DDNNRowForecaster(DNNForecaster):
+    """Per-row distributional DNN: the `dnn` body (one sample per MTU) with
+    ddnn's probability layer, NLL loss and linear target scaler. Exists for
+    targets issued h minutes before each MTU (the imbalance price), where the
+    per-day `ddnn` input — the whole day in one vector — would leak lags that
+    are published after the day's first MTU. Same outputs as `ddnn`: median as
+    y_pred, the mean, and the quantile grid; qEns across seeds."""
+    name = "ddnn_row"
+
+    def __init__(self, config: ModelConfig | None = None) -> None:
+        if config is None:
+            config = ModelConfig(name=self.name)
+        super().__init__(config)
+        self._distribution, self._levels = _distribution_settings(config.params)
+        self._min_tail = float((config.params or {}).get("min_tail", _EPS))
+        self._last_quantiles: dict[float, np.ndarray] = {}
+        self._last_mean_pred: np.ndarray | None = None
+
+    def _loss_fn(self) -> Any:
+        dist, floor = self._distribution, self._min_tail
+        # Head (batch, k) reads as (batch, 1, k): one "hour" per row.
+        return lambda raw, target: nll(raw, target.unsqueeze(-1), dist, floor)
+
+    def _new_y_scaler(self) -> Any:
+        return StandardScaler()   # linear, for the reason given in DDNNForecaster
+
+    def _head_outputs(self) -> int:
+        return PARAM_COUNT[self._distribution]
+
+    def _predict_prepared(self, prep) -> np.ndarray:
+        self._require_fitted()
+        if tuple(prep.feature_names) != self._feature_schema:
+            raise ValueError(
+                "ddnn_row feature schema drift between fit and predict: "
+                f"train={len(self._feature_schema)}, predict={len(prep.feature_names)}.")
+        X_scaled = prep.X.copy()
+        X_scaled[:, self._cont_idx] = self._x_scaler.transform(prep.X[:, self._cont_idx])
+        X_t = torch.tensor(X_scaled, dtype=torch.float32, device=self._device)
+
+        def inv(a: np.ndarray) -> np.ndarray:
+            return self._y_scaler.inverse_transform(a.reshape(-1, 1)).ravel()
+
+        member_q, member_mean, member_median = [], [], {}
+        for seed, model in zip(self._ensemble_seeds, self._models):
+            model.to(self._device).eval()
+            with torch.no_grad():
+                raw = model(X_t)
+            params = tuple(t.cpu().numpy().astype(np.float64)[:, 0]
+                           for t in _unpack(raw, self._distribution, self._min_tail))
+            member_q.append(quantiles_np(params, self._levels, self._distribution))
+            member_mean.append(mean_np(params, self._distribution))
+            member_median[int(seed)] = inv(
+                quantiles_np(params, np.array([0.5]), self._distribution)[:, 0])
+
+        q, mean = np.mean(member_q, axis=0), np.mean(member_mean, axis=0)   # qEns
+        self._last_quantiles = {float(l): inv(q[:, i]) for i, l in enumerate(self._levels)}
+        self._last_mean_pred = inv(mean)
+        self._last_member_preds = member_median
+        return DDNNForecaster._median_from_grid(q, inv)

@@ -33,7 +33,9 @@ def main(args: argparse.Namespace) -> int:
         load_dotenv()  # load .env if present
 
         log.info("Loading config from %s", args.config)
-        cfg = load_full_config(args.config)
+        cfg = load_full_config(args.config, model_name=args.model)
+        if args.artifact:
+            cfg["artifact"]["path"] = str(args.artifact)
         result, out_dir = run_from_config(cfg, run_id=args.run_id)
 
         m = result.metrics
@@ -63,8 +65,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Path to the evaluation YAML (default: {DEFAULT_CONFIG_PATH}).",
     )
     p.add_argument(
+        "--model", type=str, default=None,
+        help="Override model.name from the YAML (any registered family).",
+    )
+    p.add_argument(
         "--run-id", type=str, default=None,
         help="Override the run_id from the YAML. Useful for ad-hoc runs.",
+    )
+    p.add_argument(
+        "--artifact", type=Path, default=None,
+        help="Override artifact.path from the YAML (e.g. one artifact per lead time).",
     )
     p.add_argument(
         "--log-level", type=str, default="INFO",

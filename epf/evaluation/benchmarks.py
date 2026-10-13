@@ -1,6 +1,10 @@
-"""The rMAE denominator: last week, same hour."""
+"""rMAE denominators. Day-ahead target: last week, same hour. Imbalance target
+(docs/imbalance-battery-project.md D5): the day-ahead spot of the same MTU, with
+persistence of the newest published imbalance price as a second benchmark."""
 
 from __future__ import annotations
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -55,6 +59,48 @@ class NaiveLastWeekModel:
                 f"got {type(X.index).__name__}."
             )
         return naive_last_week(self._target, X.index).to_numpy()
+
+
+class _ColumnBenchmark:
+    """A benchmark that reads one artifact column as its forecast: nothing to
+    fit, and admissible by construction (the artifact's gates vetted the column)."""
+    name = ""
+
+    def __init__(self, config: ModelConfig | None = None) -> None:
+        self.config = config
+
+    def fit(self, X: pd.DataFrame, y: pd.Series) -> "_ColumnBenchmark":
+        return self
+
+    def column(self, X: pd.DataFrame) -> str:
+        raise NotImplementedError
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        return X[self.column(X)].to_numpy(dtype=np.float64)
+
+
+@register("da_spot")
+class DASpotBenchmark(_ColumnBenchmark):
+    """Imbalance price forecast = the day-ahead price of the same quarter. Known
+    at every lead time h, so rMAE against it stays comparable across h."""
+    name = "da_spot"
+
+    def column(self, X: pd.DataFrame) -> str:
+        return "da_price_eur_mwh"
+
+
+@register("persistence")
+class PersistenceBenchmark(_ColumnBenchmark):
+    """Newest imbalance price published at T−h: the target's smallest quarter lag."""
+    name = "persistence"
+
+    def column(self, X: pd.DataFrame) -> str:
+        target = self.config.target_col if self.config else "imbalance_price_eur_mwh"
+        pat = re.compile(rf"^{re.escape(target)}_lag_(\d+)q$")
+        lags = {int(m[1]): c for c in X.columns if (m := pat.match(c))}
+        if not lags:
+            raise KeyError(f"persistence: no quarter lags of {target!r} in the features.")
+        return lags[min(lags)]
 
 
 def _validate_inputs(target: pd.Series, test_idx: pd.DatetimeIndex) -> None:

@@ -184,6 +184,8 @@ def _build_metadata(
         },
     }
 
+    meta.update(_yaml_safe(result.info))
+
     if model is not None:
         hparams = _extract_hyperparameters(model)
         if hparams:
