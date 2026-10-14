@@ -8,10 +8,13 @@ models consume them lagged/forward-filled, so intraday detail adds nothing.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter, Retry
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "FUEL_SERIES",
@@ -89,7 +92,7 @@ def download_series(series: str, start_date: str, end_date: str) -> pd.DataFrame
         response.raise_for_status()
         df = parse_chart(response.json(), series)
     except (requests.exceptions.RequestException, ValueError, KeyError) as e:
-        print(f"  [ERROR] fuel {series} ({symbol}): {e}")
+        LOG.warning("Fuel %s (%s): %s", series, symbol, e)
         return pd.DataFrame(columns=FUEL_COLUMNS)
 
     # belt and braces: Yahoo's period boundaries are quirky around sessions
@@ -104,9 +107,9 @@ def download_fuel_prices(start_date: str, end_date: str,
     `end_date` is exclusive."""
     frames = []
     for key in series or list(FUEL_SERIES):
-        print(f"  Downloading fuel series {key} ({FUEL_SERIES[key]['symbol']}) ...")
+        LOG.debug("Downloading fuel series %s (%s)", key, FUEL_SERIES[key]["symbol"])
         df = download_series(key, start_date, end_date)
-        print(f"    {len(df)} daily closes")
+        LOG.debug("  %d daily closes", len(df))
         if not df.empty:
             frames.append(df)
     if not frames:

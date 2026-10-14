@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,7 @@ import yaml
 from dotenv import load_dotenv
 
 from epf import FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
+from epf.logs import setup_logging
 
 LOG = logging.getLogger("operational_forecast")
 
@@ -63,11 +65,10 @@ def unpriced_hours(path: Path | str, target_col: str, test_start: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    logging.basicConfig(
-        level=getattr(logging, args.log_level),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    setup_logging(args.log_level)
+    # Every forward block has no target by design; the harness warns about each one.
+    logging.getLogger("epf.evaluation.runner").setLevel(logging.ERROR)
+    t0 = time.monotonic()
     try:
         load_dotenv()
 
@@ -92,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
         n_unpriced = unpriced_hours(artifact, cfg["artifact"]["target_col"],
                                     window["test_start"])
-        LOG.info("Window %s -> %s (%d unpriced hours)",
+        LOG.debug("Window %s -> %s (%d unpriced hours)",
                  window["test_start"], window["test_end"], n_unpriced)
         if n_unpriced == 0:
             LOG.warning(
@@ -110,13 +111,12 @@ def main(argv: list[str] | None = None) -> int:
         meta = yaml.safe_load(meta_path.read_text()) or {}
         meta["degraded_without"] = list(dropped)
         meta_path.write_text(yaml.safe_dump(meta, sort_keys=False))
-        print(f"[{result.model_name}] n={len(result.forecasts)} "
-              f"unpriced={n_unpriced} -> {out_dir}")
+        LOG.info("%s: %d unpriced hours forecast -> %s in %.0f s", result.model_name,
+                 n_unpriced, Path(out_dir).name, time.monotonic() - t0)
         return 0
 
     except Exception as exc:
         LOG.exception("Operational forecast failed: %s", exc)
-        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
 
@@ -135,8 +135,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Override the artifact path (default: from EPF_FEATURES_DIR).")
     p.add_argument("--output-root", type=Path, default=None,
                    help="Override the output root (default: from EPF_OPERATIONAL_DIR).")
-    p.add_argument("--log-level", default="INFO",
-                   choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    p.add_argument("--log-level", default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+                   help="Default: EPF_LOG_LEVEL, else INFO.")
     return p.parse_args(argv)
 
 

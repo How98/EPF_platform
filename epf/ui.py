@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 
 import duckdb
 import pandas as pd
@@ -118,8 +119,22 @@ class _LiveWriter(io.TextIOBase):
 
 @contextlib.contextmanager
 def live_log(placeholder):
-    """Redirect stdout into `placeholder` (an st.empty()) and stream it line by line."""
+    """Stream print() output and the `epf` loggers into `placeholder` (an st.empty()).
+    The service keeps `epf` at WARNING; here the data layer's DEBUG progress is the point."""
     writer = _LiveWriter(placeholder)
-    with contextlib.redirect_stdout(writer):
-        yield
-    writer.flush()
+    handler = logging.StreamHandler(writer)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+    loggers = {logging.getLogger("epf"): logging.INFO, logging.getLogger("epf.data"): logging.DEBUG}
+    before = {lg: lg.level for lg in loggers}
+    root = logging.getLogger()
+    root.addHandler(handler)
+    for lg, level in loggers.items():
+        lg.setLevel(level)
+    try:
+        with contextlib.redirect_stdout(writer):
+            yield
+    finally:
+        root.removeHandler(handler)
+        for lg, level in before.items():
+            lg.setLevel(level)
+        writer.flush()

@@ -17,19 +17,79 @@ points at a real file; every claim about data availability was probed live._
 (`865b85d`); Railway deployed 2026-10-13 18:45 UTC with the swapped volume and
 `EPF_ENABLE_IMBALANCE=1`. First live quarter 19:15 UTC served E2, battery dispatched.
 The 2026-10-14 fixes below (token masking, price retry, WARNING on fallback) are
-uncommitted at handoff → commit on the working branch, merge into `prod`, push.
+committed on `battery-front-implementation` (`0424398`) but **not yet in `prod`** →
+merge into `prod` and push (avoid deploying 12:55–13:10 and 00:30–00:40 UTC).
+
+**Next session — Guillermo's priorities (2026-10-14), in this order unless he says otherwise:**
+1. **App pages for the imbalance forecasts and the battery** (T8). New Streamlit
+   views on the live tables: served forecast vs realised imbalance price (with the
+   source E2/E1/spot and fallback status, quantile band), and the battery's dispatch
+   (net MW, SoC, budget, status per quarter, daily P&L). Propose layout and contents
+   for approval before building; read-only, same patterns as the existing pages.
+2. **Log cleanup.** Too much text, too little information. Today a quarter writes ~15
+   lines (per-dataset download chatter, `+N rows`, repeated LightGBM "Overriding the
+   parameters from Reference Dataset" warnings at every fit) for one line that matters.
+   Goal: one line per quarter and per job step, details only at DEBUG or on error;
+   the daily job's ENTSO-E/weather `print` noise likewise. Inventory first, then propose.
+3. **Comment cleanup.** Too many comments in the wrong places — e.g. decisions and
+   their dates/rationale inside config files and code. Rule: the decision and its why
+   live in `docs/`; code keeps only what a reader cannot infer from the code itself
+   (a non-obvious constraint), configs keep at most a short unit/meaning. Sweep
+   `configs/`, `scripts/`, `epf/`, `run.py`; move anything worth keeping to the docs.
+
+**Decisions 2026-10-14 (Guillermo):**
+- **Autumn DST:** accepted — E1 serves the 7 quarters with no `PowerSystemRightNow` row
+  (2026-10-25 00:30–02:00 UTC). No bridge.
+- **Decision 5:** option A (`forecasts.duckdb` on the volume, ATTACHed) approved — on its
+  own branch, after the frontend work is merged. Not mixed with T8.
+
+**T8 done (on `battery-front-implementation`, uncommitted):** nav section *Balancing &
+battery* with `app/views/imbalance.py` (served / E2 / E1 forecast vs realised with the
+P5–P95 and P25–P75 bands and DA spot; KPIs MAE, MAE of spot, band coverage, quarters
+per source; source strip coloured E2/E1/spot with the fallback reason on hover; the
+latest drift row) and `app/views/battery.py` (revenue = 0.25 h × net MW × realised
+imbalance price on settled quarters; energy in/out, budget left, idle and missing
+quarters; net MW and SoC/budget charts; quarter table; daily revenue over 30 days).
+Read-only, DK1 only. Test: `tests/test_live_pages.py` (suite 158). Smoke-rendered on
+the dev DB and both DST simulation DBs. Not yet viewed in a browser by Guillermo.
+
+**Log cleanup done (priority 2, uncommitted, same branch).** Inventory: ~2,000 lines a
+day, ~110 useful; every `logging` line on stderr, so Railway filed INFO as `error`.
+Decisions (Guillermo): JSON lines on stdout; one summary line per step is enough.
+Now: one line per quarter (WARNING on fallback/idle as before), one per fitted model
+with its duration, ~8 for the daily job (`ENTSO-E: +N rows in X min`, `Weather
+forecast/actuals: +N rows`, `Fuel & carbon: +N rows`, `Artifact …`, one per model,
+`Daily update complete`). Download failures stay WARNING, one per failed chunk.
+`epf.logs.setup_logging` (stdout, JSON on Railway, `epf` at WARNING,
+`EPF_LOG_LEVEL=DEBUG` for detail); the data layer's `print`s are `logging` calls;
+`add_*` return their row counts; the LightGBM "Overriding the parameters from
+Reference Dataset" warning fixed at the source (`two_stage._split`: the validation
+Dataset gets the training Dataset's params); the operational subprocess silences the
+harness's expected "test target entirely NaN" warning. Also fixed: the settled-prices
+line named tomorrow by its UTC start date (a day early). Test: `tests/test_logs.py`.
+
+**Railway logs read 2026-10-14 ~10:45 UTC:**
+- Drift rows exist: 10-13 `warn: down -24.5 pp; at +14.9 pp` (0 served), 10-14
+  `warn: down -26.1 pp; at +12.2 pp; up +13.9 pp` (11 served). The regime mix of the
+  last 7 days is far from the training sample — fits the drift study; revisit with
+  October's data.
+- The ENTSO-E token was still printed at 09:06 and 09:31 UTC (urllib3 retry warnings):
+  `prod` runs without `0424398`. Rotate the token **after** that deploy.
+- Railway tags every stderr line `severity: error`, INFO quarter lines included — fixed
+  by the log cleanup below.
+- Midnight-reset check: still pending (first normal night is 2026-10-14 22:00 UTC).
 
 **Open:**
-- Checks still pending: battery reset at local midnight on a normal night (2026-10-14
-  22:00 UTC — first quarter of the day plans from SoC 1.0 MWh, budget 2.0); first
-  `imbalance_drift` row (DB-side; not readable from outside while the server holds the
-  file); volume space (`energy.duckdb.gz` / `.part` leftovers removed? — Guillermo, ssh `du`).
-- 2026-10-25 autumn DST: E2 has no row for 7 quarters (E1 serves) — accept or bridge.
-- Optional: rotate the ENTSO-E token (it reached the Railway logs before the fix).
+- Merge `battery-front-implementation` into `prod` and push (fixes + T8).
+- Checks: battery reset at local midnight 2026-10-14 22:00 UTC (SoC 1.0 MWh, budget 2.0);
+  volume space (`energy.duckdb.gz` / `.part` leftovers — Guillermo, ssh `du`).
+- Rotate the ENTSO-E token after the deploy.
+- Next: comment cleanup (priority 3), then decision 5 option A (own branch).
+- After the deploy: set an alert on `@level:warn` (quarter fallback) and `@level:error`.
 - Hardening not done: volume backups; an external alert keyed on the WARNING quarter line.
-- T8 (app pages), T9 (README caveats); decision 5 option A (proposed, not approved);
-  drift reassessment with October's data; optional git history purge; delete the ~10 GB
-  local scratch in `data/database_dev/` (`railway_upload/`, `railway_1013*.duckdb`).
+- T9 (README caveats); drift reassessment with October's data; optional git history
+  purge; delete the ~10 GB local scratch in `data/database_dev/` (`railway_upload/`,
+  `railway_1013*.duckdb`).
 
 ## 2026-10-14 session log (first live night)
 

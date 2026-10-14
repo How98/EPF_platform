@@ -10,6 +10,7 @@ in UTC; `end_date` is exclusive, like every other downloader here.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import NamedTuple
@@ -17,6 +18,8 @@ from typing import NamedTuple
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter, Retry
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "EDS_DATASETS",
@@ -116,7 +119,7 @@ def _get(name: str, params: dict) -> list[dict]:
             return resp.json()["records"]
         m = re.search(r"(\d+) seconds", resp.text)
         wait = int(m.group(1)) + 5 if m else 300
-        print(f"    rate limited, waiting {wait}s ...")
+        LOG.warning("Energinet %s rate limited, waiting %d s", name, wait)
         time.sleep(wait)
     raise RuntimeError("still rate limited after 3 attempts")
 
@@ -150,13 +153,13 @@ def download_dataset(name: str, start_date: str, end_date: str,
                   "timezone": "UTC", "limit": 0}
         if ds.region is None:
             params["filter"] = json.dumps({"PriceArea": list(regions)})
-        print(f"    {name}  {cur:%Y-%m-%d}..{nxt:%Y-%m-%d}")
+        LOG.debug("%s  %s..%s", name, f"{cur:%Y-%m-%d}", f"{nxt:%Y-%m-%d}")
         try:
             df = parse_records(name, _get(name, params))
-            print(f"      -> {len(df):,} rows")
+            LOG.debug("  -> %s rows", f"{len(df):,}")
             frames.append(df)
         except (requests.RequestException, RuntimeError, KeyError, ValueError) as e:
-            print(f"  [ERROR] energinet {name} {cur:%Y-%m-%d}..{nxt:%Y-%m-%d}: {e}")
+            LOG.warning("Energinet %s %s..%s: %s", name, f"{cur:%Y-%m-%d}", f"{nxt:%Y-%m-%d}", e)
         cur = nxt
     return pd.concat(frames, ignore_index=True) if frames else empty
 
@@ -168,6 +171,6 @@ def download_energinet(start_date: str, end_date: str,
     `end_date` is exclusive."""
     frames = {}
     for name in datasets or list(EDS_DATASETS):
-        print(f"  Downloading Energinet {name} -> {EDS_DATASETS[name].table} ...")
+        LOG.debug("Downloading Energinet %s -> %s", name, EDS_DATASETS[name].table)
         frames[name] = download_dataset(name, start_date, end_date, regions)
     return frames

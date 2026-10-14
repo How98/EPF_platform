@@ -24,13 +24,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 
 from epf import DB_PATH, FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
-from epf.battery import delivery_day
+from epf.battery import LOCAL_TZ, delivery_day
 from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather
 from epf.data.entsoe import ZONE_LABELS, ReportConfig, load_api_token
 from epf.features import (
@@ -45,6 +46,7 @@ from epf.features import (
 # what the artifact actually consumes.
 from epf.features.build_features import (_assemble_lag_spec, _expand_column_globs,
                                           trailing_carry_hours)
+from epf.logs import setup_logging
 
 LOG = logging.getLogger("daily_update")
 
@@ -69,10 +71,11 @@ def refresh_database(days_back: int = 7) -> None:
             LOG.warning("ENTSO-E skipped (no token): %s", exc)
             token = None
         if token:
-            LOG.info("ENTSO-E: all reports, all zones")
-            add_entsoe_reports(con, ReportConfig(
+            t0 = time.monotonic()
+            n = add_entsoe_reports(con, ReportConfig(
                 api_token=token, zones=tuple(ZONE_LABELS.values()),
                 period_start=start.isoformat(), period_end=end.isoformat()))
+            LOG.info("ENTSO-E: +%d rows in %.0f min", n, (time.monotonic() - t0) / 60)
 
         # Open-Meteo's end date is INCLUSIVE; every other window here is exclusive.
         wx_end = end - dt.timedelta(days=1)
@@ -81,11 +84,10 @@ def refresh_database(days_back: int = 7) -> None:
             # allowed range") and that aborted the whole refresh; the forecast
             # endpoint needs tomorrow. Clamp actuals, leave forecast alone.
             src_end = min(wx_end, today) if source == "actuals" else wx_end
-            LOG.info("Weather: %s (through %s)", source, src_end)
-            add_weather(con, start.isoformat(), src_end.isoformat(), source=source)
+            n = add_weather(con, start.isoformat(), src_end.isoformat(), source=source)
+            LOG.info("Weather %s: +%d rows through %s", source, n, src_end)
 
-        LOG.info("Fuel & carbon")
-        add_fuel_prices(con, start.isoformat(), end.isoformat())
+        LOG.info("Fuel & carbon: +%d rows", add_fuel_prices(con, start.isoformat(), end.isoformat()))
 
 
 def refresh_prices() -> bool:
@@ -99,10 +101,9 @@ def refresh_prices() -> bool:
     and the battery need it from local midnight on; without it every quarter falls
     back until the next morning's run (2026-10-14: 49 quarters lost)."""
     today = dt.date.today()
-    LOG.info("Settled prices: %s .. %s (end exclusive)", today, today + dt.timedelta(days=2))
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
     with duckdb.connect(str(DB_PATH)) as con:
-        add_entsoe_reports(con, ReportConfig(
+        added = add_entsoe_reports(con, ReportConfig(
             api_token=load_api_token(), zones=tuple(ZONE_LABELS.values()),
             period_start=today.isoformat(),
             period_end=(today + dt.timedelta(days=2)).isoformat()),
@@ -111,8 +112,9 @@ def refresh_prices() -> bool:
             AND timestamp_utc >= ? AND timestamp_utc < ? AND price_eur_mwh IS NOT NULL""",
             [day, end]).fetchone()[0]
     expected = (end - day) // pd.Timedelta(minutes=15)
-    if n < expected:
-        LOG.warning("DK1 day-ahead for %s: %d of %d quarters priced.", day.date(), n, expected)
+    (LOG.info if n >= expected else LOG.warning)(
+        "Settled prices: +%d rows; DK1 %s: %d of %d quarters priced.",
+        added, day.tz_convert(LOCAL_TZ).date(), n, expected)
     return n >= expected
 
 
@@ -122,8 +124,7 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
     cfg = FeatureConfig.from_yaml(config_path)
     spec = ViewSpec.from_yaml(config_path)
 
-    LOG.info("Rebuilding view for %s", spec.region)
-    LOG.info("View rows: %d", build_feature_view(spec))
+    LOG.debug("View rows for %s: %d", spec.region, build_feature_view(spec))
 
     df = build_feature_frame(cfg, spec, forward_until=next_day_end(spec))
     out = FEATURES_DIR / cfg.output_path.name
@@ -132,7 +133,7 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
 
     n_forward = int(df[cfg.target_col].isna().sum())
     LOG.info("Artifact %s: %d rows, %d forward hours, through %s",
-             out, len(df), n_forward, df.index.max())
+             out.name, len(df), n_forward, df.index.max())
     if df.attrs["forward_dropped"]:
         LOG.warning("DEGRADED forecast: built without %s",
                     ", ".join(df.attrs["forward_dropped"]))
@@ -339,7 +340,7 @@ def run_models(models: list[str], residual_models: list[str]) -> None:
         cmd = [sys.executable, "-m", "scripts.operational_forecast", "--model", name]
         if name in residual_models:
             cmd.append("--residual")
-        LOG.info("Forecasting: %s", name)
+        LOG.debug("Forecasting: %s", name)
         proc = subprocess.run(cmd, cwd=PROJECT_ROOT)
         if proc.returncode != 0:
             # One model failing must not cost the others — a torch OOM should not
@@ -423,15 +424,11 @@ def main(argv: list[str] | None = None) -> int:
                         "artifact short of tomorrow, re-forecast if it now reaches further.")
     p.add_argument("--skip-download", action="store_true",
                    help="Rebuild and forecast from the database as it stands.")
-    p.add_argument("--log-level", default="INFO",
-                   choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    p.add_argument("--log-level", default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+                   help="Default: EPF_LOG_LEVEL, else INFO.")
     args = p.parse_args(argv)
 
-    logging.basicConfig(
-        level=getattr(logging, args.log_level),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    setup_logging(args.log_level)
     try:
         if args.prices_only:
             refresh_prices()
@@ -452,7 +449,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except Exception as exc:                          # noqa: BLE001 - CLI boundary
         LOG.exception("Daily update failed: %s", exc)
-        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
 

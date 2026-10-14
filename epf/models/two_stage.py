@@ -92,10 +92,11 @@ class TwoStageForecaster:
         if p.get("recency_half_life_days"):
             age = (X.index[-1] - X.index[:-n_val]) / pd.Timedelta(days=1)
             w = 0.5 ** (np.asarray(age, dtype=float) / p["recency_half_life_days"])
-        # feature_pre_filter off: search trials reuse the Dataset with varying min_data_in_leaf
-        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val], weight=w,
-                         params={"feature_pre_filter": False})
-        return tr, lgb.Dataset(X.iloc[-n_val:], label=y[-n_val:], reference=tr)
+        # feature_pre_filter off: search trials reuse the Dataset with varying min_data_in_leaf.
+        # The validation set carries the same params, or LightGBM warns at every fit.
+        ds = {"feature_pre_filter": False}
+        tr = lgb.Dataset(X.iloc[:-n_val], label=y[:-n_val], weight=w, params=ds)
+        return tr, lgb.Dataset(X.iloc[-n_val:], label=y[-n_val:], reference=tr, params=ds)
 
     def _train(self, params: dict, X: pd.DataFrame, y: np.ndarray,
                data: tuple[lgb.Dataset, lgb.Dataset] | None = None) -> lgb.Booster:

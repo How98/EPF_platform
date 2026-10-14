@@ -5,10 +5,6 @@ torch/LightGBM/XGBoost (~800 MB resident) into the web process, which is exactly
 what the deployment's subprocess model exists to avoid.
 """
 
-import contextlib
-import logging
-import sys
-
 import pandas as pd
 import streamlit as st
 
@@ -21,23 +17,6 @@ st.title("Run a forecast")
 def artifact_bounds(path: str) -> tuple[pd.Timestamp, pd.Timestamp]:
     idx = pd.read_parquet(path, columns=[]).index
     return idx.min(), idx.max()
-
-
-@contextlib.contextmanager
-def stream_logs(placeholder):
-    """live_log + a root-logger handler so harness INFO logs stream into the page."""
-    with live_log(placeholder):
-        handler = logging.StreamHandler(sys.stdout)  # sys.stdout is the live writer here
-        handler.setFormatter(logging.Formatter("%(asctime)s %(name)s: %(message)s", "%H:%M:%S"))
-        root = logging.getLogger()
-        old_level = root.level
-        root.addHandler(handler)
-        root.setLevel(logging.INFO)
-        try:
-            yield
-        finally:
-            root.removeHandler(handler)
-            root.setLevel(old_level)
 
 
 if READONLY:
@@ -103,7 +82,7 @@ if st.button("Run forecast", type="primary"):
     cfg["walk_forward"]["test_end"] = str(min(pd.Timestamp(test_end) + pd.Timedelta(hours=23), hi.tz_localize(None)))
 
     log_box = st.empty()
-    with st.spinner("Running walk-forward evaluation…"), stream_logs(log_box):
+    with st.spinner("Running walk-forward evaluation…"), live_log(log_box):
         result, out_dir = run_from_config(cfg)
 
     # Rerun so the freshly written run shows up in the Analyse tab

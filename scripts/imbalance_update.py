@@ -30,6 +30,7 @@ from epf.data.database import WRITE_LOCK, _insert_df, add_energinet
 from epf.data.energinet import EDS_DATASETS, download_energinet
 from epf.evaluation.runner import quantile_column
 from epf.features.imbalance import ImbalanceConfig, build_imbalance_frame, write_artifact
+from epf.logs import setup_logging
 from scripts.recalibrate_quantiles import pit_tau, pit_values, read_at_levels
 
 LOG = logging.getLogger("imbalance_update")
@@ -145,7 +146,7 @@ def refresh_balancing(now: pd.Timestamp | None = None, db_path: Path | str = DB_
     db_path = Path(db_path)
     now = pd.Timestamp.now(tz="UTC") if now is None else now
     start, end = fetch_window(now, _last_stored(db_path))
-    LOG.info("Balancing feeds %s .. %s (end exclusive)", start, end)
+    LOG.debug("Balancing feeds %s .. %s (end exclusive)", start, end)
     # Network time outside the lock; download errors are logged per chunk and skipped.
     frames = download_energinet(f"{start:%Y-%m-%dT%H:%M}", f"{end:%Y-%m-%dT%H:%M}",
                                 datasets=list(LIVE_DATASETS), regions=(REGION,))
@@ -185,7 +186,7 @@ def build_tails(now: pd.Timestamp | None = None, db_path: Path | str = DB_PATH,
                                        since=now - pd.Timedelta(days=tail_days))
             write_artifact(df, tail_path(name))
             out[name] = df.index.max() if len(df) else None
-            LOG.info("Tail %s: %d rows through %s", name, len(df), out[name])
+            LOG.debug("Tail %s: %d rows through %s", name, len(df), out[name])
         except Exception:
             LOG.exception("Tail %s: build failed.", name)
             out[name] = None
@@ -203,8 +204,8 @@ def run_predict(target: pd.Timestamp) -> pd.DataFrame:
         out = pd.read_parquet(PREDICTION)
         if not (out["target_utc"] == target).all():
             raise ValueError(f"prediction file is for {out['target_utc'].iloc[0]}")
-        if proc.returncode:
-            LOG.warning("predict exited %d", proc.returncode)
+        if proc.returncode:   # no model served; the quarter line says why
+            LOG.debug("predict exited %d", proc.returncode)
         return out
     except Exception as exc:                              # noqa: BLE001 - becomes a status
         LOG.exception("Predict subprocess failed for %s.", target)
@@ -444,9 +445,7 @@ def run_quarter(now: pd.Timestamp | None = None, db_path: Path | str = DB_PATH) 
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        datefmt="%Y-%m-%d %H:%M:%S")
+    setup_logging()
     if sys.argv[1:] == ["--seed-backtest"]:
         seed_log_from_backtest()
         return 0

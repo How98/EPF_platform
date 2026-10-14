@@ -27,6 +27,7 @@ import logging
 import os
 import pickle
 import sys
+import time
 
 import numpy as np
 import pandas as pd
@@ -35,6 +36,7 @@ from epf import PROJECT_ROOT
 from epf.evaluation.orchestrate import build_walk_forward_config, instantiate_model, load_full_config
 from epf.evaluation.runner import _distribution_columns
 from epf.features.imbalance import splice_artifact, write_artifact
+from epf.logs import setup_logging
 from epf.models.two_stage import AT, DOWN, UP, regimes
 from scripts.imbalance_update import ARTIFACT_CONFIGS, LIVE_DIR, PREDICTION, artifact_path, tail_path
 
@@ -64,6 +66,7 @@ def model_path(name: str):
 
 def fit(name: str, day: pd.Timestamp) -> dict:
     """Fit on every row before `day` with a published target; save atomically."""
+    t0 = time.monotonic()
     cfg = model_config(name)
     df = pd.read_parquet(artifact_path(name))
     target = cfg["artifact"]["target_col"]
@@ -89,8 +92,8 @@ def fit(name: str, day: pd.Timestamp) -> dict:
     side = {"day": str(day), "trained_through": str(meta["trained_through"]), "n_rows": meta["n_rows"],
             "shares": {k: float(np.mean(r == v)) for k, v in (("down", DOWN), ("at", AT), ("up", UP))}}
     model_path(name).with_suffix(".json").write_text(json.dumps(side, indent=1))
-    LOG.info("Fitted %s for %s: %d rows through %s", name, day.date(), meta["n_rows"],
-             meta["trained_through"])
+    LOG.info("Fitted %s for %s: %d rows through %s in %.0f s", name, day.date(), meta["n_rows"],
+             meta["trained_through"], time.monotonic() - t0)
     return meta
 
 
@@ -158,9 +161,7 @@ def _utc(s: str) -> pd.Timestamp:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        datefmt="%Y-%m-%d %H:%M:%S")
+    setup_logging()
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("cmd", choices=["fit", "predict", "parity"])
     p.add_argument("--day", type=_utc, default=pd.Timestamp.now(tz="UTC").floor("D"))

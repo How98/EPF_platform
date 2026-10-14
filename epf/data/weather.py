@@ -6,6 +6,7 @@ Sampling points come from configs/weather_config.yaml. `source` selects the endp
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ import yaml
 from requests.adapters import HTTPAdapter, Retry
 
 from epf import PROJECT_ROOT
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "WeatherPoint",
@@ -102,7 +105,7 @@ def download_point(point: WeatherPoint, start_date: str, end_date: str,
     under the source's API name but stored under the point's configured name.
     """
     if not point.variables:
-        print(f"  [skip] {point.region}/{point.name}: no variables configured")
+        LOG.debug("%s/%s: no variables configured", point.region, point.name)
         return pd.DataFrame()
 
     aliases = SOURCE_VAR_ALIASES.get(source, {})
@@ -123,11 +126,11 @@ def download_point(point: WeatherPoint, start_date: str, end_date: str,
         response.raise_for_status()
         data = response.json()
     except requests.exceptions.RequestException as e:
-        print(f"  [ERROR] {point.region}/{point.name}: {e}")
+        LOG.warning("Weather %s/%s: %s", point.region, point.name, e)
         return pd.DataFrame()
 
     if not data or "hourly" not in data:
-        print(f"  [ERROR] {point.region}/{point.name}: no 'hourly' key in response")
+        LOG.warning("Weather %s/%s: no 'hourly' key in response", point.region, point.name)
         return pd.DataFrame()
 
     hourly = data["hourly"]
@@ -164,7 +167,7 @@ def _download_points(points: list[WeatherPoint], start_date: str, end_date: str,
                      delay: float, source: str = "forecast") -> pd.DataFrame:
     frames = []
     for point in points:
-        print(f"  Downloading {point.region}/{point.name} ...")
+        LOG.debug("Downloading %s/%s", point.region, point.name)
         df = download_point(point, start_date, end_date, source=source)
         if not df.empty:
             frames.append(df)

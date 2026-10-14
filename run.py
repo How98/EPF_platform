@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from epf import PROJECT_ROOT, READONLY
+from epf.logs import setup_logging
 
 LOG = logging.getLogger("run")
 
@@ -95,7 +96,7 @@ def _fit_if_due(before: datetime) -> None:
     wait = (due - datetime.now(timezone.utc)).total_seconds()
     if wait > 0:
         time.sleep(wait)
-    LOG.info("Imbalance models: daily fit (last %s).", fitted)
+    LOG.debug("Imbalance models: daily fit (last %s).", fitted)
     try:
         proc = subprocess.run([sys.executable, "-m", "scripts.imbalance_live", "fit"],
                               cwd=PROJECT_ROOT, timeout=1800)
@@ -189,11 +190,7 @@ def _scheduler(hour_utc: int, retry_minutes: int) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    setup_logging()
 
     if _truthy("EPF_DISABLE_SCHEDULER"):
         LOG.warning("Scheduler disabled (EPF_DISABLE_SCHEDULER); serving only.")

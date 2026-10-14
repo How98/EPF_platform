@@ -6,6 +6,7 @@ Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from pathlib import Path
@@ -24,6 +25,8 @@ from epf.data.entsoe import (
 from epf.data.weather import WEATHER_COLUMNS, download_all_weather
 from epf.data.fuel import FUEL_COLUMNS, download_fuel_prices
 from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, download_energinet
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "create_database",
@@ -422,7 +425,7 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
                        config: ReportConfig | None = None,
                        reports: dict[str, pd.DataFrame] | None = None,
                        only: list[str] | None = None,
-                       overwrite: bool = False) -> None:
+                       overwrite: bool = False) -> int:
     """Download ENTSO-E reports and insert them. `only` restricts to specific
     report names; `reports` supplies pre-downloaded frames instead of the API.
     overwrite=True replaces stored values with the downloaded ones — needed to
@@ -437,7 +440,7 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
         else:
             reports = {}
             for name in only:
-                print(f"\n=== {name} ===")
+                LOG.debug("=== %s ===", name)
                 if name in ZONE_REPORTS:
                     reports[name] = download_zone_report(name, config)
                 elif name in BORDER_REPORTS:
@@ -447,16 +450,20 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
     elif only is not None:
         reports = {k: v for k, v in reports.items() if k in only}
 
+    total = 0
     for name, df in reports.items():
         normalizer, pk_cols = REPORT_SPECS[name]
         ndf = normalizer(df) if not df.empty else df
         added = _insert_df(con, name, ndf, pk_cols, overwrite=overwrite)
-        print(f"  {name:32s} +{added:,} rows")
+        LOG.debug("%-32s +%s rows", name, f"{added:,}")
+        total += added
         if name == "day_ahead_prices" and not df.empty:
             other = "day_ahead_prices_other_sequences"
             added = _insert_df(con, other, _norm_other_sequences(df),
                                ["timestamp_utc", "region", "sequence"], overwrite=overwrite)
-            print(f"  {other:32s} +{added:,} rows")
+            LOG.debug("%-32s +%s rows", other, f"{added:,}")
+            total += added
+    return total
 
 
 def replace_day_ahead_prices(con: duckdb.DuckDBPyConnection, fresh: pd.DataFrame) -> None:
@@ -485,7 +492,7 @@ def replace_day_ahead_prices(con: duckdb.DuckDBPyConnection, fresh: pd.DataFrame
                   AND ({keys}) NOT IN (SELECT {keys} FROM _keep)""", [zone]).fetchone()[0]
             con.unregister("_days")
             con.unregister("_keep")
-            print(f"  {zone} {table}: removed {n:,} rows the source does not publish")
+            LOG.debug("%s %s: removed %s rows the source does not publish", zone, table, f"{n:,}")
         add_entsoe_reports(con, reports={"day_ahead_prices": df}, overwrite=True)
         con.execute("COMMIT")
 
@@ -493,7 +500,7 @@ def replace_day_ahead_prices(con: duckdb.DuckDBPyConnection, fresh: pd.DataFrame
 def add_weather(con: duckdb.DuckDBPyConnection,
                 start_date: str | None = None, end_date: str | None = None,
                 weather_df: pd.DataFrame | None = None,
-                source: str = "forecast", **download_kwargs) -> None:
+                source: str = "forecast", **download_kwargs) -> int:
     """Download Open-Meteo weather (or use a pre-downloaded `weather_df`) and insert it.
 
     source="forecast" → historical-forecast API into weather_forecast;
@@ -507,13 +514,14 @@ def add_weather(con: duckdb.DuckDBPyConnection,
 
     added = _insert_df(con, table, weather_df[WEATHER_COLUMNS],
                        ["timestamp_utc", "region", "point"])
-    print(f"  {table:32s} +{added:,} rows")
+    LOG.debug("%-32s +%s rows", table, f"{added:,}")
+    return added
 
 
 def add_fuel_prices(con: duckdb.DuckDBPyConnection,
                     start_date: str | None = None, end_date: str | None = None,
                     fuel_df: pd.DataFrame | None = None,
-                    series: list[str] | None = None) -> None:
+                    series: list[str] | None = None) -> int:
     """Download daily fuel/carbon prices from Yahoo Finance (or use a
     pre-downloaded `fuel_df`) and insert them. `end_date` is exclusive."""
     con.execute(FUEL_TABLE_SQL)  # DBs created before the fuel schema
@@ -524,14 +532,15 @@ def add_fuel_prices(con: duckdb.DuckDBPyConnection,
 
     added = _insert_df(con, "fuel_prices", fuel_df[FUEL_COLUMNS],
                        ["timestamp_utc", "series"])
-    print(f"  {'fuel_prices':32s} +{added:,} rows")
+    LOG.debug("%-32s +%s rows", "fuel_prices", f"{added:,}")
+    return added
 
 
 def add_energinet(con: duckdb.DuckDBPyConnection,
                   start_date: str | None = None, end_date: str | None = None,
                   frames: dict[str, pd.DataFrame] | None = None,
                   datasets: list[str] | None = None,
-                  regions: tuple[str, ...] = EDS_REGIONS) -> None:
+                  regions: tuple[str, ...] = EDS_REGIONS) -> int:
     """Download Energinet balancing datasets (or use pre-downloaded `frames`,
     {dataset name: tidy DataFrame}) and insert each into its own table.
     `end_date` is exclusive."""
@@ -541,10 +550,13 @@ def add_energinet(con: duckdb.DuckDBPyConnection,
             raise ValueError("Provide start_date/end_date or pre-downloaded frames.")
         frames = download_energinet(start_date, end_date, datasets=datasets, regions=regions)
 
+    total = 0
     for name, df in frames.items():
         table = EDS_DATASETS[name].table
         added = _insert_df(con, table, df, ["timestamp_utc", "region"])
-        print(f"  {table:32s} +{added:,} rows")
+        LOG.debug("%-32s +%s rows", table, f"{added:,}")
+        total += added
+    return total
 
 
 def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:

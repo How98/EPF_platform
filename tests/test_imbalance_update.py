@@ -249,7 +249,7 @@ def test_refresh_prices_reports_tomorrow_dk1_coverage(tmp_path, monkeypatch):
     create_database(db).close()
     monkeypatch.setattr(du, "DB_PATH", db)
     monkeypatch.setattr(du, "load_api_token", lambda: "x")
-    monkeypatch.setattr(du, "add_entsoe_reports", lambda *a, **k: None)
+    monkeypatch.setattr(du, "add_entsoe_reports", lambda *a, **k: 0)
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
     grid = pd.date_range(day, end, freq="15min", inclusive="left")
     with duckdb.connect(str(db)) as con:

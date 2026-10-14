@@ -359,6 +359,11 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   tabs of the old Forecasts page, now Operations pages (dev-only; `run_forecast` pulls
   torch/LightGBM/XGBoost into the web process, which the deployment's subprocess model
   exists to avoid).
+- **`app/views/imbalance.py`** / **`app/views/battery.py`** — the *Balancing & battery*
+  section (2026-10-14): the live job's served imbalance forecast vs the realised price,
+  and the simulated battery's dispatch and revenue. Read the live tables
+  (`imbalance_forecasts`, `battery_dispatch`, `imbalance_drift`) joined with
+  `imbalance_prices`; DK1 only. Details in `docs/imbalance-battery-project.md` (T8).
 - **`app/views/overview.py`** — per-table row counts. Was the landing page; demoted to
   *System → Platform status* now that the forecast is the front door.
 - **`app/views/operations.py`** — create/empty/delete the DB; download ENTSO-E, weather and
@@ -610,6 +615,16 @@ in ~4.7 GB of unusable CUDA), `.python-version` (3.14), `railway.json`,
 **Changed:** every writable path is now env-overridable onto one volume (`EPF_DB_PATH`,
 `EPF_RESULTS_DIR`, `EPF_FEATURES_DIR`, `EPF_OPERATIONAL_DIR`, `EPF_PARAM_STORE`);
 `EPF_READONLY=1` hides the Data Manager and the in-app forecast runner.
+
+**Logging (2026-10-14).** The service processes (`run.py` and the subprocesses it
+starts) call `epf.logs.setup_logging`: records go to **stdout** (Railway marks every
+stderr line as an error), as one JSON line `{"level", "message"}` when
+`RAILWAY_ENVIRONMENT_ID` is set, so Railway shows the real level and an alert can filter
+on `@level:warn` / `@level:error`. The scripts write one line per step (one per quarter,
+one per fitted model, ~8 for the daily job); the `epf` library logs at WARNING only, so
+download progress and `+N rows` lines are DEBUG. `EPF_LOG_LEVEL=DEBUG` brings all of it
+back. The Data Manager's live view (`epf.ui.live_log`) turns `epf.data` up to DEBUG for
+its own duration, so its progress stream is unchanged.
 
 **The spine now carries unpriced hours.** `feature_view.py` was price-keyed, so an hour
 with no published price produced no row at all and a day-ahead forecast had nothing to

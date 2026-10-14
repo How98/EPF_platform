@@ -125,6 +125,7 @@ _session.mount("https://", HTTPAdapter(max_retries=Retry(
 # urllib3's retry warnings print the full URL, token included (seen in the Railway
 # logs 2026-10-14); the final error still surfaces, token masked, via _request_with_retry.
 logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
+LOG = logging.getLogger(__name__)
 
 
 def load_api_token(env_path: Path | None = None) -> str:
@@ -327,7 +328,7 @@ def parse_xml_bytes(content: bytes) -> pd.DataFrame:
                     all_series[col_name] = series
 
     if not all_series:
-        print("  WARNING: No time series found in API response")
+        LOG.debug("No time series found in API response")
         return pd.DataFrame()
 
     # Dedup before joining — A75 can repeat timestamps across TimeSeries of one PSR type.
@@ -423,15 +424,15 @@ def _download_period(params_base: dict, config: ReportConfig, ctx: str) -> pd.Da
     chunks = _period_chunks(start, end)
     frames = []
     for i, (period_start, period_end) in enumerate(chunks, 1):
-        print(f"    {ctx}  {period_start[:8]}-{period_end[:8]}  (chunk {i}/{len(chunks)})")
+        LOG.debug("%s  %s-%s  (chunk %d/%d)", ctx, period_start[:8], period_end[:8], i, len(chunks))
         params = {**params_base, "periodStart": period_start, "periodEnd": period_end}
         try:
             df = parse_xml_bytes(_request_with_retry(params, config.api_token))
             frames.append(df)
             if not df.empty:
-                print(f"      -> {len(df):,} rows")
+                LOG.debug("  -> %s rows", f"{len(df):,}")
         except Exception as e:
-            print(f"  [error] {ctx} {period_start}-{period_end}: {e}")
+            LOG.warning("ENTSO-E %s %s-%s: %s", ctx, period_start, period_end, e)
     frames = [f for f in frames if not f.empty]
     if not frames:
         return pd.DataFrame()
@@ -454,8 +455,8 @@ def _tag_cross_border(df: pd.DataFrame, from_label: str, to_label: str, value_co
     df = df.reset_index()          # timestamp_utc index -> column
     data_cols = [c for c in df.columns if c != "timestamp_utc"]
     if len(data_cols) > 1:
-        print(f"  [warn] {from_label}->{to_label}: {len(data_cols)} value columns, "
-              f"using {data_cols[0]!r}")
+        LOG.warning("%s->%s: %d value columns, using %r", from_label, to_label,
+                    len(data_cols), data_cols[0])
     df = df[["timestamp_utc", data_cols[0]]].rename(columns={data_cols[0]: value_col})
     df.insert(1, "from_region", from_label)
     df.insert(2, "to_region", to_label)
@@ -494,9 +495,9 @@ def download_all_reports(config: ReportConfig) -> dict[str, pd.DataFrame]:
     """Download every database report. Returns {report_name: DataFrame}."""
     frames: dict[str, pd.DataFrame] = {}
     for name in ZONE_REPORTS:
-        print(f"\n=== {name} ===")
+        LOG.debug("=== %s ===", name)
         frames[name] = download_zone_report(name, config)
     for name in BORDER_REPORTS:
-        print(f"\n=== {name} ===")
+        LOG.debug("=== %s ===", name)
         frames[name] = download_border_report(name, config)
     return frames
