@@ -631,6 +631,10 @@ join forecasts with prices. Every table carries `region`; no zone is hardcoded.
   open the DB, so it still writes `<model>_<run_id>/` under `EPF_OPERATIONAL_DIR` (now
   with `region` in its metadata); `daily_update.store_runs` loads each folder in one
   transaction and deletes it. History is kept; `EPF_OPERATIONAL_KEEP_DAYS` is gone.
+  The Day-ahead page takes each hour from the first run that forecast it
+  (`latest_da_forecast`), i.e. as published before its auction. Taking the newest run
+  dropped a CEST day's 00:00–01:00 once the next day's run was out: a run's trailing
+  day starts at UTC midnight (fixed 2026-10-14).
 - Boot migration (`run._migrate_forecasts`, idempotent): the four imbalance tables are
   copied with the region, counts checked, then dropped from the market DB (DuckDB lets a
   transaction write to one file only, so copy and drop are two steps); leftover run

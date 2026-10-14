@@ -144,6 +144,25 @@ def _store_run(tmp_path, model, day, frame, region="DK1"):
     assert not run.exists()
 
 
+def test_local_day_keeps_its_first_hours_after_the_next_run(tmp_path):
+    """A daily run covers [UTC midnight - 1 day, its delivery day's last hour], so the
+    next run lacks a CEST day's 00:00-01:00 (22:00-23:00 UTC the day before). Each
+    hour must come from the first run that published it."""
+    from epf.data.forecasts import connect, latest_da_forecast
+
+    day = dt.date(2026, 10, 14)
+    for run_day, value in ((day, 60.0), (day + dt.timedelta(days=1), 70.0)):
+        idx = pd.date_range(pd.Timestamp(run_day, tz="UTC") - pd.Timedelta(days=1),
+                            pd.Timestamp(run_day, tz="UTC") + pd.Timedelta(hours=21), freq="h")
+        _store_run(tmp_path, "lear", run_day, pd.DataFrame({"y_pred": value}, index=idx))
+
+    start = pd.Timestamp(day, tz=shell.MARKET_TZ).tz_convert("UTC")
+    with connect(tmp_path / "t.duckdb") as con:
+        fc = latest_da_forecast(con, "DK1", ("lear",), start, start + pd.Timedelta(hours=24))
+    assert len(fc) == 24
+    assert (fc["y_pred"] == 60.0).all()  # as published before the auction, not re-run
+
+
 @pytest.mark.parametrize("kind, options, default, expected", [
     # the zones are the series -> the context bar's zone wins
     ("region", ["DK1", "DK2", "DE_LU"], None, ["DK1"]),

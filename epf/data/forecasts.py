@@ -135,21 +135,23 @@ def ingest_dir(con: duckdb.DuckDBPyConnection, root: Path,
 
 def latest_da_forecast(con: duckdb.DuckDBPyConnection, region: str, models: tuple[str, ...],
                        start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame | None:
-    """The newest stored run of these models with a forecast inside [start, end),
-    indexed by UTC time; attrs["degraded_without"] lists the inputs it ran without."""
+    """Each hour in [start, end) from the first stored run of these models that
+    forecast it, indexed by UTC time; attrs["degraded_without"] lists the inputs
+    those runs ran without. A later run's trailing day repeats hours already
+    published, and its UTC-day window misses the local day's first hours."""
     if not has_table(con, DA_RUNS):
         return None
     marks = ", ".join("?" * len(models))
-    run = con.execute(f"""SELECT model, run_id, degraded_without FROM {DA_RUNS} r
-        WHERE region = ? AND model IN ({marks}) AND EXISTS (
-            SELECT 1 FROM {DA_FORECASTS} f WHERE (f.region, f.model, f.run_id) = (r.region, r.model, r.run_id)
-              AND f.timestamp_utc >= ? AND f.timestamp_utc < ? AND f.y_pred IS NOT NULL)
-        ORDER BY run_id DESC, written_utc DESC LIMIT 1""", [region, *models, start, end]).fetchone()
-    if run is None:
+    df = con.execute(f"""SELECT f.* EXCLUDE (region, model), r.degraded_without
+        FROM {DA_FORECASTS} f JOIN {DA_RUNS} r USING (region, model, run_id)
+        WHERE region = ? AND model IN ({marks}) AND timestamp_utc >= ? AND timestamp_utc < ?
+          AND y_pred IS NOT NULL
+        QUALIFY row_number() OVER (PARTITION BY timestamp_utc ORDER BY run_id, written_utc) = 1
+        ORDER BY timestamp_utc""", [region, *models, start, end]).df()
+    if df.empty:
         return None
-    df = con.execute(f"""SELECT * EXCLUDE (region, model, run_id) FROM {DA_FORECASTS}
-        WHERE region = ? AND model = ? AND run_id = ? AND timestamp_utc >= ? AND timestamp_utc < ?
-          AND y_pred IS NOT NULL ORDER BY timestamp_utc""", [region, run[0], run[1], start, end]).df()
-    df = df.set_index(pd.to_datetime(df.pop("timestamp_utc"), utc=True)).dropna(axis=1, how="all")
-    df.attrs["degraded_without"] = list(run[2] or [])
+    degraded = sorted({c for cols in df.pop("degraded_without") for c in (cols if cols is not None else [])})
+    df = df.drop(columns="run_id").set_index(pd.to_datetime(df.pop("timestamp_utc"), utc=True))
+    df = df.dropna(axis=1, how="all")
+    df.attrs["degraded_without"] = degraded
     return df
