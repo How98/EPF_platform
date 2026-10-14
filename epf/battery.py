@@ -1,9 +1,9 @@
-"""Battery dispatch on the DK1 imbalance price (T6): MILP + rolling-horizon MPC.
+"""Battery dispatch on the DK1 imbalance price: MILP + rolling-horizon MPC.
 
-Imbalance only (D3): the battery holds no day-ahead position, so its whole net
+Imbalance only: the battery holds no day-ahead position, so its whole net
 injection is an imbalance, settled at the realised imbalance price.
 
-MPC (decided 2026-10-02): at q - h the battery knows the model's forecast for
+MPC: at q - h the battery knows the model's forecast for
 quarter q and the DA spot for q+1 .. end of day. It plans the rest of the day on
 those prices, commits only quarter q, and re-plans a quarter later. The realised
 price never enters a decision — `mpc_day` does not receive it; `settle` does.
@@ -11,9 +11,8 @@ price never enters a decision — `mpc_day` does not receive it; `settle` does.
 Every day starts and ends at `soc0` (the terminal constraint), so days are
 independent and the backtest parallelises over them. A day is the DA auction's
 LOCAL delivery day (92 / 96 / 100 quarters): its whole spot is published the day
-before (~12:45 CET), so every planning price is a real published one. With UTC days
-(until 2026-10-07) the last 4-8 quarters' spot was not yet published for decisions
-before ~11 UTC — a look-ahead in the backtest, and live there was nothing to plan on.
+before (~12:45 CET), so every planning price is a real published one; a UTC day's
+last 4-8 quarters are not published before ~11 UTC.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ def delivery_day(ts: pd.Timestamp) -> tuple[pd.Timestamp, pd.Timestamp]:
 
 @dataclass(frozen=True)
 class Battery:
-    """D6 defaults: 1 MW / 2 MWh, 90 % round trip, <= 1 cycle a day, half full."""
+    """Defaults: 1 MW / 2 MWh, 90 % round trip, <= 1 cycle a day, half full."""
     power_mw: float = 1.0
     energy_mwh: float = 2.0
     round_trip: float = 0.90

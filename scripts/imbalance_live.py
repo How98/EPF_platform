@@ -1,4 +1,4 @@
-"""Live imbalance models (T7 step 4): daily fit, per-quarter predict. A subprocess.
+"""Live imbalance models: daily fit, per-quarter predict. A subprocess.
 
     python -m scripts.imbalance_live fit [--day 2026-10-07]
     python -m scripts.imbalance_live predict --target "2026-10-07 10:15"
@@ -12,11 +12,11 @@ file (the server holds it). The server builds the artifact tails from the DB
 fit: one TwoStageForecaster per artifact on every row before `day` 00:00 UTC with a
 published target — the training set of the backtest's daily block, so a live
 forecast reproduces the backtest (`parity`). E2 reads the tuned store
-(EPF_PARAM_STORE); E1, the feed-gap fallback, is untuned (decided 2026-10-07).
+(EPF_PARAM_STORE); E1, the feed-gap fallback, is untuned.
 Models are replaced atomically; a failed fit leaves yesterday's serving.
 
 predict: both models on the target quarter -> LIVE_DIR/prediction.parquet, one row
-per model with a status. Choosing E2 -> E1 -> spot is the caller's (step 5).
+per model with a status. Choosing E2 -> E1 -> spot is the caller's.
 """
 
 from __future__ import annotations
@@ -50,10 +50,10 @@ def model_config(name: str) -> dict:
     cfg = load_full_config(EVAL_CONFIG, MODEL)
     params = cfg[MODEL]
     if name == "e1":
-        params.pop("tuning", None)      # fixed-param fallback (2026-10-07)
+        params.pop("tuning", None)      # fixed-param fallback
     # The config's 22 threads would oversubscribe a small container; results may
     # then differ from the backtest at rounding level. In a container os.cpu_count()
-    # is the host's cores, not the plan's vCPUs, hence the cap (2026-10-13).
+    # is the host's cores, not the plan's vCPUs, hence the cap.
     cap = int(os.environ.get("EPF_IMBALANCE_THREADS", 4))
     for stage in ("classifier", "regressor"):
         params[stage]["num_threads"] = min(params[stage].get("num_threads", 1), cap, os.cpu_count() or 1)
@@ -85,7 +85,7 @@ def fit(name: str, day: pd.Timestamp) -> dict:
     with open(tmp, "wb") as fh:
         pickle.dump((model, meta), fh)
     tmp.replace(model_path(name))
-    # Training-sample regime shares, for the server's drift check (step 9) — a small
+    # Training-sample regime shares, for the server's drift check — a small
     # JSON beside the model, so the server never reads the artifact or unpickles.
     p = cfg[MODEL]
     r = regimes((df.loc[rows, target] - df.loc[rows, p["spot_col"]]).to_numpy(float), p.get("tol", 0.01))

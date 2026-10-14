@@ -3,7 +3,6 @@
 Design follows Lago et al. (2021): recalibration, the four EPF metrics, DM tests.
 
 Import from the submodules directly (`from epf.evaluation.runner import ...`).
-This file deliberately re-exports nothing: the old `__all__` block pulled in
-matplotlib, scipy and statsmodels on any `import epf.evaluation`, and had no
-consumers.
+This file re-exports nothing on purpose: re-exports would pull matplotlib, scipy
+and statsmodels into any `import epf.evaluation`.
 """

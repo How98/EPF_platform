@@ -1,16 +1,7 @@
-# =============================================================================
-# DNN (Deep Feedforward Neural Network) config for DK1 day-ahead price forecasting.
-#
-# Walk-forward iteration boundaries are defined in configs/evaluation.yaml
-# and shared across models. This file holds only DNN-specific knobs.
-#
-# =============================================================================
+# DNN (feed-forward, per row) for the DK1 day-ahead price. The walk-forward window is
+# in evaluation.yaml. Why: docs/config-decisions.md#day-ahead-model-families.
 
-# tuning schedule
-# No fixed block schedule: retunes only when the test block enters a season
-# with no entry in the best-params store (configs/best_params.yaml); stored
-# seasons are reused without any search. Delete an entry in the app's
-# Hyperparameters tab to force a retune.
+# Searched when a test block enters a season with no entry in the best-params store.
 tuning:
   n_trials: 100
   sampler: tpe
@@ -19,7 +10,6 @@ tuning:
     method: tail_fraction
     fraction: 0.10
 
-# search space
 search_space:
   n_layers:
     distribution: int_uniform
@@ -36,8 +26,7 @@ search_space:
   dropout_rate:
     distribution: uniform
     low: 0.0
-    high: 0.5      # capped at 0.5 vs Lago's 1.0; >0.5 dropout in EPF empirically
-                   # collapses gradient flow, wasting trials per Marcjasz et al. 2023
+    high: 0.5      # Lago: 1.0
   weight_decay:
     distribution: log_uniform
     low: 1.0e-5
@@ -45,75 +34,47 @@ search_space:
   batch_size:
     distribution: int_log_uniform
     low: 256
-    high: 2048    # was 768; per-row training has ~50k rows vs ~2k days
+    high: 2048
   batch_normalization:
     distribution: categorical
     choices: [true, false]
   activation:
     distribution: categorical
-    choices: [relu, elu, selu, tanh]
-    # Lago's reference also includes sigmoid + prelu. Pruned here:
-    # - sigmoid: vanishing gradients on deep nets, rarely picked
-    # - prelu: requires extra learnable params, ~10% slower per epoch with no
-    #   demonstrated EPF benefit
+    choices: [relu, elu, selu, tanh]   # Lago: + sigmoid, prelu
 
-# fixed training parameters (not searched)
 training:
   max_epochs: 1500
   early_stopping_patience: 40       # epochs without val-loss improvement
-  loss: berhu                       # 'berhu' (self-calibrating reverse-Huber, captures spikes), 'l1' (MAE) or 'mse'
+  loss: berhu                       # berhu (self-calibrating reverse-Huber) | l1 | mse
   optimizer: adam
-  gradient_clip_norm: 1.0           # guard against exploding gradients
-  num_workers: 0                 
+  gradient_clip_norm: 1.0
+  num_workers: 0
 
-# ensemble
-# seeds is a LIST. For single-DNN: [42]. For 2-ensemble: [42, 1337].
 ensemble:
-  # seeds: [42]
-  # seeds: [42, 1337] # 2 ensamble models
-  seeds: [42, 1337, 7, 2024] # 4 ensemble models; more models = better performance but longer training
+  seeds: [42, 1337, 7, 2024]        # one network per seed, averaged
 
-# feature handling inside prepare_inputs
-feature_handling:
-  # Continuous columns get StandardScaler (per-fold).
+feature_handling:                   # continuous columns: StandardScaler per fold
   one_hot_columns:
-    - day_of_week                   # 7 columns
-    - month                         # 12 columns
+    - day_of_week
+    - month
   passthrough_calendar:
-    - hour_of_day                   # int 0..23
-    - iso_week                      # int 1..53
-    - is_dst                        # binary 0/1
-    - is_holiday                    # binary 0/1
-
-# MI feature pre-filter
-# Mutual-information top-k pre-filter (Kapoor & Wichitaksorn 2023): DNNs
-# degrade with very wide inputs, unlike LASSO-protected LEAR. Ranked on
-# the training slice only (after one-hot encoding), recomputed at season
-# changes — same cadence as the best-params store. Fewer inputs also
-# shrink the Optuna search cost per trial. top_k: null disables.
-feature_filter:
-  top_k: 250               # MI-ranked columns kept (always_keep on top;
-                           # total = top_k + ~23 protected calendar cols)
-  always_keep:             # fnmatch patterns, never dropped
     - hour_of_day
-    - day_of_week*         # one-hot dummies day_of_week_0..6
-    - month*               # one-hot dummies month_1..12
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # TTF gas + EUA carbon: canonical EPF drivers.
-                             # Protected because the MI ranking is recomputed
-                             # per season — unprotected they could be kept in
-                             # one season and dropped in the next, breaking
-                             # cross-model parity on the shared artifact.
 
-# compute target
-# 'auto' -> CUDA if torch.cuda.is_available(), else CPU
-# 'cuda' -> force GPU (errors if unavailable)
-# 'cpu'  -> force CPU
-device: auto
+# Mutual-information top-k on the training slice (after one-hot), recomputed per season.
+feature_filter:
+  top_k: 250               # kept by MI, plus always_keep; null = no filter
+  always_keep:             # fnmatch patterns
+    - hour_of_day
+    - day_of_week*
+    - month*
+    - iso_week
+    - is_dst
+    - is_holiday
+    - fuel_*               # TTF gas + EUA carbon
 
-# reproducibility
+device: auto               # auto | cuda | cpu
 seed: 42
-deterministic: true                 # torch.use_deterministic_algorithms(True)
-# endregion
+deterministic: true        # torch.use_deterministic_algorithms

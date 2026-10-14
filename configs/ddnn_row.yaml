@@ -1,37 +1,21 @@
-# =============================================================================
-# ddnn_row — PER-ROW distributional DNN (the imbalance project's headline model).
-#
-# ddnn's probability layer (Marcjasz et al. 2023: Johnson's SU head, NLL loss,
-# linear target scaler, qEns of 4 seeds) on dnn's per-row body. Built because the
-# per-day ddnn is inadmissible on a target issued h minutes before each MTU: its
-# one-vector-per-day input lets the day's first quarter see lags published later
-# (orchestrate.PER_DAY_FAMILIES). Decided 2026-09-29 (Guillermo).
-#
-# Outputs as ddnn: y_pred = median, y_pred_mean, y_q### grid -> CRPS / pinball /
-# coverage / Kupiec in metrics.yaml. The loss is the NLL (no `training.loss`).
-# =============================================================================
+# ddnn_row: per-row distributional DNN. ddnn's probability layer (Marcjasz et al. 2023:
+# Johnson's SU head, NLL loss, qEns of 4 seeds) on dnn's per-row body.
+# Outputs as ddnn (median, mean, quantile grid). The loss is the NLL.
+# Why, and the deviations from the paper: docs/config-decisions.md#ddnn_row.
 
 distribution: jsu
 n_percentiles: 99
-# DEVIATION (2026-10-05, Guillermo): floor on JSU's tail parameter delta (paper:
-# softplus + 1e-6). The 10-05 retune on the E1 artifact crashed at block 111
-# (2026-03-21): delta -> 0 made the median sinh(-gamma/delta) overflow. Likely cause:
-# the price equals the spot in ~20 % of quarters, and a continuous density fitted to
-# that point mass turns ever more peaked with ever heavier tails. 0.1 still allows
-# very heavy tails while keeping every quantile finite. Day-ahead ddnn: unchanged.
-min_tail: 0.1
+min_tail: 0.1           # floor on JSU's tail parameter delta (paper: 1e-6)
 
 tuning:
-  n_trials: 50          # DEVIATION: ddnn 100. A per-row trial trains on ~50k rows
-                        # instead of ~1k days; halved to keep a season's search ~1 h.
+  n_trials: 50          # paper: 100
   sampler: tpe
   sampler_seed: 42
   validation:
     method: tail_fraction
     fraction: 0.20      # paper: 20 % held out for early stopping
 
-# Search space: ddnn's (paper Table 2) except the batch size.
-search_space:
+search_space:           # ddnn's (paper Table 2) except the batch size
   n_layers:
     distribution: int_uniform
     low: 2
@@ -56,9 +40,9 @@ search_space:
     distribution: log_uniform
     low: 1.0e-8
     high: 1.0e-8
-  batch_size:           # DEVIATION: paper fixes 32 *days* (32 x 24 targets per step).
-    distribution: int_log_uniform   # Per-row, a comparable step is ~1k quarters;
-    low: 256                        # searched like dnn's per-row range.
+  batch_size:           # paper: 32 days
+    distribution: int_log_uniform
+    low: 256
     high: 2048
   batch_normalization:
     distribution: categorical
@@ -82,8 +66,7 @@ feature_handling:
     - day_of_week
     - month
 
-# ~90 inputs on the imbalance artifact: no MI filter needed.
-feature_filter:
+feature_filter:         # ~90 inputs: no MI filter
   top_k: null
 
 device: auto

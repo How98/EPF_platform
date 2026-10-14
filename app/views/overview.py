@@ -1,8 +1,4 @@
-"""What is in the database: per-table row counts and the covered window.
-
-Was the landing page; the day-ahead forecast is the landing page now, so this is
-the "is the platform actually fed" view rather than the front door.
-"""
+"""What is in the database: per-table row counts and the covered window."""
 
 import streamlit as st
 

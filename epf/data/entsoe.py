@@ -122,8 +122,8 @@ REQUEST_TIMEOUT_SEC = 60
 _session = requests.Session()
 _session.mount("https://", HTTPAdapter(max_retries=Retry(
     total=3, backoff_factor=5, status_forcelist=(429, 500, 502, 503, 504))))
-# urllib3's retry warnings print the full URL, token included (seen in the Railway
-# logs 2026-10-14); the final error still surfaces, token masked, via _request_with_retry.
+# urllib3's retry warnings print the full URL, token included; the final error still
+# surfaces, token masked, via _request_with_retry.
 logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 LOG = logging.getLogger(__name__)
 

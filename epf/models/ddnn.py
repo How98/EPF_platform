@@ -54,7 +54,7 @@ def _unpack(raw: torch.Tensor, distribution: str,
     """Flat head (..., 24*k) -> per-hour parameter tensors, each (..., 24).
     Softplus enforces positivity of the scale (and JSU's tail) parameter.
     `min_tail` floors JSU's delta: as delta -> 0 the median sinh(-gamma/delta)
-    overflows (ddnn_row on the imbalance price, 2026-10-05)."""
+    overflows (ddnn_row on the imbalance price)."""
     k = PARAM_COUNT[distribution]
     p = raw.reshape(*raw.shape[:-1], raw.shape[-1] // k, k)
     if distribution == "normal":

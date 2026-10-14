@@ -1,4 +1,4 @@
-# Weather sampling points for the Open-Meteo download (functions/weather_openmeteo_api.py).
+# Weather sampling points for the Open-Meteo download (epf/data/weather.py).
 #
 # Each region holds one or more points. A point has coordinates and its own list of
 # hourly `variables` — only those are requested from Open-Meteo for that coordinate.

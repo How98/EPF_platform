@@ -1,13 +1,9 @@
 """Entry point and router (run: `streamlit run app/Home.py`, or `python run.py`).
 
-Navigation is grouped by *market domain*, the way the ENTSO-E Transparency Platform
-and Nord Pool group theirs — not by page number, and not by which table a page reads.
-The grouping is the part that has to survive: a new view is one more
-`st.Page(...)` line in its section, and nothing else moves.
-
-OPERATIONS is *built* only when the deployment is writable. A public visitor should
-not be shown a door that is locked — the old app listed "Data Manager" and then told
-them it was disabled.
+Navigation is grouped by market domain, as the ENTSO-E Transparency Platform and
+Nord Pool group theirs; a new view is one more `st.Page(...)` line in its section.
+OPERATIONS is built only when the deployment is writable, so a public visitor is
+never shown a locked page.
 """
 
 import sys

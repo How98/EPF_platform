@@ -1,4 +1,4 @@
-"""Battery dispatch backtest on the imbalance forecasts (T6).
+"""Battery dispatch backtest on the imbalance forecasts.
 
     python -m scripts.run_battery [--config configs/battery.yaml]
 

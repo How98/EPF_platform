@@ -1,29 +1,17 @@
-# =============================================================================
-# XGBoost model config for DK1 day-ahead price forecasting.
-#
-# Twin of configs/lightgbm.yaml (run head-to-head for the marginal-gain study).
-# Walk-forward boundaries live in configs/evaluation.yaml; this file holds only
-# XGBoost-specific knobs. Param NAMES differ from LightGBM (eta/min_child_weight/
-# subsample/colsample_bytree/gamma/reg_alpha/reg_lambda).
-# =============================================================================
+# XGBoost for the DK1 day-ahead price: the twin of lightgbm.yaml, with XGBoost's
+# parameter names. Why: docs/config-decisions.md#day-ahead-model-families.
 
-# tuning schedule
-# Retunes only when the test block enters a season with no entry in the
-# best-params store (configs/best_params.yaml); stored seasons are reused
-# without any search. Delete an entry in the app's Hyperparameters tab to retune.
+# Searched when a test block enters a season with no entry in the best-params store.
 tuning:
   n_trials: 150
-  sampler: tpe                   # 'tpe' or 'random'
+  sampler: tpe                   # tpe | random
   sampler_seed: 42
   validation:
-    method: tail_fraction        # 'tail_fraction' or 'tail_rows'
-    fraction: 0.10               # last 10% of training window
-    # rows: 168                  # used if method=tail_rows
+    method: tail_fraction        # tail_fraction | tail_rows
+    fraction: 0.10               # last 10 % of the training window
+    # rows: 168                  # with tail_rows
 
-# search space
-# Boundaries inclusive. distribution: 'log_uniform', 'uniform', 'int_uniform',
-# 'int_log_uniform'. XGBoost analogues of the LightGBM grid.
-search_space:
+search_space:                    # the LightGBM space, XGBoost names
   learning_rate:                 # eta
     distribution: log_uniform
     low: 0.01
@@ -57,19 +45,16 @@ search_space:
     low: 0.001
     high: 10.0
 
-# fixed XGBoost parameters (not searched)
 fixed_params:
-  objective: berhu               # self-calibrating reverse-Huber (custom); captures spike magnitude. 'reg:absoluteerror' = old MAE
-  eval_metric: berhu             # early stopping on the same loss ('mae' with the absoluteerror objective)
-  tree_method: hist              # required for native categorical + fast
+  objective: berhu               # self-calibrating reverse-Huber (custom); reg:absoluteerror = MAE
+  eval_metric: berhu             # early stopping on the same loss
+  tree_method: hist              # required for native categoricals
   n_estimators: 5000             # upper bound; early stopping decides
   early_stopping_rounds: 50
-  nthread: 22                    # 9900X has 24 threads; leave headroom for OS
+  nthread: 22                    # of 24 on the dev machine
   verbosity: 0                   # silence per-iteration output
   seed: 42
 
-# feature handling inside prepare_inputs
-# Single source of truth: same artifact as LEAR/LightGBM.
 feature_handling:
   categorical_columns:
     - hour_of_day
@@ -79,21 +64,15 @@ feature_handling:
     - is_dst
     - is_holiday
 
-# MI feature pre-filter (same rationale as LightGBM)
-feature_filter:
-  top_k: 250               # MI-ranked columns kept (+ protected calendar cols)
-  always_keep:             # fnmatch patterns, never dropped
+feature_filter:            # as lightgbm.yaml
+  top_k: 250
+  always_keep:
     - hour_of_day
     - day_of_week*
     - month*
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # TTF gas + EUA carbon: canonical EPF drivers.
-                             # Protected because the MI ranking is recomputed
-                             # per season — unprotected they could be kept in
-                             # one season and dropped in the next, breaking
-                             # cross-model parity on the shared artifact.
+    - fuel_*               # TTF gas + EUA carbon
 
-# reproducibility
 seed: 42

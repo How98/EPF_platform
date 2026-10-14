@@ -1,5 +1,5 @@
-"""rMAE denominators. Day-ahead target: last week, same hour. Imbalance target
-(docs/imbalance-battery-project.md D5): the day-ahead spot of the same MTU, with
+"""rMAE denominators. Day-ahead target: last week, same hour. Imbalance target:
+the day-ahead spot of the same MTU, with
 persistence of the newest published imbalance price as a second benchmark."""
 
 from __future__ import annotations

@@ -1,13 +1,8 @@
 """The page shell every view sits in: one context bar, one chart style, one table.
 
-The old pages each asked for their own filters in their own shape (a moving-window
-slider, a Year/Month/Custom radio, a bare date_input), so nothing carried across a
-page change. Market platforms — ENTSO-E Transparency, Nord Pool — put *bidding zone*
-and *delivery day* in one persistent bar and let every panel inherit them. That is
-what `context_bar()` is.
-
-State lives in `st.query_params`, so a view is a URL someone can paste into a thesis
-or send to a supervisor.
+`context_bar()` puts bidding zone and delivery day in one persistent bar every page
+inherits, as ENTSO-E Transparency and Nord Pool do. State lives in `st.query_params`,
+so a view is a shareable URL.
 
 Timezone: everything below the app layer is UTC (database, artifact, thesis figures).
 Only this module converts, and only for display.
@@ -34,9 +29,6 @@ TZ_CHOICES = {"CET": MARKET_TZ, "UTC": "UTC"}
 ZONES = list(ZONE_LABELS.values())
 DEFAULT_ZONE = "DK1"  # the only zone with a feature config (configs/dk1_features.yaml)
 
-# The battery/imbalance work (docs/imbalance-battery-project.md, §11.3b phase 2) adds
-# "15 min" here and a matching branch in Context.resample — the rest of the bar, and
-# every page reading it, is already resolution-agnostic.
 RESOLUTIONS = ["Native MTU", "Hourly mean"]
 
 

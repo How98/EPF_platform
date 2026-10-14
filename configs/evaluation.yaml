@@ -1,68 +1,28 @@
+# Walk-forward backtest of the day-ahead price, shared by every model family.
+#   python -m scripts.run_evaluation --config configs/evaluation.yaml --model lear
 
 walk_forward:
-  # --- Test window boundaries (ISO 8601, parsed as UTC) ---
-  # Must lie inside the artifact's index range (splits.py validates this).
-  # Current DK1 artifact: 2022-01-08 -> 2025-01-08 16:00 UTC.
-  train_start: '2022-01-08'
+  train_start: '2022-01-08'      # ISO 8601, UTC; must lie inside the artifact's index
   test_start:  '2024-07-01'
   test_end:    '2025-01-08 16:00:00'
-
-  # --- Recalibration cadence ---
-  # 24 = daily, the production cadence for all models.
-  recalibration_step_hours: 24
-
-  # --- Soft floor on training-window size ---
-  min_train_hours: 8760
-
-  # --- Window type ---
-  # null  = expanding window from train_start (default; canonical)
-  # <int> = rolling window of N hours (sensitivity analysis only)
-  train_window_hours: 35040 # 4-year cap; expanding in practice while the artifact holds ~3y
+  recalibration_step_hours: 24   # refit cadence
+  min_train_hours: 8760          # warns below
+  train_window_hours: 35040      # rolling cap in hours (4 years); null = expanding
 
 artifact:
-  # Feature parquet built by scripts/build_features.py, relative to project root.
   path: 'data/features/features_dk1_hourly.parquet'
-
-  # The target column to forecast (region-neutral since the feature rework).
   target_col: 'price_eur_mwh'
-
-  # Bidding zone of the artifact — keys the best-params store
-  # (configs/best_params.yaml, managed in the app's Hyperparameters tab).
-  region: 'dk1'
-
-  # Columns to exclude from the feature matrix (alongside the target).
-  # metadata should not be fed to the model. Empty since the artifact rework
-  # dropped weather_source (models still guard against old artifacts).
-  metadata_cols: []
+  region: 'dk1'                  # keys the best-params store
+  metadata_cols: []              # columns kept out of the feature matrix
 
 output:
-  # Root directory under which per-run subdirectories are created.
-  # Each run produces  results/{model_name}_{run_id}/
-  # containing forecasts.parquet, per_block_metrics.csv,
-  # metrics.yaml, ljung_box.csv, and metadata.yaml.
-  root: 'results'
-
-  # Optional fixed run identifier. Set null to auto-generate a UTC
-  # timestamp on every invocation (recommended for production); set a
-  # string for deterministic re-runs (handy during development).
-  run_id: null
+  root: 'results'                # one subdirectory per run: <model>_<run_id>/
+  run_id: null                   # null = a UTC timestamp per run
 
 model:
-  # Which model to instantiate. Must be a registered family (anything carrying
-  # @register in epf/models/, listed by orchestrate.available_models()):
-  # 'naive_last_week', 'lear', 'lightgbm', 'xgboost', 'dnn', 'dnn_multi', 'ddnn'.
-  # 'ddnn' is distributional: it also writes y_pred_mean, a y_q### percentile
-  # grid and per-hour crps into forecasts.parquet, and CRPS / pinball /
-  # coverage / Kupiec into metrics.yaml.
+  # A registered family (orchestrate.available_models()): naive_last_week, lear,
+  # lightgbm, xgboost, dnn, dnn_multi, ddnn.
   name: 'lear'
-
-  # Wrap the model in the residual-AR correction layer
-  # (epf/models/residual.py). Lags default to [1, 2, 3, 24, 48, 168].
-  # Not available for 'ddnn' (it would correct the point forecast but not the
-  # predictive distribution).
-  residual_correction: false
+  residual_correction: false     # residual-AR layer (epf/models/residual.py); not for ddnn
   # residual_lags: [1, 2, 3, 24, 48, 168]
-
-  # Reproducibility seed passed to the runner. Set null to disable
-  # seeding (allows non-determinism for ablation studies).
-  random_seed: 42
+  random_seed: 42                # null = unseeded

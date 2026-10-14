@@ -99,7 +99,7 @@ def refresh_prices() -> bool:
 
     Returns True when tomorrow's DK1 delivery day is fully priced. The imbalance job
     and the battery need it from local midnight on; without it every quarter falls
-    back until the next morning's run (2026-10-14: 49 quarters lost)."""
+    back until the next morning's run."""
     today = dt.date.today()
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
     with duckdb.connect(str(DB_PATH)) as con:
@@ -225,7 +225,7 @@ ENTSOE_SOURCES = (
 def next_day_end(spec: ViewSpec) -> pd.Timestamp:
     """Last hour of the next delivery day (market time) — what a run must cover."""
     # Built from dates, not now + 24 h: a Timedelta is absolute and lands an hour
-    # off across a DST switch (the window_utc bug, §11.6).
+    # off across a DST switch.
     day_after = pd.Timestamp.now(tz=spec.local_tz).date() + dt.timedelta(days=2)
     return pd.Timestamp(day_after).tz_localize(spec.local_tz) - pd.Timedelta(hours=1)
 

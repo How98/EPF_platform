@@ -33,7 +33,7 @@ __all__ = [
 EDS_URL = "https://api.energidataservice.dk/dataset/{name}"
 EDS_REGIONS = ("DK1", "DK2")
 # Documented as 1 req/s, but ~8 calls within a minute already earned a 120-300 s
-# HTTP 429 ban (measured 2026-09-15), so calls are paced and a 429 sleeps it out.
+# HTTP 429 ban, so calls are paced and a 429 sleeps it out.
 REQUEST_INTERVAL_SEC = 15
 
 
@@ -87,7 +87,7 @@ EDS_DATASETS = {
         "FCRdomestic_MW": "domestic_mw", "FCRabroad_MW": "abroad_mw",
         "FCRdk_EUR": "dk_price_eur_mw", "FCRcross_EUR": "cross_price_eur_mw",
     }, region="DK1"),
-    # 1 min, from 2018-10 (E2, 2026-10-05): real-time system state ~1-2 min behind
+    # 1 min, from 2018-10: real-time system state ~1-2 min behind
     # real time. No PriceArea: DK1 aFRR and DK1 borders; production/wind/solar are
     # all-Denmark. 1-month chunks: ~44k rows per call.
     "PowerSystemRightNow": EdsDataset("power_system_rt", "Minutes1UTC", {

@@ -1,4 +1,4 @@
-"""Post-hoc recalibration of a run's quantile grid (3c, 2026-10-06).
+"""Post-hoc recalibration of a run's quantile grid.
 
     python -m scripts.recalibrate_quantiles --run two_stage_h15_e2_grid [--window-days 60]
 

@@ -1,34 +1,21 @@
-# =============================================================================
-# dnn_multi — per-day MULTI-OUTPUT DNN (24-vector per day, Lago et al. 2021 §4.5).
-#
-# Sits alongside the per-row `dnn`. One training sample per complete UTC day; a
-# 24-neuron head predicts the whole day at once. Input is a CURATED Lago-canonical
-# vector (not the full artifact): prepare_inputs widens only the per_hour_columns
-# below across the day's 24 hours, then appends per-day calendar.
-#
-# Walk-forward boundaries live in configs/evaluation.yaml (shared). Daily
-# recalibration (recalibration_step_hours: 24) is required so one test block = one
-# day = one 24-vector prediction.
-# =============================================================================
+# dnn_multi: per-day multi-output DNN (Lago et al. 2021 §4.5). One sample per UTC day,
+# a 24-neuron head predicts the whole day. Needs recalibration_step_hours: 24.
+# Why: docs/config-decisions.md#day-ahead-model-families.
 
-# tuning schedule
-# Retunes only when the test block enters a season with no entry in the
-# best-params store (configs/best_params.yaml, key: dnn_multi). Delete an entry
-# in the app's Hyperparameters tab to force a retune.
+# Searched when a test block enters a season with no entry in the best-params store.
 tuning:
   n_trials: 100
   sampler: tpe
   sampler_seed: 42
   validation:
     method: tail_fraction
-    fraction: 0.10          # tail 10% of DAYS held out for early stopping / Optuna
+    fraction: 0.10          # of the days
 
-# search space
 search_space:
   n_layers:
     distribution: int_uniform
     low: 2
-    high: 4                 # widened weather/neighbor input -> a bit deeper (Lago DNN)
+    high: 4
   n_neurons:
     distribution: int_log_uniform
     low: 50
@@ -48,7 +35,7 @@ search_space:
   batch_size:
     distribution: int_log_uniform
     low: 32
-    high: 256               # per-DAY samples (~hundreds), not ~30k rows like dnn
+    high: 256               # in days
   batch_normalization:
     distribution: categorical
     choices: [true, false]
@@ -56,34 +43,22 @@ search_space:
     distribution: categorical
     choices: [relu, elu, selu, tanh]
 
-# fixed training parameters (not searched)
 training:
   max_epochs: 1500
   early_stopping_patience: 40
-  loss: berhu                       # self-calibrating reverse-Huber (spikes); 'l1'/'mse' for comparison
+  loss: berhu               # berhu | l1 | mse
   optimizer: adam
   gradient_clip_norm: 1.0
-  num_workers: 0            # in-memory TensorDataset: >0 respawns workers per epoch
+  num_workers: 0            # > 0 respawns workers every epoch
 
-# ensemble
 ensemble:
-  seeds: [42, 1337, 7, 2024]   # 4-model ensemble; fewer seeds = faster
+  seeds: [42, 1337, 7, 2024]   # one network per seed, averaged
 
-# feature handling (the built-in curated preprocessing layer)
-# per_hour_columns: fnmatch patterns picking the per-day DRIVERS to widen x24.
-#   A pattern prefixed '!' EXCLUDES (applied after includes): e.g. 'wx_fc_*' +
-#   '!wx_fc_*_lag_*' keeps at-hour weather forecasts, drops their lag copies.
-#   Current set = all day-ahead-admissible drivers in the dk1 artifact:
-#     price_eur_mwh_lag_*  historical prices D-1..D-7                (4  -> 96)
-#     load_actual_mw_lag_24  realized load, lagged                   (1  -> 24)
-#     rf_* (at-hour)  neighbor RES forecasts (5 zones)              (12 -> 288)
-#     load_forecast_* (at-hour)  neighbor load forecasts (6 zones)  (6  -> 144)
-#     wx_fc_* (at-hour)  weather forecasts, 6 zones x 5 vars        (64 -> 1536)
-#   ~87 base -> ~2088 widened cols; the MI filter below trims to the informative
-#   ~top-k. New zone/region -> edit these globs (same per-region convention).
-# min_hours_per_day: a UTC day with >= this many of its 24 hours is kept and its
-#   1-2 missing (evening) hours time-interpolated; below it the day is dropped.
-# per_day_columns: taken once per day (from hour 00); one_hot_columns get dummies.
+# per_hour_columns: fnmatch patterns widened x24 (one column per hour of the day);
+#   a '!' pattern excludes, after the includes.
+# min_hours_per_day: a UTC day with at least this many hours is kept, its missing
+#   hours interpolated; below it the day is dropped.
+# per_day_columns: taken once per day; one_hot_columns get dummies.
 feature_handling:
   min_hours_per_day: 20
   per_hour_columns:
@@ -101,32 +76,23 @@ feature_handling:
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # TTF gas + EUA carbon (6 lagged cols). Per-DAY, not
-                             # per-hour: they are daily closes ffilled across the
-                             # day, so widening x24 would add ~140 near-identical
-                             # columns. Globs work here since 2026-08-05.
+    - fuel_*                 # daily closes: per day, not widened
   one_hot_columns:
     - day_of_week
     - month
 
-# MI feature pre-filter (widened-column level)
-# The globs above deliberately over-include (all weather + neighbor forecasts);
-# with ~2088 widened cols on only ~hundreds of day-samples that is p >> n, so an
-# MI top-k trim (ranked vs the per-day MEAN price, on the training slice only)
-# keeps the informative subset. Recomputed on season change, like the per-row dnn.
-# always_keep protects the canonical price lags. top_k: null disables the filter.
+# MI top-k on the widened columns (ranked vs the daily mean price), recomputed per season.
 feature_filter:
-  top_k: 300                 # widened cols kept by MI (+ the always_keep set below)
+  top_k: 300                 # kept by MI, plus always_keep
   always_keep:
-    - price_eur_mwh_lag_*    # all 96 widened price-lag hours (core Lago driver)
-    - day_of_week_*          # per-day calendar one-hots (weekday price effect)
+    - price_eur_mwh_lag_*
+    - day_of_week_*
     - month_*
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # protected like the other families (see dnn.yaml)
+    - fuel_*
 
-# compute target / reproducibility
-device: auto               # auto -> CUDA if available, else CPU
+device: auto               # auto | cuda | cpu
 seed: 42
 deterministic: true

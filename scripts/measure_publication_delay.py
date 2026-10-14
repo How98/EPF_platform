@@ -1,4 +1,4 @@
-"""Measure Energinet publication delays per field (imbalance T2 / decision D1):
+"""Measure Energinet publication delays per field:
 
     python -m scripts.measure_publication_delay --hours 4 [--out data/publication_first_seen.csv]
     python -m scripts.measure_publication_delay --report [--out ...]
@@ -9,7 +9,7 @@
 Polls every 5 min and logs, per (dataset, field, quarter), the first poll that
 saw it non-null. API only — never touches the DB. Quarters already published at
 the first poll are excluded from the report (their delay is unobservable).
-Every value change is also logged to `<out>.values.csv` (E1, 2026-10-05): the
+Every value change is also logged to `<out>.values.csv`: the
 DB stores only the final value, so a field read before delivery is admissible
 only if it is not revised afterwards (`--revisions`).
 """

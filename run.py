@@ -33,8 +33,8 @@ LOG = logging.getLogger("run")
 DEFAULT_HOUR_UTC = 13
 
 
-# Imbalance job (T7 step 8): every quarter at its boundary + a few seconds, and the
-# daily model fit at 00:35 UTC (the 23:45 price is out by ~00:30; decided 2026-10-07).
+# Imbalance job: every quarter at its boundary + a few seconds, and the daily model
+# fit at 00:35 UTC (the 23:45 price is out by ~00:30).
 QUARTER = timedelta(minutes=15)
 QUARTER_OFFSET_SEC = 5
 IMBALANCE_FIT_UTC = (0, 35)
@@ -57,9 +57,8 @@ def _seconds_until(hour_utc: int) -> float:
 DEFAULT_PRICES_HOUR_UTC = 13
 PRICES_RETRY = timedelta(hours=2)
 
-# A feed that has not published at the scheduled hour (2026-09-24: four zones'
-# day-ahead load forecasts missing at 09:05 UTC) gets one targeted second try this
-# many minutes after the scheduled start. 0 disables it.
+# A feed that has not published at the scheduled hour gets one targeted second try
+# this many minutes after the scheduled start. 0 disables it.
 DEFAULT_RETRY_MINUTES = 30
 
 
@@ -205,8 +204,7 @@ def main() -> None:
             LOG.info("Settled-price top-up scheduled for %02d:00 UTC.", prices_hour)
             threading.Thread(target=_prices_scheduler, args=(prices_hour,), daemon=True).start()
 
-    # Opt-in (decided 2026-10-07): a deployment without the balancing history would
-    # only log errors every quarter.
+    # Opt-in: a deployment without the balancing history would only log errors every quarter.
     if _truthy("EPF_ENABLE_IMBALANCE") and not _truthy("EPF_DISABLE_SCHEDULER"):
         LOG.info("Imbalance job: every quarter; daily fit %02d:%02d UTC.", *IMBALANCE_FIT_UTC)
         threading.Thread(target=_imbalance_scheduler, daemon=True).start()

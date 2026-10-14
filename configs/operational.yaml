@@ -1,42 +1,28 @@
-# =============================================================================
-# Operational (daily) run config — the forecast the deployment publishes.
-#
-# Same shape as configs/evaluation.yaml, different intent. The walk-forward
-# window here is REWRITTEN AT RUNTIME by scripts/operational_forecast.py from the
-# artifact's own index; the dates below are inert placeholders that only keep the
-# file loadable on its own.
-#
-# The runtime window is "the last few settled days + the unpriced tail". The
-# trailing settled days are load-bearing, not padding: run_evaluation raises if
-# no block has a non-NaN target, and the unpriced tail alone has none. They also
-# give the dashboard rolling live accuracy for free.
-# =============================================================================
+# The daily forecast the deployment publishes (scripts/operational_forecast.py).
+# Same shape as evaluation.yaml. The window, artifact path, output root and model
+# are replaced at runtime; the values below only keep the file loadable on its own.
+# The runtime window = the last settled day(s) + the unpriced tail: run_evaluation
+# needs at least one block with a target, and the tail has none.
 
 walk_forward:
-  train_start: '2021-10-25'      # placeholder — replaced with the artifact start
-  test_start:  '2026-01-01'      # placeholder — replaced with (test_end - trailing days)
-  test_end:    '2026-01-02'      # placeholder — replaced with the artifact end
-  recalibration_step_hours: 24   # daily — the production cadence
+  train_start: '2021-10-25'      # runtime: the artifact start
+  test_start:  '2026-01-01'      # runtime: test_end - trailing days
+  test_end:    '2026-01-02'      # runtime: the artifact end
+  recalibration_step_hours: 24
   min_train_hours: 8760
   train_window_hours: 35040      # 4-year cap, expanding in practice
 
 artifact:
-  # Replaced at runtime with <EPF_FEATURES_DIR>/features_<region>_hourly.parquet
-  # so a deployment reads the artifact off its mounted volume.
-  path: 'data/features/features_dk1_hourly.parquet'
+  path: 'data/features/features_dk1_hourly.parquet'   # runtime: under EPF_FEATURES_DIR
   target_col: 'price_eur_mwh'
   region: 'dk1'
   metadata_cols: []
 
 output:
-  # Replaced at runtime with EPF_OPERATIONAL_DIR. run_id becomes the forecast
-  # date, so re-running a day overwrites it in place rather than piling up.
-  root: 'operational'
-  run_id: null
+  root: 'operational'            # runtime: EPF_OPERATIONAL_DIR
+  run_id: null                   # runtime: the forecast date, so a re-run overwrites
 
-model:
-  # Replaced by --model / --residual. LEAR plus the residual-AR layer is the
-  # default daily model: cheapest to refit, and it needs no torch.
+model:                           # runtime: --model / --residual
   name: 'lear'
   residual_correction: true
   random_seed: 42

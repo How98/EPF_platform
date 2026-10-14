@@ -1,50 +1,25 @@
-# =============================================================================
-# Per-region feature config — DK1 day-ahead price forecasting.
-#
-# To model another bidding zone, copy this file to <region>_features.yaml and
-# adjust the zones/columns; nothing region-specific is hardcoded in the code.
-#
-# The `view:` section drives epf/features/feature_view.py (the SQL view over
-# energy.duckdb); the rest drives epf/features/build_features.py (the parquet
-# artifact). Weather columns are NOT listed by name — they derive from
-# configs/weather_config.yaml, one column per sampling point and variable:
-# wx_fc_<var>_<zone>_<point> (forecast, admissible day-ahead) and
-# wx_act_<var>_<zone>_<point> (realized, lagged-only). Column lists below may
-# use glob patterns (e.g. "wx_fc_*"), expanded against the view at build time,
-# so adding/removing sampling points needs no edit here.
-#
-# Design sources: lag set {24,48,72,168} and future-known vs lagged-only
-# =============================================================================
+# DK1 day-ahead features. To model another zone, copy to <region>_features.yaml.
+# `view:` drives epf/features/feature_view.py (the SQL view); the rest drives
+# epf/features/build_features.py (the parquet artifact). Weather columns come from
+# configs/weather_config.yaml as wx_fc_<var>_<zone>_<point> (forecast, admissible
+# day-ahead) and wx_act_<...> (realised, lagged-only); column lists accept globs.
+# Why each value is set as it is: docs/config-decisions.md#dk1_features.
 
 region: DK1
 
-# feature view inputs (vw_dk1_hourly_features)
-view:
+view:                    # vw_dk1_hourly_features
   holiday_country: DK
   local_tz: Europe/Copenhagen
-  # Zones whose day-ahead load forecast joins the view (GB/SE4 excluded: weak coupling to DK1).
   load_forecast_zones: [DK1, DK2, DE_LU, NO2, NL, SE3]
-  # Zones with published RES forecasts (NO2 publishes none).
   res_forecast_zones: [DK1, DK2, DE_LU, NL, SE3]
-  # Zones whose weather joins the view.
   weather_zones: [DK1, DK2, DE_LU, NO2, NL, SE3]
-  # Physical-flow neighbors. Omit to default to every real interconnector of
-  # the target region; GB dropped here (Viking Link only live from Dec 2023).
+  # Physical-flow neighbours; omitted = every interconnector of the region.
   flow_neighbors: [DK2, DE_LU, NO2, NL, SE3]
-  # Scheduled-exchange neighbors (NL/NO2 dropped: >50% null publication gaps).
   sched_neighbors: [DK2, DE_LU]
-  # NTC publication for DK1 is too sparse to be useful (~24% coverage).
-  ntc_neighbors: []
-  # price_zones: [DK2, DE_LU, NO2, NL, SE3] — lagged neighbour prices, measured
-  # 2026-09-24 with no gain for LEAR (MAE -0.2 %, DM p = 0.83); left out (user's call).
-  # Enabling needs price_columns_to_lag + actuals_lagged_only "price_eur_mwh_*".
-  # Pre-forecast-era fallback (user decision 2026-07-10, supersedes the
-  # earlier no-fallback choice): where weather_forecast has no data
-  # (before ~2022), wx_fc_* takes the ERA5 actuals value — realized
-  # weather as a "perfect forecast" proxy so training can start 2020.
-  wx_fc_fallback_actuals: true
-  # Generation actuals per zone (target + strongest-coupling neighbors).
-  generation:
+  ntc_neighbors: []       # too sparse for DK1
+  # price_zones: [DK2, DE_LU, NO2, NL, SE3]   # lagged neighbour prices; off
+  wx_fc_fallback_actuals: true   # before forecasts exist (~2022), wx_fc_* = ERA5 actuals
+  generation:             # actuals per zone
     DK1: [biomass, fossil_gas, fossil_hard_coal, fossil_oil, hydro_river,
           other_renewable, solar, waste, wind_offshore, wind_onshore]
     DE_LU: [biomass, fossil_brown_coal, fossil_gas, fossil_hard_coal, fossil_oil,
@@ -52,68 +27,29 @@ view:
             other_renewable, solar, waste, wind_offshore, wind_onshore]
     NO2: [hydro_pumped, hydro_river, hydro_reservoir, waste, wind_onshore]
 
-# build window & artifact
-# target_col defaults to price_eur_mwh; output_path to
-# data/features/features_<region>_hourly.parquet.
-# Pre-2022 weather comes from the actuals fallback (wx_fc_fallback_actuals
-# above); needs ENTSO-E + weather-actuals downloads from 2020 in the DB.
-# Rows before actual data coverage die at the no-NaN gate.
+# target_col defaults to price_eur_mwh; output_path to data/features/features_<region>_hourly.parquet.
 start: "2021-01-01T00:00:00Z"
-# end unset = open-ended. The daily rebuild must always reach the newest rows,
-# including the unpriced future hours the view's spine carries; a pinned date
-# truncates them and the operational forecast silently has nothing to predict.
-# Pin a date only to reproduce a historical artifact.
+# Unset = open-ended, which the daily rebuild needs; pin only to reproduce an old artifact.
 end:
 
-# lag specification (hours)
-# A realized series cannot be lagged 24h in an operational day-ahead run: for
-# tomorrow's hour T, T-24h lands on TODAY, which is still publishing when the
-# job fires. 48h is the first lag whose values are all settled. Applies to the
-# actuals below (and to flow_lags_h / wx_act, same reason); price is exempt —
-# tomorrow's T-24h is today's price, cleared at yesterday's auction.
-price_lags_h: [24, 48, 72, 168]      # standard LEAR lag set
-load_lags_h:  [48, 168]              # load ACTUALS: 24h is unpublished at run time
-gen_lags_h:   [48, 168]              # generation ACTUALS: same
-# Net flows are realized, and ENTSO-E publishes physical flows ~36-48h late
-# (measured 2026-09-20: dense only through 09-18 23:00). lag_24 therefore has no
-# value at tomorrow's hours and the no-NaN gate deletes exactly the rows an
-# operational run needs — it only ever worked in backtests, where history is
-# complete. 72h is the first lag that survives the observed delay plus a weekend.
-# Keep it a single lag: adding 48 back would reintroduce a column that is NaN at
-# the trailing edge, which costs the forward hours all over again.
-flow_lags_h:  [72]
-exogenous_lags_h: [24, 48, 168]      # Lago §4.2 D-1/D-7, extended with D-2
-# TSO wind/solar forecasts get their own, later-starting pool. The rules give a
-# TSO until 18:00 CET on d-1 to publish them (Transparency Regulation, EU
-# 543/2013) — six hours AFTER the day-ahead gate — and Energinet uses the slack:
-# measured 2026-09-21 09:30 UTC, ENTSO-E held no DK1 wind/solar forecast for
-# 09-22 at all, and the offshore forecast for 09-21 itself stopped at 19:30 UTC.
-# So lag_24 (tomorrow's hour -> today's forecast) is still incomplete when the
-# job runs; lag_48 reads a day whose forecast is finished.
-res_lags_h: [48, 168]
+# Lags in hours. Realised series start at 48: at run time tomorrow's T-24h is today,
+# still publishing. The price is exempt (today's price cleared yesterday).
+price_lags_h: [24, 48, 72, 168]
+load_lags_h:  [48, 168]
+gen_lags_h:   [48, 168]
+flow_lags_h:  [72]                   # flows publish ~36-48 h late; keep a single lag
+exogenous_lags_h: [24, 48, 168]
+res_lags_h: [48, 168]                # TSO wind/solar forecasts publish after the gate
 
-# exogenous to lag. Load forecasts: target + strongest neighbors DE_LU, NO2
-# only (other zones stay at-hour — weaker coupling, lagging them adds noise).
-# Weather: the forecast source only. RES forecasts: res_columns_to_lag below.
-# wx_act_* (ERA5, via Open-Meteo's archive API) is deliberately NOT lagged here:
-# ERA5 publishes ~5 days behind real time, so its lags are NULL for the most
-# recent days and the no-NaN gate would delete exactly the rows an operational
-# day-ahead forecast needs. It stays in actuals_lagged_only as a leakage guard,
-# and still feeds the view's wx_fc_fallback_actuals COALESCE for the pre-2022 era.
+# wx_act_* is not lagged: ERA5 runs ~5 days behind, so its lags are NaN at run time.
 exog_columns_to_lag:
   - load_forecast_mw_dk1
   - load_forecast_mw_de_lu
   - load_forecast_mw_no2
   - "wx_fc_*"
-  # EU-wide fuel & carbon prices (fuel_ttf_gas_eur, fuel_eua_co2_eur) — the
-  # marginal-cost drivers of the price. Lagged-only (no future-known entry):
-  # a trading day's close settles after the day-ahead gate. lag_24 is a
-  # ~half-day-optimistic proxy for "yesterday's settle"; drop it to [48,168]
-  # if strict admissibility matters. ponytail: lag_24 kept for wx_act parity.
-  - "fuel_*"
+  - "fuel_*"                        # TTF gas + EUA carbon, lagged-only
 
-# future-known exogenous (read at forecast hour h, no shift —
-# published before day-ahead gate closure)
+# Future-known: read at the forecast hour, published before the day-ahead gate.
 future_known_load_forecasts:
   - load_forecast_mw_dk1
   - load_forecast_mw_dk2
@@ -122,18 +58,9 @@ future_known_load_forecasts:
   - load_forecast_mw_nl
   - load_forecast_mw_se3
 
-# TSO wind/solar forecasts are NOT future-known for an operational run: they
-# publish after the gate (see res_lags_h), so every tomorrow row lacked them and
-# the no-NaN gate dropped the whole day — at every hour of the day. Tomorrow's
-# wind and solar enter through the weather forecast (wx_fc_*: wind speed,
-# irradiance) instead. Removed 2026-09-21 (Guillermo's call, option A); they
-# stay lagged via res_columns_to_lag, and "rf_*" in actuals_lagged_only makes
-# the leakage guard fail the build if they are ever put back at-hour.
-future_known_res_forecasts: []
+future_known_res_forecasts: []       # published after the gate: lagged only
 
-# DK1 + DE_LU RES forecasts, lagged (res_lags_h). Same six columns that were
-# lagged before; the DK2/NL/SE3 ones were only ever at-hour, so they leave.
-res_columns_to_lag:
+res_columns_to_lag:                  # DK1 + DE_LU, at res_lags_h
   - rf_solar_mw_dk1
   - rf_wind_offshore_mw_dk1
   - rf_wind_onshore_mw_dk1
@@ -141,23 +68,16 @@ res_columns_to_lag:
   - rf_wind_offshore_mw_de_lu
   - rf_wind_onshore_mw_de_lu
 
-# Scheduled flows / NTC excluded from features: publication gaps wipe out
-# training data via the no-NaN gate (see docs/project_context.md).
-future_known_cross_border: []
+future_known_cross_border: []        # publication gaps would empty the no-NaN gate
 
-# Weather at the forecast hour: forecast source only (Open-Meteo issues day-d
-# forecasts on d-1). wx_act_* is deliberately NOT here — realized weather at
-# hour h is unknowable day-ahead.
-future_known_weather:
+future_known_weather:                # realised weather at the hour is unknowable day-ahead
   - "wx_fc_*"
 
-# actuals — only ever consumed via lags (leakage guard list)
+# Leakage guard: these may only enter through lags; the build fails otherwise.
 actuals_lagged_only:
   - price_eur_mwh        # target
   - load_actual_mw
-  # realized weather (every point, every weather zone)
   - "wx_act_*"
-  # TSO wind/solar forecasts: published after the gate, so lagged-only too
   - "rf_*"
   # DK1 generation actuals
   - gen_dk1_biomass
@@ -192,22 +112,18 @@ actuals_lagged_only:
   - gen_no2_hydro_reservoir
   - gen_no2_waste
   - gen_no2_wind_onshore
-  # cross-border net flows (realized)
   - net_flow_dk2
   - net_flow_de_lu
   - net_flow_no2
   - net_flow_nl
   - net_flow_se3
-  # fuel & carbon prices — settle after the day-ahead gate, so lagged-only
   - "fuel_*"
 
-# which actuals to lag into features (others only guarded above;
-# structural near-zeros and sparse columns pruned — Lago §4.2)
+# Actuals lagged into features (the rest is only guarded above).
 load_columns_to_lag:
   - load_actual_mw
 
 gen_columns_to_lag:
-  # DK1: the volume sources that move price
   - gen_dk1_solar
   - gen_dk1_wind_offshore
   - gen_dk1_wind_onshore
@@ -215,7 +131,6 @@ gen_columns_to_lag:
   - gen_dk1_fossil_hard_coal
   - gen_dk1_biomass
   - gen_dk1_waste
-  # DE_LU: volume + marginal-cost types (gas/coal/nuclear pre-2023)
   - gen_de_lu_solar
   - gen_de_lu_wind_offshore
   - gen_de_lu_wind_onshore
@@ -225,7 +140,6 @@ gen_columns_to_lag:
   - gen_de_lu_nuclear
   - gen_de_lu_biomass
   - gen_de_lu_hydro_reservoir
-  # NO2: hydro reservoir drives export pressure into DK1
   - gen_no2_hydro_reservoir
   - gen_no2_hydro_river
   - gen_no2_wind_onshore
@@ -237,8 +151,7 @@ flow_columns_to_lag:
   - net_flow_nl
   - net_flow_se3
 
-# calendar passthrough (built by epf/features/calendar.py)
-calendar_passthrough:
+calendar_passthrough:                # epf/features/calendar.py
   - hour_of_day
   - day_of_week
   - month
@@ -246,8 +159,8 @@ calendar_passthrough:
   - is_dst
   - is_holiday
 
-# null-fill strategy (per-group, applied BEFORE lags; ffill capped so
-# multi-week publication gaps are never fabricated — 168h cap per Lago §3.4)
+# Per group, before the lags. ffill bridges interior gaps up to the cap and never
+# extends past a series' last real value, except where trailing_hours says so.
 fill_strategies:
   "net_flow_*":          {method: ffill, max_consecutive_hours: 168}
   "wx_*":                {method: ffill, max_consecutive_hours: 168}
@@ -255,14 +168,5 @@ fill_strategies:
   "load_forecast_mw_*":  {method: ffill, max_consecutive_hours: 168}
   "load_actual_mw":      {method: ffill, max_consecutive_hours: 168}
   "gen_*":               {method: ffill, max_consecutive_hours: 168}
-  # daily fuel close -> forward-fill across the day's hours (and over weekends,
-  # <168h) before lagging. Leading NaNs (pre-history) stay NaN -> those rows
-  # drop at the no-NaN gate: EUA/CO2 only starts ~2021-10, so it caps the start.
-  # trailing_hours: the ONLY series allowed to fill past its last real value. A
-  # settlement price is a step function — Friday's close is the prevailing price
-  # all weekend — so the carry reads the series, it does not invent a tail. 96h
-  # covers the worst recurring case: a Monday run, before Monday's close lands,
-  # reaching Tuesday's hours off Friday's settle (Mon 23:00 - Fri 00:00 = 95h).
-  # ponytail: 96 covers weekends only; a holiday Monday needs 120. Raise it when
-  # the freshness report names fuel_* again over a long closure.
+  # A settlement price holds until the next close: carry it up to 96 h past the last one.
   "fuel_*":              {method: ffill, max_consecutive_hours: 168, trailing_hours: 96}

@@ -335,7 +335,7 @@ def test_ddnn_row_per_row_distribution_contract():
 
 
 def test_ddnn_row_tail_floor_keeps_quantiles_finite():
-    """2026-10-05 crash: delta -> 0 overflowed the median. The floor bounds it."""
+    """delta -> 0 overflows the median; the floor bounds it."""
     raw = torch.tensor([[0.0, 0.0, 30.0, -1e4]], dtype=torch.float64)   # delta logit -> 0
     xi, lam, gamma, delta = _unpack(raw, "jsu", min_tail=0.1)
     assert delta.item() >= 0.1

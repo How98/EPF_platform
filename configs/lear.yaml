@@ -1,47 +1,23 @@
-# =============================================================================
-# LEAR (LASSO-Estimated Auto-Regressive) model config for DK1 day-ahead price forecasting.
-#
-# Walk-forward iteration boundaries (train_start, test_start, test_end,
-# recalibration_step_hours, min_train_hours, train_window_hours) are
-# defined in configs/evaluation.yaml and shared with all models. This
-# file holds only LEAR-specific knobs.
-#
-# =============================================================================
+# LEAR (LASSO-estimated auto-regressive) for the DK1 day-ahead price.
+# The walk-forward window is in configs/evaluation.yaml. Why: docs/config-decisions.md#lear.
 
-# alpha-selection
-# l1_ratio = 1.0 -> pure LASSO, two-stage: alpha via LARS+IC, then a
-# coordinate-descent Lasso refit (matches the reference implementation).
-# l1_ratio < 1.0 -> elastic net; alpha picked per hour by ElasticNetCV
-# (criterion is ignored). 0.75 = heavier-L1 mix that beat pure LASSO and
-# Ridge across markets in Uniejewski et al. 2016 — the L2 component
-# stabilizes the correlated wx_fc_*/wx_act_* and lag-family groups.
 alpha_selection:
-  criterion: aic           # 'aic' or 'bic' — LassoLarsIC criterion (LASSO path only)
-  max_iter: 2500           # LassoLarsIC / Lasso / ElasticNetCV
-  l1_ratio: 0.75           # scalar, or a list for CV to pick the ratio too
-  cv: 5                    # ElasticNetCV folds; lower to 3 if runtime hurts
+  criterion: aic           # LassoLarsIC criterion: aic | bic (pure LASSO only)
+  max_iter: 2500
+  l1_ratio: 0.75           # 1.0 = LASSO (alpha by LARS + IC); < 1 = elastic net (alpha by CV); a list = CV picks it too
+  cv: 5                    # ElasticNetCV folds
 
-# feature handling inside prepare_inputs
 feature_handling:
-  # One-hot encode integer calendar columns (Lago §4.2 uses 7 dow
-  # dummies; we extend to month for seasonality and keep is_dst /
-  # is_holiday as binaries, iso_week as integer to bound dimensionality)
   one_hot_columns:
-    - day_of_week         # 7 columns
-    - month               # 12 columns
-
-  # Columns kept as-is (already binary or low-cardinality integer)
-  passthrough_calendar:
+    - day_of_week
+    - month
+  passthrough_calendar:    # kept as-is
     - hour_of_day
     - iso_week
     - is_dst
     - is_holiday
 
-# per-hour scalers
-# 24 independent scalers, one per hour-of-day, each fit only on rows matching that hour
 scaler:
-  scope: per_hour          # 'per_hour' or 'global'
+  scope: per_hour          # per_hour (24 scalers) | global
 
-# reproducibility
 seed: 42
-# endregion

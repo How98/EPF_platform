@@ -1,59 +1,31 @@
-# =============================================================================
-# ddnn — DISTRIBUTIONAL per-day DNN.
-#
-# Marcjasz, Narajewski, Weron & Ziel (2023), "Distributional neural networks for
-# electricity price forecasting", Energy Economics 126, 106843.
-# https://doi.org/10.1016/j.eneco.2023.106843
-#
-# Same per-day network as dnn_multi (one sample per complete UTC day, curated
-# Lago-canonical input) with the 24-neuron point head replaced by a PROBABILITY
-# LAYER emitting 24 x k distribution parameters, trained on the negative
-# log-likelihood. Output is a predictive distribution per hour; the harness
-# records the median as y_pred, the mean as y_pred_mean, and the percentile grid
-# as y_q### columns that CRPS / pinball / coverage are computed from.
-#
-# Walk-forward boundaries live in configs/evaluation.yaml (shared). Daily
-# recalibration (recalibration_step_hours: 24) is required, as for dnn_multi.
-# =============================================================================
+# ddnn: distributional per-day DNN, Marcjasz, Narajewski, Weron & Ziel (2023), Energy
+# Economics 126, 106843. dnn_multi's network with a probability layer (24 x k
+# distribution parameters) trained on the NLL; outputs the median, mean and a quantile grid.
+# Needs recalibration_step_hours: 24. Why, and the deviations from the paper:
+# docs/config-decisions.md#ddnn.
 
-# probability layer
-# distribution: 'jsu'    -> Johnson's SU, 4 params/hour (the paper's best model)
-#               'normal' -> Gaussian, 2 params/hour (the paper's simpler variant,
-#                           useful as a sanity baseline — it cannot skew)
-# n_percentiles: the evaluation grid. 99 reproduces the paper's CRPS
-#   approximation (CRPS = 2 x mean pinball over the 1%..99% percentiles) and
-#   carries the 50% (25/75) and 90% (5/95) prediction intervals it reports.
-distribution: jsu
-n_percentiles: 99
+distribution: jsu        # jsu (Johnson's SU, 4 params) | normal (2 params, cannot skew)
+n_percentiles: 99        # the evaluation grid: CRPS = 2 x mean pinball over 1..99 %
 
-# tuning schedule
-# Retunes only when the test block enters a season with no entry in the
-# best-params store (configs/best_params.yaml, key: ddnn). Delete an entry in the
-# app's Hyperparameters tab to force a retune.
-#
-# DEVIATION from the paper: it runs 2048 Optuna trials per recalibration batch
-# (13 batches). That is infeasible here — this platform's convention is one
-# search per season, reused afterwards. Raise n_trials if runtime allows.
+# Searched when a test block enters a season with no entry in the best-params store.
 tuning:
-  n_trials: 100
+  n_trials: 100           # paper: 2048 per recalibration batch
   sampler: tpe
   sampler_seed: 42
   validation:
     method: tail_fraction
-    fraction: 0.20          # paper: 20% of days held out for early stopping
+    fraction: 0.20          # of the days
 
-# search space (Marcjasz et al. 2023, Table 2)
-# Entries with low == high are FIXED by the paper, not searched; widen them here
-# if you want to explore beyond the reference implementation.
+# The paper's Table 2; low == high = fixed by the paper.
 search_space:
   n_layers:
     distribution: int_uniform
     low: 2
-    high: 2                 # paper: exactly 2 hidden layers
+    high: 2
   n_neurons:
     distribution: int_log_uniform
     low: 16
-    high: 1024              # paper: [16, 1024]
+    high: 1024
   learning_rate:
     distribution: log_uniform
     low: 1.0e-5
@@ -61,57 +33,38 @@ search_space:
   dropout_rate:
     distribution: uniform
     low: 0.0
-    high: 1.0               # paper: (0, 1)
+    high: 1.0
   l1_rate:
     distribution: log_uniform
     low: 1.0e-5
-    high: 10.0              # paper regularizes with L1, not Adam's L2 weight decay
+    high: 10.0              # the paper regularises with L1
   weight_decay:
     distribution: log_uniform
     low: 1.0e-8
-    high: 1.0e-8            # L2 effectively off; regularization is the L1 above
+    high: 1.0e-8            # L2 off
   batch_size:
     distribution: int_uniform
     low: 32
-    high: 32                # paper: fixed at 32
+    high: 32
   batch_normalization:
     distribution: categorical
-    choices: [false]        # paper's architecture has no batch norm
+    choices: [false]
   activation:
     distribution: categorical
     choices: [elu, relu, sigmoid, softmax, softplus, tanh]
 
-# fixed training parameters (not searched)
-# No `loss` key: the loss IS the distribution's negative log-likelihood, chosen
-# by `distribution` above. It also drives early stopping and the Optuna
-# objective, so training and model selection stay consistent.
+# No `loss`: the NLL of `distribution` (training, early stopping and the search).
 training:
   max_epochs: 1500
-  early_stopping_patience: 50   # paper: 50
+  early_stopping_patience: 50
   optimizer: adam
   gradient_clip_norm: 1.0
   num_workers: 0
 
-# ensemble
-# The paper runs 4 independent models and combines them. Implemented scheme:
-# qEns (quantile averaging). pEns (equally-weighted mixture) is the upgrade path
-# noted in DDNNForecaster._combine.
-ensemble:
+ensemble:                  # qEns: quantile averaging over the seeds
   seeds: [42, 1337, 7, 2024]
 
-# feature handling (inherited preprocessing layer — see dnn_multi.yaml)
-# Covers all 14 of the paper's input groups that this artifact carries: price
-# lags, load forecasts, RES forecasts, weather, neighbor zones, calendar, and
-# fuel + EUA carbon prices.
-#
-# fuel_* sits in per_day_columns, NOT per_hour_columns: TTF gas and EUA carbon
-# are DAILY closes forward-filled across the day, so widening them x24 would
-# produce 144 near-identical columns. Taken once per day (at hour 00) that is 6
-# columns carrying the same information — and it matches how the paper feeds
-# them, as one value per day. They are lagged-only in the artifact
-# (lag_24/48/168), i.e. day-ahead admissible: D's close settles after gate
-# closure. NB the EUA series only starts ~2021-10, which is what caps the
-# artifact's start date.
+# As dnn_multi.yaml.
 feature_handling:
   min_hours_per_day: 20
   per_hour_columns:
@@ -129,16 +82,12 @@ feature_handling:
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # TTF gas + EUA carbon, daily closes (6 cols)
+    - fuel_*                 # daily closes: per day, not widened
   one_hot_columns:
     - day_of_week
     - month
 
-# MI feature pre-filter (widened-column level)
-# DEVIATION from the paper: it selects features via 14 binary feature-group
-# switches inside the Optuna search. This platform's shared MI top-k filter is
-# used instead (same mechanism as dnn_multi/dnn/lightgbm), recomputed on season
-# change. top_k: null disables it.
+# MI top-k as dnn_multi (paper: 14 feature-group switches in the search).
 feature_filter:
   top_k: 300
   always_keep:
@@ -148,9 +97,8 @@ feature_filter:
     - iso_week
     - is_dst
     - is_holiday
-    - fuel_*                 # canonical paper drivers; 6 cols, cheap to protect
+    - fuel_*
 
-# compute target / reproducibility
 device: auto
 seed: 42
 deterministic: true

@@ -116,9 +116,9 @@ def test_ffill_cap_still_applies_to_interior_gaps():
 
 
 def test_a_feed_missing_for_tomorrow_degrades_the_run_instead_of_blanking_it(tmp_path, monkeypatch):
-    """2026-09-28: DE_LU's load forecast was absent for tomorrow and the no-NaN gate
-    deleted all 24 forward hours. An operational build (forward_until) drops the
-    gapped column instead; a backtest build keeps the old row-dropping behaviour."""
+    """A feed missing for tomorrow must not let the no-NaN gate delete all 24 forward
+    hours. An operational build (forward_until) drops the gapped column instead; a
+    backtest build still drops the rows."""
     from epf.features import build_features as bf
     from epf.features import feature_view
 

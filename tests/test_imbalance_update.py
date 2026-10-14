@@ -1,4 +1,4 @@
-"""Quarter-hourly imbalance job, steps 1-3 (T7). Offline: the download is stubbed.
+"""Quarter-hourly imbalance job and its scheduler. Offline: the downloads are stubbed.
 DB tests run on a pytest tmp_path — NEVER the real data/database/ path."""
 
 import threading

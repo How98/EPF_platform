@@ -1,12 +1,9 @@
-# Walk-forward backtest of the DK1 imbalance-price target (T5).
+# Walk-forward backtest of the DK1 imbalance-price target.
 #   python -m scripts.run_evaluation --config configs/evaluation_imbalance.yaml --model lightgbm
-# Model families share their per-family YAML with the day-ahead runs; only the
-# artifact, the benchmark and the best-params namespace differ.
+# Model families read their own per-family YAML, as in the day-ahead runs.
+# Why: docs/config-decisions.md#evaluation_imbalance.
 
 walk_forward:
-  # Artifact starts 2025-03-26 (single pricing rule from 03-19 + one week of lags).
-  # Test from 2025-12-01: >= 8 months of training at the first block, and the
-  # window spans both sides of the 2026-03-04 dominating-direction change.
   train_start: '2025-03-26'
   test_start:  '2025-12-01'
   test_end:    '2026-09-27 21:45:00'
@@ -17,23 +14,15 @@ walk_forward:
 artifact:
   path: 'data/features/features_dk1_imbalance_15min.parquet'
   target_col: 'imbalance_price_eur_mwh'
-  # Keys the best-params store: imbalance tunings never mix with the day-ahead
-  # 'dk1' entries (T5: "best-params namespaced by target").
-  region: 'dk1_imbalance'
-  # rMAE denominator (D5): the day-ahead spot of the same quarter. Persistence is
-  # reported as its own run (--model persistence), as is da_spot.
-  benchmark: 'da_spot'
+  region: 'dk1_imbalance'         # best-params store namespace, apart from day-ahead 'dk1'
+  benchmark: 'da_spot'            # rMAE denominator: the DA spot of the same quarter
   metadata_cols: []
 
 output:
   root: 'results/imbalance'
   run_id: null
 
-# Loss for this target: L1 (decided 2026-09-29). The imbalance price sits exactly
-# at spot in ~22 % of quarters with fat-tailed deviations; Berhu's quadratic
-# branch pulled forecasts to the mean. Backtest h = 60, 2025-12-01 -> 2026-09-27,
-# LightGBM MAE: Berhu 81.22, L1 56.74 (da_spot 51.94).
-model_overrides:
+model_overrides:                  # L1 loss for this target
   lightgbm:
     fixed_params: {objective: regression_l1, metric: mae}
   xgboost:
@@ -42,14 +31,10 @@ model_overrides:
     training: {loss: l1}
 
 model:
-  # Per-row families only: 'da_spot', 'persistence', 'lightgbm', 'xgboost', 'dnn',
-  # 'ddnn_row', 'two_stage'.
-  # dnn_multi / ddnn are per-day and refused on this artifact (orchestrate.PER_DAY_FAMILIES).
-  # SERVED MODEL, decided 2026-10-06 (Guillermo): two_stage, tuned per stage, on the E2
-  # artifact. y_pred (probability-weighted medians) is the dispatch input; the quantile
-  # grid is served after the rolling PIT remap (scripts/recalibrate_quantiles.py).
-  # Tuned params: EPF_PARAM_STORE=results/imbalance/best_params_h15_e2_ts.yaml
-  # (without it, the first block of each season runs the ~6-min per-stage search).
+  # Per-row families only (da_spot, persistence, lightgbm, xgboost, dnn, ddnn_row,
+  # two_stage); per-day families are refused on this artifact.
+  # two_stage's tuned params: EPF_PARAM_STORE=results/imbalance/best_params_h15_e2_ts.yaml,
+  # or the first block of each season runs a ~6-min search.
   name: 'two_stage'
   residual_correction: false
   random_seed: 42

@@ -68,6 +68,17 @@ Dataset gets the training Dataset's params); the operational subprocess silences
 harness's expected "test target entirely NaN" warning. Also fixed: the settled-prices
 line named tomorrow by its UTC start date (a day early). Test: `tests/test_logs.py`.
 
+**Comment cleanup, group 1 of 3 (configs) done (uncommitted).** Every config's comments
+cut to a unit/meaning; the reasons moved to the new `docs/config-decisions.md` (one
+section per config, a row per key). Parsed values verified identical for all 31 configs.
+Group 2 (code) done: decision tags, step/phase numbers (T7, D1, "step 6", "3b") and
+history narration removed from 21 files (`epf/`, `scripts/`, `app/`, `run.py`); dates
+that describe the data (feed start dates, the 2025-10-01 MTU switch, the A03 fix that
+marks which DBs need repair) kept. Verified: the code's AST, docstrings aside, is
+identical to HEAD. Group 3 (tests) done: incident dates, roadmap and section
+references, and "the old …" phrasings out of 7 test files; fixture provenance dates kept.
+**Comment cleanup complete** (priority 3).
+
 **Railway logs read 2026-10-14 ~10:45 UTC:**
 - Drift rows exist: 10-13 `warn: down -24.5 pp; at +14.9 pp` (0 served), 10-14
   `warn: down -26.1 pp; at +12.2 pp; up +13.9 pp` (11 served). The regime mix of the
@@ -84,7 +95,7 @@ line named tomorrow by its UTC start date (a day early). Test: `tests/test_logs.
 - Checks: battery reset at local midnight 2026-10-14 22:00 UTC (SoC 1.0 MWh, budget 2.0);
   volume space (`energy.duckdb.gz` / `.part` leftovers — Guillermo, ssh `du`).
 - Rotate the ENTSO-E token after the deploy.
-- Next: comment cleanup (priority 3), then decision 5 option A (own branch).
+- Next: decision 5 option A (`forecasts.duckdb` on the volume, ATTACHed) on its own branch.
 - After the deploy: set an alert on `@level:warn` (quarter fallback) and `@level:error`.
 - Hardening not done: volume backups; an external alert keyed on the WARNING quarter line.
 - T9 (README caveats); drift reassessment with October's data; optional git history

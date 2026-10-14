@@ -148,7 +148,7 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
     forward_until (operational builds only): the unpriced hours up to this stamp
     are the ones a forecast must cover. A feature column with any gap there is
     DROPPED rather than letting the no-NaN gate delete those hours — one feed
-    that has not published (2026-09-28: DE_LU's load forecast) would otherwise
+    that has not published would otherwise
     cost the whole delivery day. Nothing is imputed; the models refit without
     the column. The dropped names travel in `attrs["forward_dropped"]`, which
     parquet preserves."""

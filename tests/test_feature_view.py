@@ -203,7 +203,7 @@ def test_dk1_config_parses():
     assert spec.region == "DK1"
     assert "GB" not in spec.flow_neighbors      # explicitly excluded
     assert set(spec.generation) == {"DK1", "DE_LU", "NO2"}
-    assert spec.wx_fc_fallback_actuals          # pre-2022 era enabled 2026-07-10
+    assert spec.wx_fc_fallback_actuals          # pre-2022 era
 
     cfg = FeatureConfig.from_yaml(config)
     assert cfg.target_col == "price_eur_mwh"    # default kicks in

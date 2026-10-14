@@ -61,7 +61,7 @@ def test_spine_carries_unpriced_future_hours(db, wx_config):
 
 
 def test_no_future_rows_when_nothing_outruns_the_price(db, wx_config):
-    """No load-forecast hours past the last price -> exactly the old spine."""
+    """No load-forecast hours past the last price -> the priced spine, nothing added."""
     con = duckdb.connect(str(db))
     con.execute("DELETE FROM day_ahead_load_forecast WHERE timestamp_utc > ?", [_t(1)])
     con.close()

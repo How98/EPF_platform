@@ -1,4 +1,4 @@
-"""Two-stage imbalance-price model (E3, 2026-10-05; docs/imbalance-battery-project.md §0.5).
+"""Two-stage imbalance-price model (docs/config-decisions.md#two_stage).
 
 The DK1 imbalance price is the spot in a neutral quarter, at or above it when the
 system is short, at or below it when long (98.6 % exact on stored components). So:
@@ -9,14 +9,12 @@ system is short, at or below it when long (98.6 % exact on stored components). S
             `side_levels` (0.5 = the conditional median) and an L2 regressor (mean).
 
 Served:
-  * `y_pred` = spot + P(down)·med_down + P(up)·med_up — probability-weighted medians
-    (decided 2026-10-05: MAE 43.4 vs 47.6 for the three-atom median it replaced; the
-    atom pick was all-or-nothing between regimes);
+  * `y_pred` = spot + P(down)·med_down + P(up)·med_up — probability-weighted medians;
   * `y_pred_mean` = spot + P(up)·E[s|up] + P(down)·E[s|down] — the mixture mean;
-  * with more than one side level (E): the mixture's quantile grid (CRPS, coverage)
+  * with more than one side level: the mixture's quantile grid (CRPS, coverage)
     and its exact median `y_pred_mixmed`. Within a side, quantiles are interpolated
     linearly and held flat beyond the outermost level.
-Tuning (3b, decided 2026-10-06): with a `tuning` block, three Optuna searches per
+Tuning: with a `tuning` block, three Optuna searches per
 season — the classifier on validation log loss, each side's spread model on its median
 pinball (that side's MAE); all quantile levels and the L2 of a side share its params.
 Stored as {classifier, down, up} in the best-params store, so each season is tuned once.
@@ -85,7 +83,7 @@ class TwoStageForecaster:
         """Chronological tail as validation (early stopping and the search)."""
         p = self.config.params
         n_val = max(int(len(X) * p.get("validation_fraction", 0.10)), 1)
-        # Drift experiment (2026-10-13): exponential recency weights on the training
+        # Exponential recency weights on the training
         # rows, halving every `recency_half_life_days` back from the newest; the
         # validation tail stays unweighted. Off unless set.
         w = None
@@ -123,7 +121,7 @@ class TwoStageForecaster:
         if "tuning" not in p:
             return {"classifier": {}, "down": {}, "up": {}}
         nxt = X.index.max() + pd.Timedelta(hours=1)               # as BaseForecaster
-        # `period: month` (drift experiment, 2026-10-13) keys the store by month: one search a month.
+        # `period: month` keys the store by month: one search a month.
         season = f"{nxt:%Y-%m}" if p["tuning"].get("period") == "month" else season_of(nxt)
         if season == self._season:
             return self._best_params

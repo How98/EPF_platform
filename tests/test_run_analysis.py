@@ -89,7 +89,7 @@ def test_palette_resolves_real_run_directory_names():
 
 def test_ordered_models_keeps_unknown_families():
     """MODEL_COLORS is a palette, not a whitelist: an unlisted family must still
-    appear in the figures (it used to be silently dropped)."""
+    appear in the figures."""
     from epf.evaluation.palette import ordered_models
 
     out = ordered_models(["DDNN", "MysteryNet", "Naive", "LEAR"])

@@ -1,65 +1,36 @@
-# =============================================================================
-# DK1 imbalance-price features — 15-minute target, forecast issued h minutes
-# before each quarter (docs/imbalance-battery-project.md §0, T4).
-#
-# Built by epf/features/imbalance.py (a sibling of the hourly day-ahead view,
-# not a bend of it): python -m scripts.build_imbalance_features
-# Reads the DB only; writes nothing to it.
-# =============================================================================
+# Experiment, lead-time sweep: h = 60 (lags shifted to stay admissible).
+# Values and keys: see dk1_imbalance_features.yaml; why: docs/config-decisions.md#dk1_imbalance_features.
 
 region: DK1
 holiday_country: DK
 local_tz: Europe/Copenhagen
 
-# Single pricing rule from 2025-03-19 (decided 2026-09-15); ~18 months.
 start: "2025-03-19T00:00:00Z"
 output_path: data/features/features_dk1_imbalance_15min_h60.parquet
 target_col: imbalance_price_eur_mwh
 
-# D1 sweep variant of dk1_imbalance_features.yaml (h = 60; superseded by D1 = 15, 2026-10-02).
 lead_time_min: 60
 
-# Structural breaks as 0/1 columns (timestamp >= date).
-# 2026-03-04: dominating direction follows satisfied demand.
 regime_breaks:
   regime_dd_satisfied_demand: "2026-03-04"
 
-# Realized series: lagged-only, in quarter steps. One entry per publication-delay
-# group; `table:` names the DB table (default: the key), so one table can split into
-# groups. Each group's smallest lag must satisfy k*15 >= 15 + publication_delay_min
-# + lead_time_min — the build fails otherwise (validation.assert_lead_time_admissible).
-# Delays: T2, measured 2026-09-29 14:08-18:07 UTC, 16 quarters, 5-min poll, minutes
-# after quarter CLOSE to first non-null sighting; the max (an upper bound, the true
-# delay is <= it) rounded up to the next 5 min. Lags per group at h = 60: the first
-# four admissible quarters, then 4 h / 6 h back, the same quarter yesterday (96)
-# and last week (672).
 realized:
-  imbalance_price:       # price + mFRR marginal prices: max 28.2 min
+  imbalance_price:
     table: imbalance_prices
     publication_delay_min: 30
     lags_q: [7, 8, 9, 10, 16, 24, 96, 672]
     columns: [imbalance_price_eur_mwh,
               mfrr_marginal_up_eur_mwh, mfrr_marginal_down_eur_mwh]
-  imbalance_state:       # satisfied demand, direction, aFRR volumes: max 13.2 min
+  imbalance_state:
     table: imbalance_prices
     publication_delay_min: 15
     lags_q: [6, 7, 8, 9, 16, 24, 96, 672]
     columns: [satisfied_demand_mw, dominating_direction, afrr_up_mwh, afrr_down_mwh]
   mfrr_energy_activation:
-    # First seen ~20 min BEFORE the quarter opens (min -23.0, max -16.5). Held at 0
-    # (= final once the quarter closes) rather than negative: a pre-delivery value
-    # may still be revised, and the DB stores the last one.
     publication_delay_min: 0
     lags_q: [5, 6, 7, 8, 96]
     columns: [total_up_mw, total_down_mw]
 
-# Future-known at the quarter: published day-ahead, so at-quarter is admissible
-# for any h below ~12 h. {table: {DB column: feature name}}. Hourly rows hold
-# across their four quarters; a quarter-hourly hour with a missing quarter stays
-# missing (no fill past what the source published).
-# The DA spot is future-known here — the opposite of its role in the DA model.
-# TSO RES forecasts (removed from the DA model, option A 2026-09-21) are
-# published by 18:00 CET on d-1, so they are admissible intraday.
 future_known:
   day_ahead_prices: {price_eur_mwh: da_price_eur_mwh}
   day_ahead_load_forecast: {load_mw: load_forecast_mw}

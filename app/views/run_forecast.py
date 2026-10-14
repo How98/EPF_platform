@@ -1,6 +1,6 @@
 """Run a walk-forward evaluation in-process, with the harness logs streaming live.
 
-Split out of the old Forecasts page. Dev-only: the imports below pull
+Dev-only: the imports below pull
 torch/LightGBM/XGBoost (~800 MB resident) into the web process, which is exactly
 what the deployment's subprocess model exists to avoid.
 """

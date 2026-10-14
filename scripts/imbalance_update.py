@@ -1,11 +1,9 @@
-"""Quarter-hourly imbalance job (T7): refresh the balancing feeds, build the artifact tails.
+"""Quarter-hourly imbalance job: refresh the balancing feeds, build the artifact tails,
+predict (scripts/imbalance_live.py, in a subprocess), serve through the fallback chain,
+log, remap the quantiles and dispatch the battery. run.py runs it every quarter.
 
-    python -m scripts.imbalance_update      # one quarter: refresh, predict, log
+    python -m scripts.imbalance_update      # one quarter
     python -m scripts.imbalance_update --seed-backtest   # once, before go-live
-
-Steps 1-3 of the T7 roadmap; scripts/imbalance_live.py (step 4) splices the tails and
-predicts in a subprocess. Fallback chain, forecast log, PIT remap, dispatch (5-7) and
-the run.py thread (8) build on these.
 
 Like daily_update, this runs in the process that holds the DuckDB file; it writes
 only through `_insert_df`, which takes `WRITE_LOCK` per write.
@@ -40,7 +38,7 @@ LOG = logging.getLogger("imbalance_update")
 LIVE_DATASETS = ("ImbalancePrice", "MfrrEnergyActivationMarket", "PowerSystemRightNow")
 REGION = "DK1"
 
-# Served model's inputs first; E1 is the fallback for feed gaps (decided 2026-10-06).
+# Served model's inputs first; E1 covers the 1-minute feed's gaps.
 ARTIFACT_CONFIGS = {
     "e2": PROJECT_ROOT / "configs" / "dk1_imbalance_features.yaml",
     "e1": PROJECT_ROOT / "configs" / "dk1_imbalance_features_e1.yaml",
@@ -49,14 +47,14 @@ ARTIFACT_CONFIGS = {
 LOOKBACK_MIN = 75        # the 60-min realtime window + delay; also re-fills late values
 LOOKAHEAD_MIN = 60       # mFRR activation totals are out before the quarter opens
 MAX_CATCHUP_DAYS = 7     # after downtime; longer gaps are a Data Manager backfill
-LOCK_TIMEOUT_SEC = 180   # decision 2 (2026-10-07): wait up to 3 min, then use what is stored
+LOCK_TIMEOUT_SEC = 180   # then forecast from what is stored
 TAIL_DAYS = 2.0          # incremental rebuild; covers rows an earlier build dropped for a late feed
 LIVE_DIR = OPERATIONAL_DIR / "imbalance"   # tails, models, predictions (on the volume)
 PREDICTION = LIVE_DIR / "prediction.parquet"   # predict subprocess -> server
-LEAD_TIME = pd.Timedelta(minutes=15)       # h (D1): issued at W, forecasts the quarter opening at W + h
+LEAD_TIME = pd.Timedelta(minutes=15)       # h: issued at W, forecasts the quarter opening at W + h
 PREDICT_TIMEOUT_SEC = 300
 
-# Forecast log (step 5, decided 2026-10-07: a DuckDB table written by this process).
+# Forecast log, written by this process (the predict subprocess cannot open the DB).
 # One row per (quarter, model): 'e2' / 'e1' as the subprocess returned them, and
 # 'served' = the fallback chain's choice, `source` naming the model behind it.
 # Realised prices are joined from imbalance_prices when needed, never stored here.
@@ -75,7 +73,7 @@ LOG_DDL = f"""CREATE TABLE IF NOT EXISTS {LOG_TABLE} (
     {", ".join(f"{c} DOUBLE" for c in LOG_VALUES)},
     PRIMARY KEY (timestamp_utc, model))"""
 
-# Live PIT remap (step 6, decided 2026-10-07): one map per model per day, from that
+# Live PIT remap: one map per model per day, from that
 # model's own logged forecasts of the PIT_WINDOW_DAYS before the day and the realised
 # prices; fewer than PIT_MIN_DAYS days -> the raw grid is served. As the daily fit,
 # a day's map exists from DAY_ROLLOVER (the 23:45 price is out by ~00:30); quarters
@@ -89,7 +87,7 @@ PIT_DDL = f"""CREATE TABLE IF NOT EXISTS {PIT_TABLE} (
     timestamp_utc TIMESTAMPTZ NOT NULL, model VARCHAR NOT NULL, n_days INTEGER, n_rows INTEGER,
     {", ".join(f"{c} DOUBLE" for c in TAU_COLS)},
     PRIMARY KEY (timestamp_utc, model))"""
-# Simulated dispatch (step 7, decided 2026-10-07): battery.mpc_day one quarter at a
+# Simulated dispatch: battery.mpc_day one quarter at a
 # time. State lives in the table; a quarter with no row (job down) was idle. Revenue
 # = DT * net_mw * realised price, joined when read, never stored.
 DISPATCH_TABLE = "battery_dispatch"
@@ -100,7 +98,7 @@ DISPATCH_DDL = f"""CREATE TABLE IF NOT EXISTS {DISPATCH_TABLE} (
     budget_after_mwh DOUBLE)"""
 BATTERY_CONFIG = PROJECT_ROOT / "configs" / "battery.yaml"
 
-# Drift (step 9, decided 2026-10-07): daily, the last DRIFT_DAYS' regime shares
+# Drift: daily, the last DRIFT_DAYS' regime shares
 # (realised price below / at / above the spot) vs the served model's training sample,
 # warn beyond DRIFT_SHARE_PP; and the served forecast's MAE / PIT coverage over the
 # same days vs the backtest (two_stage_h15_e2_tuned, weighted rule), warn when the
@@ -223,7 +221,7 @@ def spot_price(con, target: pd.Timestamp) -> float | None:
 
 
 def serve(pred: pd.DataFrame, spot: float | None) -> dict:
-    """Fallback chain E2 -> E1 -> DA spot (decided 2026-10-06/07). The served row
+    """Fallback chain E2 -> E1 -> DA spot. The served row
     carries the chosen model's forecast; `status` says why when it is a fallback."""
     by = pred.set_index("model")
     why = []
@@ -297,7 +295,7 @@ def remap_served(con, served: dict, now: pd.Timestamp) -> dict:
 
 
 def seed_log_from_backtest(db_path: Path | str = DB_PATH) -> None:
-    """Decision 4 (2026-10-07): the backtest forecasts enter the log as status
+    """The backtest forecasts enter the log as status
     'backtest' so the PIT remap has its window from the first live day. Fill-missing
     upsert: never overwrites a live row."""
     for model, run in BACKTEST_RUNS.items():
@@ -332,7 +330,7 @@ def dispatch(con, target: pd.Timestamp, forecast: float | None, source: str,
              issued: pd.Timestamp, b: Battery) -> dict:
     """Commit quarter `target`: plan on [forecast, DA spot to the end of the local
     delivery day — published the day before] from the day's last committed state
-    (soc0 and a full budget at its start; decided 2026-10-07, option B).
+    (soc0 and a full budget at its start).
     A quarter already decided is returned unchanged; one that cannot be planned
     (no forecast, a missing spot, an infeasible MILP) is idle with a status."""
     with WRITE_LOCK:

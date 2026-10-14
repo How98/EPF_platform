@@ -48,7 +48,7 @@ def test_native_resolution_leaves_the_frame_alone():
 
 def test_hourly_mean_matches_the_artifact_reduction():
     """The feature artifact's target is the hourly *mean* of the MTUs, not the :00
-    snapshot (§12, 2026-09-15). A chart claiming 'hourly' must agree with it."""
+    snapshot. A chart claiming 'hourly' must agree with it."""
     idx = pd.date_range("2026-01-15 00:00", periods=8, freq="15min", tz="UTC")
     df = pd.DataFrame({"price": [10, 20, 30, 40, 1, 2, 3, 4]}, index=idx)
     ctx = Context(zone="DK1", day=dt.date(2026, 1, 15), tz_label="CET",

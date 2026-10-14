@@ -218,7 +218,7 @@ def write_artifact(df: pd.DataFrame, path: Path) -> pd.DataFrame:
 def splice_artifact(path: Path, new: pd.DataFrame) -> pd.DataFrame:
     """Replace the artifact's rows from new's first row on with `new`. The live job
     builds `new` from the DB in the server process and splices it in a subprocess:
-    reading and rewriting the full parquet leaves ~500 MB resident (measured 2026-10-07)."""
+    reading and rewriting the full parquet leaves ~500 MB resident."""
     old = pd.read_parquet(path)
     if list(new.columns) != list(old.columns) or old.attrs != new.attrs:
         raise ValueError("Config changed since the artifact was built: run a full build.")

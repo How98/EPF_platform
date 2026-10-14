@@ -8,7 +8,7 @@ both tables side by side: `wx_fc_<var>_<zone>_<point>` (weather_forecast,
 admissible day-ahead) and `wx_act_<var>_<zone>_<point>` (weather_actuals,
 realized — consumed lagged-only downstream; the leakage gate enforces it).
 
-Every source is averaged to the UTC hour (decision 2026-09-15): since the
+Every source is averaged to the UTC hour: since the
 2025-10-01 15-minute MTU go-live the day-ahead price, and many exogenous series
 before it, arrive quarter-hourly, and the hourly value is the mean of the
 quarters — not the :00 quarter. Native hourly rows average to themselves.
@@ -36,11 +36,9 @@ from epf.features.calendar import build_calendar_features
 __all__ = ["ViewSpec", "view_name", "build_feature_view", "load_feature_frame"]
 
 # Generation columns that report null when the value is semantically zero
-# (solar at night, idle peakers/pumps, offline plants). Extended 2026-09-16 (user
-# decision) to the whole dispatchable fleet: ENTSO-E publishes NULL for a unit that
-# simply is not running, and once trailing forward-fill was removed a single idle
-# plant NULLed its column and truncated the artifact by days —
-# gen_dk1_fossil_hard_coal, dark since 2026-09-09, capped the build at 2026-09-10.
+# (solar at night, idle peakers/pumps, offline plants): the whole dispatchable fleet.
+# ENTSO-E publishes NULL for a unit that is not running, and without trailing
+# forward-fill one idle plant would NULL its column and truncate the artifact.
 # Wind and other_renewable deliberately stay out: they are not dispatchable, so a
 # NULL there is likelier a reporting gap than a true zero and should still drop the row.
 GEN_COLS_COALESCE_ZERO = frozenset({
@@ -55,8 +53,8 @@ RES_COLUMNS = ("solar", "wind_offshore", "wind_onshore")
 _HOUR = "to_timestamp(floor(epoch(timestamp_utc) / 3600) * 3600)"
 
 # Open-Meteo stamps these at the END of their interval: hourly shortwave_radiation
-# is the mean over the preceding hour, precipitation its sum (verified 2026-09-24:
-# hourly(T) = mean of the 15-min values T-45..T, in the forecast archive and ERA5).
+# is the mean over the preceding hour, precipitation its sum (hourly(T) = mean of the
+# 15-min values T-45..T, in the forecast archive and ERA5).
 # The spine stamps an hour at its START, so they are re-stamped one hour earlier.
 # Wind, temperature and pressure are instantaneous and stay where they are.
 WX_PERIOD_END_COLS = ("ssrd_wm2", "precipitation_mm")
