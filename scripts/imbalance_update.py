@@ -434,7 +434,9 @@ def run_quarter(now: pd.Timestamp | None = None, db_path: Path | str = DB_PATH) 
             check_drift(con, (now - DAY_ROLLOVER).floor("D"))   # once a day, after the fit
         except Exception:                                 # noqa: BLE001 - monitoring only
             LOG.exception("Drift check failed.")
-    LOG.info("Quarter %s: served %s (%s) %.2f; battery %s net %+.3f MW, SoC %.3f MWh",
+    # WARNING on any fallback or idle battery, so an alert can key on the level.
+    level = logging.INFO if served["status"] == "ok" and act["status"] == "ok" else logging.WARNING
+    LOG.log(level, "Quarter %s: served %s (%s) %.2f; battery %s net %+.3f MW, SoC %.3f MWh",
              target, served["source"], served["status"],
              served["y_pred"] if served["y_pred"] is not None else float("nan"),
              act["status"], act["net_mw"], act["soc_after_mwh"])

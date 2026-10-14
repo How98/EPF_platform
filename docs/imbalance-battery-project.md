@@ -7,35 +7,54 @@ points at a real file; every claim about data availability was probed live._
 
 ---
 
-## ▶ RESUME HERE — handoff 2026-10-13 (rollout in progress)
+## ▶ RESUME HERE — handoff 2026-10-14 (rollout done, live on Railway)
 
 > **First action next session (his standing instruction):** read `docs/`, give Guillermo a
 > written status preview, then present the open items below — run nothing before he
 > approves. Git is manual.
 
-**Where T7 stands:** steps 1–10 done; step 11 (Railway rollout) is mid-way, done by
-Guillermo by hand from the runbook in the 2026-10-13 log below. **Railway deploys the
-`prod` branch**, which has no imbalance job: the volume can take the new data under
-`prod`, the job starts only once `Battery_implementation` is merged into `prod`.
+**Where T7 stands:** steps 1–11 done. `Battery_implementation` merged into `prod`
+(`865b85d`); Railway deployed 2026-10-13 18:45 UTC with the swapped volume and
+`EPF_ENABLE_IMBALANCE=1`. First live quarter 19:15 UTC served E2, battery dispatched.
+The 2026-10-14 fixes below (token masking, price retry, WARNING on fallback) are
+uncommitted at handoff → commit on the working branch, merge into `prod`, push.
 
-**Rollout order (2026-10-13):**
-1. Upload the package `data/database_dev/railway_upload/` (DB gz, both artifacts, merged
-   store; `SHA256SUMS`), swap on the volume (no `energy.duckdb.wal` present), restart.
-   Still on `prod` code — day-ahead unaffected.
-2. Commit on `Battery_implementation`: thread cap, drift switches + test, `.gitignore`
-   (`data/database_dev/`, `data/live_trial`, `data/features_dev`, `data/features_live`),
-   `configs/experiments/drift_1013/`, docs; `git rm -r --cached data/live_trial
-   data/features_dev data/features_live data/features/features_dk1_hourly.parquet`
-   (prod reads artifacts from the volume, `EPF_FEATURES_DIR=/app/data/features`).
-3. Merge `prod` → `Battery_implementation` (one commit, `0464ca3` gate-closure fix;
-   `git merge-tree` dry run: no conflicts), full suite, then fast-forward `prod` and push.
-   `EPF_ENABLE_IMBALANCE=1` is already set on Railway → the thread fits at boot.
-4. Check on Railway: `Fitted e2/e1` in the logs (~20 s expected at 4 threads), quarters
-   `served e2 (ok)`, memory (fit child peaks ~1.3 GB on top of the web process).
+**Open:**
+- Checks still pending: battery reset at local midnight on a normal night (2026-10-14
+  22:00 UTC — first quarter of the day plans from SoC 1.0 MWh, budget 2.0); first
+  `imbalance_drift` row (DB-side; not readable from outside while the server holds the
+  file); volume space (`energy.duckdb.gz` / `.part` leftovers removed? — Guillermo, ssh `du`).
+- 2026-10-25 autumn DST: E2 has no row for 7 quarters (E1 serves) — accept or bridge.
+- Optional: rotate the ENTSO-E token (it reached the Railway logs before the fix).
+- Hardening not done: volume backups; an external alert keyed on the WARNING quarter line.
+- T8 (app pages), T9 (README caveats); decision 5 option A (proposed, not approved);
+  drift reassessment with October's data; optional git history purge; delete the ~10 GB
+  local scratch in `data/database_dev/` (`railway_upload/`, `railway_1013*.duckdb`).
 
-**Open after the rollout:** T8 (app pages), T9 (README caveats); decision 5 option A
-(separate `forecasts.duckdb`, proposed, not approved); purge old binaries from git
-history (optional, `git filter-repo` + force push); E2 over the autumn DST hole (below).
+## 2026-10-14 session log (first live night)
+
+- **19:15–21:45 UTC (10-13):** 11/11 quarters served E2, battery dispatched.
+  Boot fit on Railway: e2 51 s, e1 43 s (4 threads; slower than the 19 s local measure).
+- **00:35 refit:** e2 31 s, e1 27 s, both trained through 10-13 21:45 UTC. ✅
+- **Incident, 22:00 → 10:00 UTC (49 quarters lost):** every quarter `e2 no_row; e1
+  no_row`, from 22:45 also `no spot`, battery idle. Cause: no DK1 day-ahead for the 14th
+  in the DB. The 13:00 UTC top-up of the 13th wrote it into the *old* volume DB; the swap
+  at 17:54 put back the 12:26 snapshot, taken before the auction published. A rollout
+  artifact (a restart keeps the DB), but it exposed that a failed top-up silently costs
+  the whole night. Healed by the 09:00 run (ENTSO-E part took 56 min — API read timeouts,
+  a 599 on SE3→DK1, a 400 on NL generation — so recovery came at the 10:15 quarter).
+  Exclude these quarters from the live evaluation.
+- **Concurrency (daily job + quarters):** passed — the 09:15–10:00 quarters ran on time
+  during the 65-min daily run; peak memory 3.85 GB of 8, CPU max 2.3 of 8.
+- **Fixes (approved):**
+  - `run.py::_prices_scheduler` — `refresh_prices` now returns whether tomorrow's DK1
+    delivery day is fully priced; if not, one retry `PRICES_RETRY` (2 h) later, then an
+    ERROR line.
+  - `imbalance_update.run_quarter` — the quarter line is WARNING on any fallback or idle
+    battery (an alert can key on the level).
+  - `epf/data/entsoe.py` — the ENTSO-E token reached the Railway logs through urllib3's
+    retry warnings (full URL). urllib3's pool logger set to ERROR; a connection error's
+    message has the token masked. Tests: +2 (suite 156).
 
 ## 2026-10-13 session log
 

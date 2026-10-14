@@ -54,6 +54,7 @@ def _seconds_until(hour_utc: int) -> float:
 # Settled-price top-up after the auction publishes (~12:42 CET = 10:42 UTC in
 # summer, 11:42 UTC in winter); 13:00 UTC clears it year-round. -1 disables it.
 DEFAULT_PRICES_HOUR_UTC = 13
+PRICES_RETRY = timedelta(hours=2)
 
 # A feed that has not published at the scheduled hour (2026-09-24: four zones'
 # day-ahead load forecasts missing at 09:05 UTC) gets one targeted second try this
@@ -145,16 +146,29 @@ def _retry() -> None:
         LOG.exception("Retry failed; the first run's forecast (if any) stands.")
 
 
+def _refresh_prices() -> bool:
+    try:
+        from scripts.daily_update import refresh_prices
+        return refresh_prices()
+    except Exception:
+        LOG.exception("Settled-price top-up failed.")
+        return False
+
+
 def _prices_scheduler(hour_utc: int) -> None:
     """Afternoon: fetch the auction result so tomorrow's forecast gets its settled
-    price the same day. Its own thread and hour; it never overlaps the morning job."""
+    price the same day. Its own thread and hour; it never overlaps the morning job.
+    Tomorrow's DK1 prices still missing -> one retry PRICES_RETRY later: the
+    imbalance job needs them from local midnight, the morning run is too late."""
     while True:
         time.sleep(_seconds_until(hour_utc))
-        try:
-            from scripts.daily_update import refresh_prices
-            refresh_prices()
-        except Exception:
-            LOG.exception("Settled-price top-up failed; the next morning's run catches up.")
+        if _refresh_prices():
+            continue
+        LOG.warning("Tomorrow's DK1 day-ahead incomplete — retrying in %s.", PRICES_RETRY)
+        time.sleep(PRICES_RETRY.total_seconds())
+        if not _refresh_prices():
+            LOG.error("Tomorrow's DK1 day-ahead still incomplete: the imbalance job falls "
+                      "back from local midnight until the morning run.")
 
 
 def _scheduler(hour_utc: int, retry_minutes: int) -> None:

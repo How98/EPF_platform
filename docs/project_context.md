@@ -554,6 +554,11 @@ Forecasts page's cross-model mode / `scripts.run_results_analysis`.
   autumn repeated hour has no `PowerSystemRightNow`, E1 covers it; drift experiments: no
   variant helps on the drift weeks. Railway deploys `prod` (no imbalance job yet) —
   merge plan and details in the imbalance doc's RESUME HERE. Suite 152.
+  **2026-10-14:** live on Railway since 10-13 18:45 UTC (`prod` 865b85d). First night:
+  00:35 refit and the daily job alongside the quarters OK (peak 3.85 GB of 8); 49
+  quarters lost overnight to a missing DK1 day-ahead (the volume swap put back a
+  pre-auction snapshot). Fixes: price top-up retries if tomorrow's DK1 is incomplete,
+  WARNING on fallback quarters, ENTSO-E token masked in logs. Suite 156.
 - **Restarted 2026-09-28** after the day-ahead product was finished. The reconciled
   status, stale assumptions, open decisions (D1–D7) and ordered TODO (T1–T9) live in
   `docs/imbalance-battery-project.md` §0 — that list is authoritative.

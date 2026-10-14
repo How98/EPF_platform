@@ -30,6 +30,7 @@ import duckdb
 import pandas as pd
 
 from epf import DB_PATH, FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
+from epf.battery import delivery_day
 from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather
 from epf.data.entsoe import ZONE_LABELS, ReportConfig, load_api_token
 from epf.features import (
@@ -87,20 +88,32 @@ def refresh_database(days_back: int = 7) -> None:
         add_fuel_prices(con, start.isoformat(), end.isoformat())
 
 
-def refresh_prices() -> None:
+def refresh_prices() -> bool:
     """Afternoon top-up: today's and tomorrow's auction results for every zone,
     nothing else. The morning job runs before the auction clears (~12:42 CET), so
     without this the Day-ahead page shows tomorrow's forecast with no settled price
     beside it until the next morning. No rebuild, no models — the page reads the
-    prices straight from the database."""
+    prices straight from the database.
+
+    Returns True when tomorrow's DK1 delivery day is fully priced. The imbalance job
+    and the battery need it from local midnight on; without it every quarter falls
+    back until the next morning's run (2026-10-14: 49 quarters lost)."""
     today = dt.date.today()
     LOG.info("Settled prices: %s .. %s (end exclusive)", today, today + dt.timedelta(days=2))
+    day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
     with duckdb.connect(str(DB_PATH)) as con:
         add_entsoe_reports(con, ReportConfig(
             api_token=load_api_token(), zones=tuple(ZONE_LABELS.values()),
             period_start=today.isoformat(),
             period_end=(today + dt.timedelta(days=2)).isoformat()),
             only=["day_ahead_prices"])
+        n = con.execute("""SELECT count(*) FROM day_ahead_prices WHERE region = 'DK1'
+            AND timestamp_utc >= ? AND timestamp_utc < ? AND price_eur_mwh IS NOT NULL""",
+            [day, end]).fetchone()[0]
+    expected = (end - day) // pd.Timedelta(minutes=15)
+    if n < expected:
+        LOG.warning("DK1 day-ahead for %s: %d of %d quarters priced.", day.date(), n, expected)
+    return n >= expected
 
 
 def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:

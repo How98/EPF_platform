@@ -3,7 +3,9 @@ DB tests run on a pytest tmp_path — NEVER the real data/database/ path."""
 
 import threading
 
+import duckdb
 import pandas as pd
+import pytest
 
 import scripts.imbalance_update as iu
 from epf.data.database import WRITE_LOCK, create_database
@@ -237,3 +239,34 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
     assert iu.check_drift(con, day)["status"] == r["status"]          # stored once
     assert iu.check_drift(con, day + pd.Timedelta(days=30))["n_quarters"] == 0   # no data: no warning
     con.close()
+
+
+def test_refresh_prices_reports_tomorrow_dk1_coverage(tmp_path, monkeypatch):
+    """The afternoon top-up says whether tomorrow's DK1 day is fully priced (run.py retries if not)."""
+    import scripts.daily_update as du
+    from epf.battery import delivery_day
+    db = tmp_path / "test.duckdb"
+    create_database(db).close()
+    monkeypatch.setattr(du, "DB_PATH", db)
+    monkeypatch.setattr(du, "load_api_token", lambda: "x")
+    monkeypatch.setattr(du, "add_entsoe_reports", lambda *a, **k: None)
+    day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
+    grid = pd.date_range(day, end, freq="15min", inclusive="left")
+    with duckdb.connect(str(db)) as con:
+        con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK1', 50.0)", [[t] for t in grid[:-1]])
+    assert not du.refresh_prices()
+    with duckdb.connect(str(db)) as con:
+        con.execute("INSERT INTO day_ahead_prices VALUES (?, 'DK1', 50.0)", [grid[-1]])
+    assert du.refresh_prices()
+
+
+def test_entsoe_connection_error_masks_token(monkeypatch):
+    import requests
+    import epf.data.entsoe as e
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("Max retries exceeded with url: /api?securityToken=SECRET123")
+    monkeypatch.setattr(e._session, "get", boom)
+    with pytest.raises(requests.RequestException) as info:
+        e._request_with_retry({}, "SECRET123")
+    assert "SECRET123" not in str(info.value)

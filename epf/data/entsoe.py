@@ -5,6 +5,7 @@ Requests are chunked to <=1 year (ENTSO-E per-request cap); period_end is exclus
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -121,6 +122,9 @@ REQUEST_TIMEOUT_SEC = 60
 _session = requests.Session()
 _session.mount("https://", HTTPAdapter(max_retries=Retry(
     total=3, backoff_factor=5, status_forcelist=(429, 500, 502, 503, 504))))
+# urllib3's retry warnings print the full URL, token included (seen in the Railway
+# logs 2026-10-14); the final error still surfaces, token masked, via _request_with_retry.
+logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
 
 def load_api_token(env_path: Path | None = None) -> str:
@@ -155,8 +159,11 @@ def _period_chunks(start: pd.Timestamp, end: pd.Timestamp) -> list[tuple[str, st
 def _request_with_retry(params: dict, api_token: str) -> bytes:
     """GET the ENTSO-E API (retries handled by the session). Error responses raise
     with the ENTSO-E reason text included."""
-    resp = _session.get(ENTSOE_API_URL, params={**params, "securityToken": api_token},
-                        timeout=REQUEST_TIMEOUT_SEC)
+    try:
+        resp = _session.get(ENTSOE_API_URL, params={**params, "securityToken": api_token},
+                            timeout=REQUEST_TIMEOUT_SEC)
+    except requests.RequestException as exc:   # its message carries the URL, token included
+        raise requests.RequestException(str(exc).replace(api_token, "***")) from None
     if not resp.ok:
         raise requests.HTTPError(f"ENTSO-E API returned {resp.status_code}: {resp.text[:500]}")
     return resp.content
