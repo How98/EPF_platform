@@ -130,6 +130,20 @@ def test_market_data_covers_every_entsoe_domain(monkeypatch):
         "Prices", "Load", "Generation", "Transmission", "Balancing", "Weather"]
 
 
+def _store_run(tmp_path, model, day, frame, region="DK1"):
+    """Write a run folder as operational_forecast does and store it as the daily job does."""
+    import yaml
+    from epf.data.forecasts import connect, ingest_dir
+    run = tmp_path / "op" / f"{model}_{day:%Y%m%d}"
+    run.mkdir(parents=True)
+    frame.rename_axis("timestamp_utc").to_parquet(run / "forecasts.parquet")
+    (run / "metadata.yaml").write_text(yaml.safe_dump(
+        {"model_name": model, "run_id": f"{day:%Y%m%d}", "region": region}))
+    with connect(tmp_path / "t.duckdb") as con:
+        assert ingest_dir(con, tmp_path / "op") == [run.name]
+    assert not run.exists()
+
+
 @pytest.mark.parametrize("kind, options, default, expected", [
     # the zones are the series -> the context bar's zone wins
     ("region", ["DK1", "DK2", "DE_LU"], None, ["DK1"]),
@@ -188,9 +202,8 @@ def test_data_manager_refuses_to_render_in_a_readonly_deployment(monkeypatch):
 
 @pytest.mark.parametrize("zone, overlaid", [("DK1", True), ("DK2", False)])
 def test_forecast_overlays_only_the_zone_it_was_made_for(monkeypatch, tmp_path, zone, overlaid):
-    """Run folders carry no region: a DK1 forecast drawn over DK2's settled prices
-    is a chart of two different markets."""
-    import epf
+    """A forecast is stored with its region: a DK1 forecast drawn over DK2's settled
+    prices would be a chart of two different markets."""
     import epf.ui
     from epf.data.database import create_database
     from streamlit.testing.v1 import AppTest
@@ -202,12 +215,9 @@ def test_forecast_overlays_only_the_zone_it_was_made_for(monkeypatch, tmp_path, 
         con.executemany("INSERT INTO day_ahead_prices VALUES (?, ?, ?)",
                         [(t.to_pydatetime(), region, 50.0) for t in idx])
     con.close()
-    run = tmp_path / "op" / f"lear_{day:%Y%m%d}"
-    run.mkdir(parents=True)
-    pd.DataFrame({"y_pred": 60.0}, index=idx).to_parquet(run / "forecasts.parquet")
+    _store_run(tmp_path, "lear", day, pd.DataFrame({"y_pred": 60.0}, index=idx))
 
     monkeypatch.setattr(epf.ui, "DB_PATH", tmp_path / "t.duckdb")
-    monkeypatch.setattr(epf, "OPERATIONAL_DIR", tmp_path / "op")
     at = AppTest.from_file(str(Path(shell.__file__).parent / "views" / "day_ahead.py"))
     at.session_state["ctx_zone"], at.session_state["ctx_day"] = zone, day
     at.run()
@@ -219,7 +229,6 @@ def test_forecast_overlays_only_the_zone_it_was_made_for(monkeypatch, tmp_path, 
 def test_forecast_switch_ddnn_intervals_and_naive_before_the_auction(monkeypatch, tmp_path):
     """DDNN brings its 50/90 % quantiles into the table; a zone with no model runs,
     or a day whose auction has not cleared, still gets the t-168 h naive."""
-    import epf
     import epf.ui
     from epf.data.database import create_database
     from streamlit.testing.v1 import AppTest
@@ -231,12 +240,9 @@ def test_forecast_switch_ddnn_intervals_and_naive_before_the_auction(monkeypatch
                     [(t.to_pydatetime(), "DK1", 50.0) for t in idx]
                     + [((t - pd.Timedelta(days=7)).to_pydatetime(), "DK2", 40.0) for t in idx])
     con.close()
-    run = tmp_path / "op" / f"ddnn_{day:%Y%m%d}"
-    run.mkdir(parents=True)
-    pd.DataFrame({"y_pred": 60.0, "y_q050": 30.0, "y_q250": 50.0, "y_q750": 70.0, "y_q950": 90.0},
-                 index=idx).to_parquet(run / "forecasts.parquet")
+    _store_run(tmp_path, "ddnn", day, pd.DataFrame(
+        {"y_pred": 60.0, "y_q050": 30.0, "y_q250": 50.0, "y_q750": 70.0, "y_q950": 90.0}, index=idx))
     monkeypatch.setattr(epf.ui, "DB_PATH", tmp_path / "t.duckdb")
-    monkeypatch.setattr(epf, "OPERATIONAL_DIR", tmp_path / "op")
 
     def page(zone):
         at = AppTest.from_file(str(Path(shell.__file__).parent / "views" / "day_ahead.py"))

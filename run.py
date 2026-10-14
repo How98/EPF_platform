@@ -188,8 +188,33 @@ def _scheduler(hour_utc: int, retry_minutes: int) -> None:
         _retry()
 
 
+def _migrate_forecasts() -> None:
+    """Move history from before the forecasts database into it: the live imbalance
+    tables and any day-ahead run folders. Idempotent; a no-op once done."""
+    from epf import DB_PATH, OPERATIONAL_DIR
+    if not DB_PATH.exists():
+        return
+    try:
+        import yaml
+
+        from epf.data.forecasts import connect, ingest_dir
+        from scripts.imbalance_update import migrate_live_tables
+        migrate_live_tables(DB_PATH)
+        if OPERATIONAL_DIR.exists():
+            # Folders written before the metadata carried a region.
+            region = yaml.safe_load((PROJECT_ROOT / "configs" / "operational.yaml")
+                                    .read_text())["artifact"]["region"]
+            with connect(DB_PATH) as con:
+                moved = ingest_dir(con, OPERATIONAL_DIR, default_region=region)
+            if moved:
+                LOG.info("Stored %d day-ahead run folder(s) in the forecasts database.", len(moved))
+    except Exception:
+        LOG.exception("Forecasts migration failed; the old tables and folders are kept.")
+
+
 def main() -> None:
     setup_logging()
+    _migrate_forecasts()
 
     if _truthy("EPF_DISABLE_SCHEDULER"):
         LOG.warning("Scheduler disabled (EPF_DISABLE_SCHEDULER); serving only.")

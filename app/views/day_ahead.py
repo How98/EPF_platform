@@ -3,7 +3,7 @@
 Two layers on one page, which is what a market platform's front page is:
   • the *settled* auction result for the selected zone — available for every zone;
   • one *forecast*, picked in a switch: LEAR or DDNN (its 50 % / 90 % intervals
-    shaded) as published by the daily job — DK1 only — or the naive benchmark
+    shaded) as published by the daily job for the modelled zones — or the naive benchmark
     (the price one week earlier), which every zone has, so every zone shows
     something. Before the auction clears only the forecast is drawn.
 
@@ -13,16 +13,14 @@ day, so they are the headline numbers rather than a row count.
 
 import pandas as pd
 import streamlit as st
-import yaml
 
-from epf import OPERATIONAL_DIR, PROJECT_ROOT
+from epf.data.forecasts import latest_da_forecast
 from epf.evaluation.mtu import hourly_to_quarters
 from epf.evaluation.palette import _WONG, NAIVE_COLOR, SERIES_COLORS
-from epf.ui import db_exists, run_query
+from epf.ui import connect, db_exists, run_query
 from shell import chart, context_bar, hour_table, kpi_row, to_display
 
-OPERATIONAL_CONFIG = PROJECT_ROOT / "configs" / "operational.yaml"  # = operational_forecast.DEFAULT_CONFIG
-MODELS = {"LEAR": ("lear_ar", "lear"), "DDNN": ("ddnn",)}  # label -> run-folder model names
+MODELS = {"LEAR": ("lear_ar", "lear"), "DDNN": ("ddnn",)}  # label -> stored model names
 NAIVE = "Naive (t−168 h)"
 QUANTILES = {"P5": "y_q050", "P25": "y_q250", "P75": "y_q750", "P95": "y_q950"}  # per-mille levels
 WEEK = pd.Timedelta(days=7)
@@ -66,28 +64,13 @@ else:
     ])
 
 # ── One forecast at a time, picked in the switch ──
-# Run folders are named <model>_<date> and carry no region, so the zone is
-# taken from the config the daily job runs (one region per deployment).
-FORECAST_ZONE = str(yaml.safe_load(OPERATIONAL_CONFIG.read_text())["artifact"]["region"]).upper()
 quarterly = bool(((price if len(price) else naive).index.minute != 0).any())
-runs = (sorted(OPERATIONAL_DIR.glob("*_*"), key=lambda p: p.name.rsplit("_", 1)[-1], reverse=True)
-        if ctx.zone == FORECAST_ZONE else [])
 
 
 def _latest(models: tuple[str, ...]) -> pd.DataFrame | None:
     """The newest published run of these models that covers the selected day."""
-    for run in runs:
-        f = run / "forecasts.parquet"
-        if run.name.rsplit("_", 1)[0] not in models or not f.exists():
-            continue
-        fc = pd.read_parquet(f)
-        fc = fc[(fc.index >= start) & (fc.index < end) & fc["y_pred"].notna()]
-        if len(fc):
-            meta = run / "metadata.yaml"
-            fc.attrs["degraded_without"] = ((yaml.safe_load(meta.read_text()) or {})
-                                            .get("degraded_without", []) if meta.exists() else [])
-            return fc
-    return None
+    with connect() as con:
+        return latest_da_forecast(con, ctx.zone, models, start, end)
 
 
 def _quarter_steps(df: pd.DataFrame) -> pd.DataFrame:
@@ -149,9 +132,7 @@ if len(common):
 elif price.empty:
     st.caption("This day's auction has not cleared yet — the curve above is the "
                "prediction, made without seeing any of these prices.")
-if ctx.zone != FORECAST_ZONE:
-    st.caption(f"Model forecasts are published for **{FORECAST_ZONE}** only; "
-               f"{ctx.zone} shows the naive benchmark.")
-elif not published:
-    st.caption("No daily model forecast covers this day yet. The scheduled job publishes "
-               "one per delivery day; see **Model performance** for evaluation runs.")
+if not published:
+    st.caption(f"No daily model forecast for **{ctx.zone}** covers this day. The scheduled "
+               "job publishes one per delivery day for each modelled zone; see **Model "
+               "performance** for evaluation runs.")

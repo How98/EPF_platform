@@ -10,9 +10,16 @@ import pytest
 import scripts.imbalance_update as iu
 from epf.data.database import WRITE_LOCK, create_database
 from epf.data.energinet import parse_records
+from epf.data.forecasts import connect, has_table
 
 NOW = pd.Timestamp("2026-10-07 10:07:30", tz="UTC")
 
+
+
+def _db(path):
+    """A fresh market DB with the forecasts DB attached, as the live job opens it."""
+    create_database(path).close()
+    return connect(path)
 
 def test_fetch_window_trailing_catchup_and_cap():
     start, end = iu.fetch_window(NOW, NOW - pd.Timedelta(minutes=5))
@@ -118,17 +125,15 @@ def test_fallback_chain_and_forecast_log(tmp_path):
     iu.log_forecasts(rows, T, T - pd.Timedelta(minutes=15), db)
     rows[0]["y_pred"] = 99.0                                          # a re-run of the quarter
     iu.log_forecasts(rows, T, T, db)
-    import duckdb
-    with duckdb.connect(str(db)) as con:
-        got = dict(con.execute(f"SELECT model, y_pred FROM {iu.LOG_TABLE}").fetchall())
+    with connect(db) as con:
+        got = dict(con.execute(f"SELECT model, y_pred FROM {iu.LOG_TABLE} WHERE region = 'DK1'").fetchall())
     assert got == {"e2": 50.0, "e1": None, "served": 50.0}            # first issue kept
 
 
 def test_live_pit_map_calibrates_from_past_days_only(tmp_path):
-    import duckdb
     import numpy as np
     from epf.data.database import _insert_df
-    con = create_database(tmp_path / "test.duckdb")
+    con = _db(tmp_path / "test.duckdb")
     con.execute(iu.LOG_DDL)
     day = pd.Timestamp("2026-10-07", tz="UTC")
 
@@ -136,8 +141,8 @@ def test_live_pit_map_calibrates_from_past_days_only(tmp_path):
         idx = pd.date_range(first, periods=96 * n, freq="15min", tz="UTC")
         log = pd.DataFrame(np.tile(iu.LEVELS * 100, (len(idx), 1)), columns=iu.QCOLS)  # grid 1..99
         log.insert(0, "timestamp_utc", idx)
-        log["model"], log["status"] = "e2", "backtest"
-        _insert_df(con, iu.LOG_TABLE, log, ["timestamp_utc", "model"])
+        log["region"], log["model"], log["status"] = "DK1", "e2", "backtest"
+        _insert_df(con, iu.LOG_TABLE, log, ["timestamp_utc", "region", "model"])
         _insert_df(con, "imbalance_prices", pd.DataFrame(
             {"timestamp_utc": idx, "region": "DK1", "imbalance_price_eur_mwh": y(len(idx))}),
             ["timestamp_utc", "region"])
@@ -165,7 +170,7 @@ def test_dispatch_state_carries_resets_and_survives_gaps(tmp_path):
     import numpy as np
     from epf.battery import Battery
     from epf.data.database import _insert_df
-    con = create_database(tmp_path / "test.duckdb")
+    con = _db(tmp_path / "test.duckdb")
     day = pd.Timestamp("2026-10-07", tz="Europe/Copenhagen").tz_convert("UTC")   # 22:00 UTC
     q = pd.date_range(day, periods=192, freq="15min")                 # two local delivery days
     _insert_df(con, "day_ahead_prices", pd.DataFrame(
@@ -217,7 +222,7 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
     from epf.data.database import _insert_df
     monkeypatch.setattr(iu, "LIVE_DIR", tmp_path)
     (tmp_path / "e2.json").write_text(json.dumps({"shares": {"down": 0.5, "at": 0.2, "up": 0.3}}))
-    con = create_database(tmp_path / "test.duckdb")
+    con = _db(tmp_path / "test.duckdb")
     day = pd.Timestamp("2026-10-07", tz="UTC")
     idx = pd.date_range(day - pd.Timedelta(days=7), day, freq="15min", inclusive="left")
     n = len(idx)                                    # 672: down 30 % / at 20 % / up 50 % -> +20 pp up
@@ -227,10 +232,10 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
                "spot_price_eur_mwh": 50.0, "imbalance_price_eur_mwh": 50.0 + spread}),
                ["timestamp_utc", "region"])
     con.execute(iu.LOG_DDL)
-    log = pd.DataFrame({"timestamp_utc": idx, "model": "served", "source": "e2", "status": "ok",
+    log = pd.DataFrame({"timestamp_utc": idx, "region": "DK1", "model": "served", "source": "e2", "status": "ok",
                         "y_pred": 50.0 + spread + 60.0})                  # MAE 60 = 1.4x backtest
     log[iu.QCOLS] = np.linspace(-100, 300, 99)
-    _insert_df(con, iu.LOG_TABLE, log, ["timestamp_utc", "model"])
+    _insert_df(con, iu.LOG_TABLE, log, ["timestamp_utc", "region", "model"])
 
     r = iu.check_drift(con, day)
     assert r["n_quarters"] == n and r["n_served"] == n
@@ -270,3 +275,23 @@ def test_entsoe_connection_error_masks_token(monkeypatch):
     with pytest.raises(requests.RequestException) as info:
         e._request_with_retry({}, "SECRET123")
     assert "SECRET123" not in str(info.value)
+
+
+def test_migration_moves_live_tables_with_region_once(tmp_path):
+    db = tmp_path / "test.duckdb"
+    create_database(db).close()
+    with duckdb.connect(str(db)) as con:                 # the layout before the forecasts DB
+        con.execute("""CREATE TABLE battery_dispatch (timestamp_utc TIMESTAMPTZ PRIMARY KEY,
+            issued_utc TIMESTAMPTZ, source VARCHAR, status VARCHAR, forecast DOUBLE,
+            charge_mw DOUBLE, discharge_mw DOUBLE, net_mw DOUBLE, soc_before_mwh DOUBLE,
+            soc_after_mwh DOUBLE, budget_before_mwh DOUBLE, budget_after_mwh DOUBLE)""")
+        con.execute("INSERT INTO battery_dispatch (timestamp_utc, status, net_mw) VALUES "
+                    "('2026-10-07 10:00:00+00', 'ok', 1.0), ('2026-10-07 10:15:00+00', 'ok', -1.0)")
+    iu.migrate_live_tables(db)
+    with connect(db) as con:
+        assert not has_table(con, "battery_dispatch")
+        rows = con.execute(f"SELECT region, net_mw FROM {iu.DISPATCH_TABLE} ORDER BY timestamp_utc").fetchall()
+    assert rows == [(iu.REGION, 1.0), (iu.REGION, -1.0)]
+    iu.migrate_live_tables(db)                            # a second boot: nothing to move
+    with connect(db) as con:
+        assert con.execute(f"SELECT count(*) FROM {iu.DISPATCH_TABLE}").fetchone()[0] == 2

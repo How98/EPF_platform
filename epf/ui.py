@@ -6,10 +6,10 @@ import contextlib
 import io
 import logging
 
-import duckdb
 import pandas as pd
 
 from epf import DB_PATH, RESULTS_DIR  # re-exported: the app imports both from here
+from epf.data.forecasts import connect as forecasts_connect
 
 __all__ = ["DB_PATH", "RESULTS_DIR", "db_exists", "connect", "run_query",
            "table_columns", "value_columns", "dimension_columns", "distinct_values",
@@ -25,9 +25,10 @@ def db_exists() -> bool:
 
 @contextlib.contextmanager
 def connect():
-    """Short-lived DuckDB connection. Read-write for every caller: DuckDB refuses
-    mixed read-only/read-write configs on one file within a single process."""
-    con = duckdb.connect(str(DB_PATH))
+    """Short-lived DuckDB connection, the forecasts database attached as `fc`.
+    Read-write for every caller: DuckDB refuses mixed read-only/read-write configs
+    on one file within a single process."""
+    con = forecasts_connect(DB_PATH)
     try:
         yield con
     finally:

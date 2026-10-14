@@ -336,7 +336,8 @@ Run: `streamlit run app/Home.py` from the project root, using the venv.
   day: baseload / peak (08–20 market time) / off-peak / min / max / spread as a KPI strip,
   the settled price curve drawn as **steps** (a price holds across its MTU; interpolating
   draws a ramp that never traded) with the published forecast overlaid when
-  `operational/` has one, and the MTU table beside it with CSV export.
+  the forecasts database holds one for the zone (`fc.da_forecasts`), and the MTU table
+  beside it with CSV export.
   **2026-09-26:** a *Forecast* switch picks one of LEAR · DDNN · Naive (t−168 h). DDNN
   draws its 50 % / 90 % intervals as shaded bands (`shell.chart(bands=…)`; P5/P25/P75/P95
   also in the table), held flat across an hour's quarters since they are intervals for
@@ -615,6 +616,28 @@ in ~4.7 GB of unusable CUDA), `.python-version` (3.14), `railway.json`,
 **Changed:** every writable path is now env-overridable onto one volume (`EPF_DB_PATH`,
 `EPF_RESULTS_DIR`, `EPF_FEATURES_DIR`, `EPF_OPERATIONAL_DIR`, `EPF_PARAM_STORE`);
 `EPF_READONLY=1` hides the Data Manager and the in-app forecast runner.
+
+**Forecasts database (2026-10-14, decision 5 option A).** Every live forecast lives in
+`forecasts.duckdb` beside the market DB (`epf.data.forecasts`), attached to every
+connection as `fc` (`epf.data.forecasts.connect`, used by the jobs and `epf.ui.connect`),
+so a repair or swap of the market DB never touches forecast history and queries still
+join forecasts with prices. Every table carries `region`; no zone is hardcoded.
+- Imbalance: `fc.imbalance_forecasts`, `fc.imbalance_pit_map`, `fc.battery_dispatch`,
+  `fc.imbalance_drift` (moved from the market DB; the job's region comes from its config).
+- Day-ahead: `fc.da_forecast_runs` (one row per region/model/run: window, degraded
+  inputs, metadata incl. metrics and hyperparameters, per-block metrics, Ljung-Box as
+  JSON) and `fc.da_forecasts` (point, base, mean, naive, block, the 99 quantiles; the
+  seed members and the realised price are not stored). The forecast subprocess cannot
+  open the DB, so it still writes `<model>_<run_id>/` under `EPF_OPERATIONAL_DIR` (now
+  with `region` in its metadata); `daily_update.store_runs` loads each folder in one
+  transaction and deletes it. History is kept; `EPF_OPERATIONAL_KEEP_DAYS` is gone.
+- Boot migration (`run._migrate_forecasts`, idempotent): the four imbalance tables are
+  copied with the region, counts checked, then dropped from the market DB (DuckDB lets a
+  transaction write to one file only, so copy and drop are two steps); leftover run
+  folders are loaded (region from `configs/operational.yaml` when their metadata lacks one).
+- Backtests (`results/`) stay files: they are research comparisons, not live forecasts.
+- Still DK1-specific: the battery's delivery day (`epf.battery.LOCAL_TZ`) and the app's
+  display time zone (`app/shell.py: MARKET_TZ`) are Europe/Copenhagen.
 
 **Logging (2026-10-14).** The service processes (`run.py` and the subprocesses it
 starts) call `epf.logs.setup_logging`: records go to **stdout** (Railway marks every
@@ -1047,7 +1070,8 @@ residual-AR** (cheap, no torch) and **ddnn** (the AR layer stays refused for it,
 Spine union over configured zones, open-ended artifact end, and daily forecasts written
 to `operational/` with the forecast date as `run_id` (idempotent per day, pruned after
 `EPF_OPERATIONAL_KEEP_DAYS`) rather than into `results/`, which would bury the
-evaluation runs under a folder a day.
+evaluation runs under a folder a day. *(Superseded 2026-10-14: the runs are stored in
+the forecasts database and kept, no pruning — see §11.5 "Forecasts database".)*
 
 **2026-09-15 — 15-minute MTU target decision + imbalance-project ingest.** DK1 day-ahead
 moved PT60M → PT15M on 2025-10-01 (confirmed in the DB: ~2,200 non-`:00` DK1 price rows a

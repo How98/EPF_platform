@@ -12,7 +12,8 @@ import pandas as pd
 import streamlit as st
 
 from epf.evaluation.palette import _WONG, NAIVE_COLOR, SERIES_COLORS
-from epf.ui import db_exists, run_query
+from epf.data.forecasts import has_table
+from epf.ui import connect, db_exists, run_query
 from shell import chart, context_bar, hour_table, kpi_row, to_display
 
 QUANTILES = {"P5": "y_q050", "P25": "y_q250", "P75": "y_q750", "P95": "y_q950"}
@@ -26,24 +27,27 @@ if not db_exists():
     st.stop()
 
 
-def _tables() -> set[str]:
-    return set(run_query("SELECT table_name FROM information_schema.tables")["table_name"])
+def _has(table: str) -> bool:
+    with connect() as con:
+        return has_table(con, table)
 
 
-if not {"imbalance_forecasts", "imbalance_prices"} <= _tables():
+if not (_has("fc.imbalance_forecasts") and _has("imbalance_prices")):
     st.info("The live imbalance job has not written any forecast to this database yet.")
     st.stop()
 
-ctx = context_bar(zones=["DK1"])
+ctx = context_bar(zones=run_query(
+    "SELECT DISTINCT region FROM fc.imbalance_forecasts ORDER BY region")["region"].tolist())
 start, end = ctx.window_utc()
 choice = st.segmented_control("Forecast", list(MODELS), default="Served") or "Served"
 
 fc = run_query(f"""SELECT timestamp_utc, source, status, y_pred, {", ".join(QUANTILES.values())}
-    FROM imbalance_forecasts WHERE model = ? AND timestamp_utc >= ? AND timestamp_utc < ?
-    ORDER BY timestamp_utc""", [MODELS[choice], start, end]).set_index("timestamp_utc")
+    FROM fc.imbalance_forecasts WHERE region = ? AND model = ? AND timestamp_utc >= ?
+      AND timestamp_utc < ? ORDER BY timestamp_utc""",
+    [ctx.zone, MODELS[choice], start, end]).set_index("timestamp_utc")
 real = run_query("""SELECT timestamp_utc, imbalance_price_eur_mwh AS realised, spot_price_eur_mwh AS spot
-    FROM imbalance_prices WHERE region = 'DK1' AND timestamp_utc >= ? AND timestamp_utc < ?
-    ORDER BY timestamp_utc""", [start, end]).set_index("timestamp_utc")
+    FROM imbalance_prices WHERE region = ? AND timestamp_utc >= ? AND timestamp_utc < ?
+    ORDER BY timestamp_utc""", [ctx.zone, start, end]).set_index("timestamp_utc")
 
 if fc.empty and real.empty:
     st.info(f"No imbalance forecast or price for **{ctx.day}**.")
@@ -78,7 +82,7 @@ frame = ctx.resample(pd.DataFrame({"Realised": df["realised"], f"Forecast ({choi
 qr = ctx.resample(q).dropna()
 bands = [("90 % interval", qr[["P5", "P95"]].set_axis(["lo", "hi"], axis=1), _WONG[3], 0.25),
          ("50 % interval", qr[["P25", "P75"]].set_axis(["lo", "hi"], axis=1), _WONG[5], 0.35)] if len(qr) else []
-st.caption(f"DK1 imbalance price, {ctx.day:%A %d %B %Y}, {ctx.tz_label}. A forecast for a quarter "
+st.caption(f"{ctx.zone} imbalance price, {ctx.day:%A %d %B %Y}, {ctx.tz_label}. A forecast for a quarter "
            "is issued 15 min before it opens. Shaded: the forecast's 50 % and 90 % intervals.")
 chart(frame, ctx=ctx, y_label="€/MWh", step=True, height=420, bands=bands,
       colors={"Realised": SERIES_COLORS["y_true"], f"Forecast ({choice})": SERIES_COLORS["y_pred"],
@@ -100,9 +104,9 @@ if len(fc):
         st.warning(f"{n} quarter(s) on a fallback — hover the strip for the reason.")
 
 # The drift check runs once a day after the 00:35 refit, on the 7 days before.
-if "imbalance_drift" in _tables():
-    drift = run_query("SELECT * FROM imbalance_drift WHERE timestamp_utc < ? "
-                      "ORDER BY timestamp_utc DESC LIMIT 1", [end])
+if _has("fc.imbalance_drift"):
+    drift = run_query("SELECT * FROM fc.imbalance_drift WHERE region = ? AND timestamp_utc < ? "
+                      "ORDER BY timestamp_utc DESC LIMIT 1", [ctx.zone, end])
     if len(drift):
         d = drift.iloc[0]
         with st.expander(f"Drift monitor — {d['status']}", expanded=d["status"] != "ok"):
@@ -122,4 +126,4 @@ table = df[["realised", "y_pred", *QUANTILES.values(), "spot", "source", "status
     columns={"realised": "Realised", "y_pred": "Forecast", "spot": "DA spot",
              **{v: k for k, v in QUANTILES.items()}})
 num = table.select_dtypes(np.number).columns
-hour_table(table, ctx=ctx, filename=f"imbalance_DK1_{ctx.day}.csv", fmt=dict.fromkeys(num, "{:.2f}"))
+hour_table(table, ctx=ctx, filename=f"imbalance_{ctx.zone}_{ctx.day}.csv", fmt=dict.fromkeys(num, "{:.2f}"))

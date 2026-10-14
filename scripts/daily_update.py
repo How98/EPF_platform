@@ -21,7 +21,6 @@ import datetime as dt
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -34,6 +33,7 @@ from epf import DB_PATH, FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
 from epf.battery import LOCAL_TZ, delivery_day
 from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather
 from epf.data.entsoe import ZONE_LABELS, ReportConfig, load_api_token
+from epf.data.forecasts import connect as forecasts_connect, ingest_dir
 from epf.features import (
     FeatureConfig,
     ViewSpec,
@@ -347,23 +347,16 @@ def run_models(models: list[str], residual_models: list[str]) -> None:
             # take down the LEAR forecast too.
             LOG.error("%s exited %d; continuing with the remaining models.",
                       name, proc.returncode)
+    store_runs()
 
 
-def prune(keep_days: int) -> None:
-    """Drop operational runs older than keep_days; run_id is the forecast date."""
-    if not OPERATIONAL_DIR.exists():
-        return
-    cutoff = dt.date.today() - dt.timedelta(days=keep_days)
-    for path in OPERATIONAL_DIR.iterdir():
-        if not path.is_dir():
-            continue
-        try:
-            when = dt.datetime.strptime(path.name.rsplit("_", 1)[-1], "%Y%m%d").date()
-        except ValueError:
-            continue                       # not one of ours — leave it alone
-        if when < cutoff:
-            LOG.info("Pruning %s", path.name)
-            shutil.rmtree(path, ignore_errors=True)
+def store_runs() -> None:
+    """Load the run folders the forecast subprocesses wrote into the forecasts
+    database, then delete them."""
+    if OPERATIONAL_DIR.exists():
+        with forecasts_connect(DB_PATH) as con:
+            for name in ingest_dir(con, OPERATIONAL_DIR):
+                LOG.debug("Stored run %s", name)
 
 
 def _env_list(name: str, default: str) -> list[str]:
@@ -375,7 +368,6 @@ def run_once(
     config_path: Path = DEFAULT_CONFIG,
     models: list[str] | None = None,
     residual_models: list[str] | None = None,
-    keep_days: int | None = None,
 ) -> bool:
     """The whole daily chain. Called by run.py's scheduler thread and by main().
     Returns True when tomorrow is fully covered, False when a feed was short
@@ -384,8 +376,6 @@ def run_once(
     models = _env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models
     residual_models = (_env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
                        if residual_models is None else residual_models)
-    keep_days = (int(os.environ.get("EPF_OPERATIONAL_KEEP_DAYS", 30))
-                 if keep_days is None else keep_days)
 
     # Strict ordering: a download failure raises here and the forecast never runs
     # on half-refreshed data.
@@ -402,7 +392,6 @@ def run_once(
         return False
 
     run_models(models, residual_models)
-    prune(keep_days)
     LOG.info("Daily update complete: %d forward hours forecast.", n_forward)
     return not missing_inputs(config_path)
 

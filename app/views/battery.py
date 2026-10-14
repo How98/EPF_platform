@@ -13,18 +13,19 @@ import yaml
 from epf import PROJECT_ROOT
 from epf.battery import DT, delivery_day
 from epf.evaluation.palette import _WONG
-from epf.ui import db_exists, run_query
+from epf.data.forecasts import has_table
+from epf.ui import connect, db_exists, run_query
 from shell import MARKET_TZ, chart, context_bar, hour_table, kpi_row
 
 PNL_DAYS = 30
 SQL = """SELECT d.*, p.imbalance_price_eur_mwh AS price
-    FROM battery_dispatch d LEFT JOIN imbalance_prices p
-      ON p.timestamp_utc = d.timestamp_utc AND p.region = 'DK1'
-    WHERE d.timestamp_utc >= ? AND d.timestamp_utc < ? ORDER BY d.timestamp_utc"""
+    FROM fc.battery_dispatch d LEFT JOIN imbalance_prices p
+      ON p.timestamp_utc = d.timestamp_utc AND p.region = d.region
+    WHERE d.region = ? AND d.timestamp_utc >= ? AND d.timestamp_utc < ? ORDER BY d.timestamp_utc"""
 
 
-def load(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    df = run_query(SQL, [start, end]).set_index("timestamp_utc")
+def load(region: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    df = run_query(SQL, [region, start, end]).set_index("timestamp_utc")
     df.index = pd.to_datetime(df.index, utc=True)
     df["revenue"] = DT * df["net_mw"] * df["price"]
     return df
@@ -32,15 +33,20 @@ def load(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
 
 st.title("Battery dispatch")
 
-if not db_exists() or "battery_dispatch" not in set(
-        run_query("SELECT table_name FROM information_schema.tables")["table_name"]):
+def _has(table: str) -> bool:
+    with connect() as con:
+        return has_table(con, table)
+
+
+if not db_exists() or not _has("fc.battery_dispatch"):
     st.info("The live imbalance job has not dispatched the battery in this database yet.")
     st.stop()
 
 spec = yaml.safe_load((PROJECT_ROOT / "configs" / "battery.yaml").read_text())["battery"]
-ctx = context_bar(zones=["DK1"])
+ctx = context_bar(zones=run_query(
+    "SELECT DISTINCT region FROM fc.battery_dispatch ORDER BY region")["region"].tolist())
 start, end = ctx.window_utc()
-df = load(start, end)
+df = load(ctx.zone, start, end)
 
 if df.empty:
     st.info(f"No dispatch for **{ctx.day}**.")
@@ -81,11 +87,11 @@ table = df[["source", "status", "forecast", "price", "net_mw", "soc_after_mwh",
             "budget_after_mwh", "revenue"]].rename(columns={
     "forecast": "Forecast €/MWh", "price": "Realised €/MWh", "net_mw": "Net MW",
     "soc_after_mwh": "SoC MWh", "budget_after_mwh": "Budget MWh", "revenue": "Revenue €"})
-hour_table(table, ctx=ctx, filename=f"battery_DK1_{ctx.day}.csv",
+hour_table(table, ctx=ctx, filename=f"battery_{ctx.zone}_{ctx.day}.csv",
            fmt={c: "{:.2f}" for c in table.columns if c not in ("source", "status")})
 
 st.subheader(f"Daily revenue, last {PNL_DAYS} days")
-hist = load(end - pd.Timedelta(days=PNL_DAYS), end)
+hist = load(ctx.zone, end - pd.Timedelta(days=PNL_DAYS), end)
 if hist["revenue"].notna().any():
     daily = (hist.groupby(hist.index.map(lambda t: delivery_day(t)[0].tz_convert(MARKET_TZ).date()))
              .agg(revenue=("revenue", "sum"), settled=("revenue", "count"), quarters=("net_mw", "size"))

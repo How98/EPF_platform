@@ -95,7 +95,19 @@ references, and "the old …" phrasings out of 7 test files; fixture provenance 
 - Checks: battery reset at local midnight 2026-10-14 22:00 UTC (SoC 1.0 MWh, budget 2.0);
   volume space (`energy.duckdb.gz` / `.part` leftovers — Guillermo, ssh `du`).
 - Rotate the ENTSO-E token after the deploy.
-- Next: decision 5 option A (`forecasts.duckdb` on the volume, ATTACHed) on its own branch.
+- **Decision 5 option A implemented** (branch `forecasts-storage-implementation`, uncommitted):
+  `forecasts.duckdb` beside the market DB, attached as `fc`; the four imbalance tables moved
+  there with a `region` column; the day-ahead runs stored in `fc.da_forecast_runs` /
+  `fc.da_forecasts` instead of `operational/` folders (no pruning). Details:
+  `project_context.md` §11.5 "Forecasts database". Verified on a dev-DB copy: 56,873 /
+  1 / 20 / 1 rows moved, both run folders stored and deleted, pages unchanged, a real
+  quarter and a real LEAR run written to `fc`; suite 160.
+- **Rollout:** merge and deploy as usual; the first boot migrates the volume. Check the
+  deploy log for "Moved imbalance_forecasts to the forecasts database: N rows" (and the
+  other three) and "Stored N day-ahead run folder(s)". `EPF_OPERATIONAL_KEEP_DAYS` can be
+  deleted from the Railway variables.
+- Not region-generic yet: the battery's delivery-day time zone and the app's display time
+  zone (both Europe/Copenhagen).
 - After the deploy: set an alert on `@level:warn` (quarter fallback) and `@level:error`.
 - Hardening not done: volume backups; an external alert keyed on the WARNING quarter line.
 - T9 (README caveats); drift reassessment with October's data; optional git history

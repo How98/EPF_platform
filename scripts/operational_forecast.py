@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         meta_path = Path(out_dir) / "metadata.yaml"
         meta = yaml.safe_load(meta_path.read_text()) or {}
         meta["degraded_without"] = list(dropped)
+        meta["region"] = str(region).upper()
         meta_path.write_text(yaml.safe_dump(meta, sort_keys=False))
         LOG.info("%s: %d unpriced hours forecast -> %s in %.0f s", result.model_name,
                  n_unpriced, Path(out_dir).name, time.monotonic() - t0)
