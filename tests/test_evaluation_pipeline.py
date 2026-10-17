@@ -143,7 +143,7 @@ def test_lightgbm_reuses_stored_params(tmp_path, monkeypatch):
     })
     model = LightGBMForecaster(cfg)
     monkeypatch.setattr(
-        model, "_run_optuna",
+        model, "_search",
         lambda *a, **k: pytest.fail("Optuna search ran despite stored params"),
     )
     model.fit(X, y)

@@ -166,7 +166,7 @@ def test_mi_filter_trims_widened_features():
     model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
     # 48 price-lag hours protected + 10 MI-ranked others, well under the 142 widened.
     assert model._selected_features is not None
-    assert 10 < len(model._wide_schema) < 142
-    assert sum(n.startswith("price_eur_mwh_lag_") for n in model._wide_schema) == 48
+    assert 10 < len(model._feature_schema) < 142
+    assert sum(n.startswith("price_eur_mwh_lag_") for n in model._feature_schema) == 48
     preds = model.predict(df.iloc[15 * 24 : 17 * 24])
     assert preds.shape == (2 * 24,) and np.all(np.isfinite(preds))

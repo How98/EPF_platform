@@ -35,7 +35,7 @@ import torch
 from scipy.stats import norm
 from sklearn.preprocessing import StandardScaler
 
-from epf.models.base import ModelConfig, register, subset_prepared
+from epf.models.base import ModelConfig, PreparedInputs, register
 from epf.models.dnn import DNNForecaster
 from epf.models.dnn_multi import DNNMultiForecaster
 
@@ -143,12 +143,8 @@ class DDNNForecaster(DNNMultiForecaster):
     name = "ddnn"
 
     def __init__(self, config: ModelConfig | None = None) -> None:
-        if config is None:
-            config = ModelConfig(name=self.name)
         super().__init__(config)
-
-        self._distribution, self._levels = _distribution_settings(config.params)
-
+        self._distribution, self._levels = _distribution_settings(self.config.params)
         self._last_quantiles: dict[float, np.ndarray] = {}
         self._last_mean_pred: np.ndarray | None = None
 
@@ -164,41 +160,17 @@ class DDNNForecaster(DNNMultiForecaster):
         sinh-transformed normal, would be composed with its own inverse)."""
         return StandardScaler()
 
-    def _head_outputs(self, n_hours: int) -> int:
-        return n_hours * PARAM_COUNT[self._distribution]
+    def _head_outputs(self, n_targets: int) -> int:
+        return n_targets * PARAM_COUNT[self._distribution]
 
-    def _predict_with_index(
-        self, feature_df: pd.DataFrame, original_index: pd.DatetimeIndex,
-    ) -> np.ndarray:
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
         """Per-day forward pass -> per-hour predictive distribution. Returns the
         median (the runner's `y_pred`); the quantile grid and the mean are left
         on `self` for the runner to record. Hours in dropped UTC days get NaN."""
-        self._require_fitted()
-        if not self._models:
-            raise RuntimeError("No models in ensemble; refit required.")
-
-        prep = self.prepare_inputs(feature_df, self.config)
-        if self._selected_features is not None:
-            prep = subset_prepared(prep, self._selected_features)
-        if tuple(prep.feature_names) != self._wide_schema:
-            raise ValueError(
-                "ddnn feature schema drift between fit and predict: "
-                f"train={len(self._wide_schema)} cols, predict={len(prep.feature_names)}.")
-
-        X_scaled = prep.X.copy()
-        if len(X_scaled):
-            X_scaled[:, self._cont_idx] = self._x_scaler.transform(prep.X[:, self._cont_idx])
-        X_t = torch.tensor(X_scaled, dtype=torch.float32, device=self._device)
-
-        # Per-seed predictive distributions, evaluated on the quantile grid.
         member_q: list[np.ndarray] = []      # each (n_days, 24, n_levels)
         member_mean: list[np.ndarray] = []   # each (n_days, 24)
-        median_level = np.array([0.5])
         member_median: dict[int, np.ndarray] = {}
-        for seed, model in zip(self._ensemble_seeds, self._models):
-            model.to(self._device).eval()
-            with torch.no_grad():
-                raw = model(X_t)
+        for seed, raw in zip(self._ensemble_seeds, self._forward(prep)):
             params = tuple(
                 t.cpu().numpy().astype(np.float64)
                 for t in _unpack(raw, self._distribution)
@@ -206,36 +178,23 @@ class DDNNForecaster(DNNMultiForecaster):
             member_q.append(quantiles_np(params, self._levels, self._distribution))
             member_mean.append(mean_np(params, self._distribution))
             member_median[int(seed)] = quantiles_np(
-                params, median_level, self._distribution)[..., 0]
+                params, np.array([0.5]), self._distribution)[..., 0]
 
         q_days, mean_days = self._combine(member_q, member_mean)
 
         # Scale back (linear -> exact for every quantile and for the mean) and
         # scatter each series onto the per-hour index the runner expects.
-        def _scatter(day_mat: np.ndarray) -> np.ndarray:
-            # No complete UTC day in this block: sklearn's scaler rejects a
-            # 0-row array, and every hour is unpredictable anyway.
-            if day_mat.size == 0:
-                return np.full(len(original_index), np.nan)
-            y_days = self._y_scaler.inverse_transform(
-                day_mat.reshape(-1, 1)).reshape(day_mat.shape)
-            y_flat = y_days.reshape(-1)
-            if len(y_flat) != len(prep.index):
-                raise AssertionError(
-                    f"ddnn: flattened len {len(y_flat)} != index len {len(prep.index)}.")
-            return (pd.Series(y_flat, index=prep.index)
-                    .reindex(original_index).to_numpy(dtype=np.float64))
-
+        scatter = lambda m: self._scatter(m, prep, index)
         self._last_quantiles = {
-            float(lvl): _scatter(q_days[..., i])
+            float(lvl): scatter(q_days[..., i])
             for i, lvl in enumerate(self._levels)
         }
-        self._last_mean_pred = _scatter(mean_days)
-        self._last_member_preds = {s: _scatter(m) for s, m in member_median.items()}
+        self._last_mean_pred = scatter(mean_days)
+        self._last_member_preds = {s: scatter(m) for s, m in member_median.items()}
 
         # Point forecast served to the harness = the median of the combined
         # distribution (Marcjasz et al. score MAE on the median, RMSE on the mean).
-        y_out = self._median_from_grid(q_days, _scatter)
+        y_out = _median_from_grid(q_days, scatter)
 
         if np.isnan(y_out).any():
             LOG.warning("ddnn.predict: %d/%d hours NaN (incomplete UTC days).",
@@ -252,15 +211,15 @@ class DDNNForecaster(DNNMultiForecaster):
         add it here if the thesis wants both schemes compared."""
         return np.mean(member_q, axis=0), np.mean(member_mean, axis=0)
 
-    @staticmethod
-    def _median_from_grid(q_days: np.ndarray, scatter) -> np.ndarray:
-        """Median of the combined forecast, interpolated off the quantile grid so
-        it stays consistent with the quantiles the metrics are computed from."""
-        n_levels = q_days.shape[-1]
-        mid = (n_levels - 1) // 2
-        if n_levels % 2 == 1:                 # odd grid -> the middle level IS 0.5
-            return scatter(q_days[..., mid])
-        return scatter(0.5 * (q_days[..., mid] + q_days[..., mid + 1]))
+
+def _median_from_grid(q_days: np.ndarray, scatter) -> np.ndarray:
+    """Median of the combined forecast, interpolated off the quantile grid so
+    it stays consistent with the quantiles the metrics are computed from."""
+    n_levels = q_days.shape[-1]
+    mid = (n_levels - 1) // 2
+    if n_levels % 2 == 1:                 # odd grid -> the middle level IS 0.5
+        return scatter(q_days[..., mid])
+    return scatter(0.5 * (q_days[..., mid] + q_days[..., mid + 1]))
 
 
 @register("ddnn_row")
@@ -274,11 +233,9 @@ class DDNNRowForecaster(DNNForecaster):
     name = "ddnn_row"
 
     def __init__(self, config: ModelConfig | None = None) -> None:
-        if config is None:
-            config = ModelConfig(name=self.name)
         super().__init__(config)
-        self._distribution, self._levels = _distribution_settings(config.params)
-        self._min_tail = float((config.params or {}).get("min_tail", _EPS))
+        self._distribution, self._levels = _distribution_settings(self.config.params)
+        self._min_tail = float(self._params.get("min_tail", _EPS))
         self._last_quantiles: dict[float, np.ndarray] = {}
         self._last_mean_pred: np.ndarray | None = None
 
@@ -290,27 +247,15 @@ class DDNNRowForecaster(DNNForecaster):
     def _new_y_scaler(self) -> Any:
         return StandardScaler()   # linear, for the reason given in DDNNForecaster
 
-    def _head_outputs(self) -> int:
-        return PARAM_COUNT[self._distribution]
+    def _head_outputs(self, n_targets: int) -> int:
+        return n_targets * PARAM_COUNT[self._distribution]
 
-    def _predict_prepared(self, prep) -> np.ndarray:
-        self._require_fitted()
-        if tuple(prep.feature_names) != self._feature_schema:
-            raise ValueError(
-                "ddnn_row feature schema drift between fit and predict: "
-                f"train={len(self._feature_schema)}, predict={len(prep.feature_names)}.")
-        X_scaled = prep.X.copy()
-        X_scaled[:, self._cont_idx] = self._x_scaler.transform(prep.X[:, self._cont_idx])
-        X_t = torch.tensor(X_scaled, dtype=torch.float32, device=self._device)
-
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
         def inv(a: np.ndarray) -> np.ndarray:
             return self._y_scaler.inverse_transform(a.reshape(-1, 1)).ravel()
 
         member_q, member_mean, member_median = [], [], {}
-        for seed, model in zip(self._ensemble_seeds, self._models):
-            model.to(self._device).eval()
-            with torch.no_grad():
-                raw = model(X_t)
+        for seed, raw in zip(self._ensemble_seeds, self._forward(prep)):
             params = tuple(t.cpu().numpy().astype(np.float64)[:, 0]
                            for t in _unpack(raw, self._distribution, self._min_tail))
             member_q.append(quantiles_np(params, self._levels, self._distribution))
@@ -322,4 +267,4 @@ class DDNNRowForecaster(DNNForecaster):
         self._last_quantiles = {float(l): inv(q[:, i]) for i, l in enumerate(self._levels)}
         self._last_mean_pred = inv(mean)
         self._last_member_preds = member_median
-        return DDNNForecaster._median_from_grid(q, inv)
+        return _median_from_grid(q, inv)

@@ -13,8 +13,6 @@ ConvergenceWarning is silenced in fit(), as in the reference implementation.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -44,30 +42,18 @@ class LEARForecaster(BaseForecaster):
     name = "lear"
 
     def __init__(self, config: ModelConfig | None = None) -> None:
-        if config is None:
-            config = ModelConfig(name=self.name)
         super().__init__(config)
-
         # Per-hour state, populated in fit():
         self._models: dict[int, Lasso | ElasticNetCV] = {}
         self._x_scalers: dict[int, InvariantScaler] = {}
         self._y_scalers: dict[int, InvariantScaler] = {}
-
-        # Resolved at prepare_inputs time, kept for predict() routing:
-        self._feature_names: list[str] | None = None
-        self._cont_idx: list[int] | None = None
-        # Hash of the training feature schema; fit() vs predict() schema
-        # mismatch is caught early.
-        self._feature_schema: tuple[str, ...] | None = None
         self._keep_masks: dict[int, np.ndarray] = {}
+        self._cont_idx: list[int] | None = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "LEARForecaster":
+        """No search and no validation split, so not the shared lifecycle."""
         return self._fit_prepared(
             self.prepare_inputs(self._with_target(X, y), self.config))
-
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
-        return self._predict_prepared(
-            self.prepare_inputs(self._with_target(X), self.config))
 
     def prepare_inputs(
         self,
@@ -78,19 +64,6 @@ class LEARForecaster(BaseForecaster):
         Reshape the shared artifact into LEAR's expected form:
         """
         target_col = config.target_col
-
-        if target_col not in feature_df.columns:
-            raise KeyError(
-                f"target column {target_col!r} not in feature_df. "
-                f"Got: {list(feature_df.columns)[:5]}..."
-            )
-
-        # The runner is responsible for stripping metadata.
-        if "weather_source" in feature_df.columns:
-            raise ValueError(
-                "weather_source must be excluded via evaluation.yaml "
-                "metadata_cols before reaching LEAR.prepare_inputs."
-            )
 
         # Per-hour split needs the integer hour column; keep a copy
         if "hour_of_day" not in feature_df.columns:
@@ -124,10 +97,7 @@ class LEARForecaster(BaseForecaster):
         """Per hour h: slice rows, fit Invariant scalers on X/y, then either the
         pure-LASSO two-stage path (LassoLarsIC -> Lasso refit) or ElasticNetCV,
         depending on alpha_selection.l1_ratio. Cache the fit under h."""
-        if prep.feature_names is None:
-            raise RuntimeError("PreparedInputs.feature_names required for LEAR")
-
-        params = self.config.params or {}
+        params = self._params
         alpha_cfg = params.get("alpha_selection", {})
         criterion = alpha_cfg.get("criterion", "aic")
         max_iter = int(alpha_cfg.get("max_iter", 2500))
@@ -239,34 +209,14 @@ class LEARForecaster(BaseForecaster):
             # cache per-hour keep mask for predict
             self._keep_masks[h] = keep_mask
 
-        # Cache resolved schema for predict-time validation
-        self._feature_names = list(prep.feature_names)
         self._cont_idx = cont_idx
         self._feature_schema = tuple(prep.feature_names)
         self._fitted = True
         return self
 
-    def _predict_prepared(self, prep: PreparedInputs) -> np.ndarray:
-        """
-        Vectorized per-hour prediction. For each hour h with a fitted
-        model, predict on the slice of rows where hour == h, inverse-
-        transform, and scatter back into a y_pred array aligned with
-        the input index order.
-        """
-        self._require_fitted()
-
-        if prep.feature_names is None:
-            raise RuntimeError("PreparedInputs.feature_names required for LEAR")
-        if tuple(prep.feature_names) != self._feature_schema:
-            raise ValueError(
-                "Feature schema drift between fit and predict. "
-                f"Train: {len(self._feature_schema)} cols, "
-                f"Predict: {len(prep.feature_names)} cols. "
-                "Check that prepare_inputs is deterministic across folds."
-            )
-        if self._cont_idx is None:
-            raise RuntimeError("Internal state lost; refit required.")
-
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
+        """Vectorized per-hour prediction: each hour's model on its rows,
+        inverse-transformed and scattered back into input order."""
         X = prep.X
         hours = prep.extras["hour"]
         y_pred = np.full(X.shape[0], np.nan, dtype=np.float64)

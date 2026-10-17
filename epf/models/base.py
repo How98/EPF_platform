@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 import numpy as np
@@ -189,11 +188,16 @@ class InvariantScaler:
             raise RuntimeError("InvariantScaler used before fit")
 
 
-# Fixed domains so the dummy schema is identical across train/test slices —
-# plain get_dummies would drift on a slice that happens to miss a category.
+# Fixed domains so the dummy / categorical schema is identical across train/test
+# slices — plain get_dummies or astype("category") would drift on a slice that
+# happens to miss a category.
 CALENDAR_CATEGORIES: dict[str, list[int]] = {
+    "hour_of_day": list(range(24)),
     "day_of_week": list(range(7)),    # 0=Mon..6=Sun
     "month":       list(range(1, 13)),
+    "iso_week":    list(range(1, 54)),
+    "is_dst":      [0, 1],
+    "is_holiday":  [0, 1],
 }
 
 
@@ -307,19 +311,43 @@ def run_search(objective, tune_cfg: dict, log) -> dict[str, Any]:
     return dict(study.best_params)
 
 
-class BaseForecaster(ABC):
-    """Contract every model family implements: `prepare_inputs` -> `fit` -> `predict`.
-    Rules: `prepare_inputs` is the ONLY place a model may reshape the shared artifact
-    (so every family sees identical features); `fit` trains from cold on the block's
-    window; no disk I/O outside config-supplied paths — the harness owns forecast I/O.
-    Subclasses set `self._fitted = True` in fit and call `self._require_fitted()`
-    in predict."""
+def tail_split(n: int, val_cfg: Mapping[str, Any], floor: int) -> int:
+    """Row where the chronological validation tail starts: `tail_fraction` of the
+    rows (at least `floor`) or a fixed `tail_rows`."""
+    method = val_cfg.get("method", "tail_fraction")
+    if method == "tail_fraction":
+        n_val = max(int(n * float(val_cfg.get("fraction", 0.10))), floor)
+    elif method == "tail_rows":
+        n_val = int(val_cfg["rows"])
+    else:
+        raise ValueError(f"Unknown validation method: {method!r}")
+    if n_val >= n:
+        raise ValueError(f"Validation size ({n_val}) >= training size ({n}); "
+                         "training window too short.")
+    return n - n_val
+
+
+class BaseForecaster:
+    """One fit/predict lifecycle for every searchable family:
+
+    fit:     season -> prepare_inputs -> drop non-finite rows -> MI filter ->
+             chronological split -> Optuna search if the season has no stored
+             params -> final fit -> feature schema
+    predict: prepare_inputs -> MI filter -> schema check -> _predict
+
+    A family implements `prepare_inputs`, `_make_data` (train/val in the shape its
+    trainer wants), `_train` (one model + its validation loss, which the search
+    minimises), `_fit_final` and `_predict`. `prepare_inputs` is the ONLY place a
+    model may reshape the shared artifact (so every family sees identical features);
+    the harness owns forecast I/O."""
 
     name: str = "base"
+    min_val_rows: int = 168     # validation tail floor, in prepared rows
 
-    def __init__(self, config: ModelConfig) -> None:
-        self.config = config
+    def __init__(self, config: ModelConfig | None = None) -> None:
+        self.config = config or ModelConfig(name=self.name)
         self._fitted: bool = False
+        self._feature_schema: tuple[str, ...] | None = None
         # MI pre-filter state (see _apply_feature_filter)
         self._selected_features: list[str] | None = None
         self._filter_season: str | None = None
@@ -329,7 +357,11 @@ class BaseForecaster(ABC):
         self._best_params: dict[str, Any] | None = None
         self._params_season: str | None = None
         self._best_params_history: list[dict[str, Any]] = []
-        self._set_seed(config.seed)
+        self._set_seed(self.config.seed)
+
+    @property
+    def _params(self) -> Mapping[str, Any]:
+        return self.config.params or {}
 
     @property
     def _log(self) -> logging.Logger:
@@ -337,31 +369,94 @@ class BaseForecaster(ABC):
         under e.g. `epf.models.ddnn` when ddnn is the one running."""
         return logging.getLogger(type(self).__module__)
 
-    @abstractmethod
-    def prepare_inputs(
-        self,
-        feature_df: pd.DataFrame,
-        config: ModelConfig,
-    ) -> PreparedInputs:
-        """Reshape the shared hourly feature DataFrame into this family's
-        PreparedInputs (see PreparedInputs for the shape conventions)."""
+    # ---- family hooks ---------------------------------------------------------
+
+    def prepare_inputs(self, feature_df: pd.DataFrame, config: ModelConfig) -> PreparedInputs:
+        """Reshape the shared feature frame (target column included) into this
+        family's PreparedInputs (see PreparedInputs for the shape conventions)."""
         raise NotImplementedError
 
-    @abstractmethod
+    def _make_data(self, prep: PreparedInputs, split: int) -> Any:
+        """Train rows [:split] and validation rows [split:] in the trainer's shape.
+        Fitted preprocessing (scalers, anchors) is kept on self for predict."""
+        raise NotImplementedError
+
+    def _train(self, data: Any, params: dict[str, Any], seed: int) -> tuple[Any, float]:
+        """One model on `data` with `params`; returns (model, validation loss)."""
+        raise NotImplementedError
+
+    def _fit_final(self, data: Any, params: dict[str, Any]) -> None:
+        """Train and keep the served model(s) with the locked params."""
+        raise NotImplementedError
+
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
+        """Point forecasts aligned with `index` (the rows predict was called on)."""
+        raise NotImplementedError
+
+    def _finite_rows(self, prep: PreparedInputs) -> np.ndarray:
+        """Training rows to keep: a finite target."""
+        return np.isfinite(prep.y)
+
+    def _mi_target(self, y: np.ndarray) -> np.ndarray:
+        """The 1-D target the MI filter ranks against."""
+        return y
+
+    def _season_key(self, ts: pd.Timestamp) -> str:
+        """Best-params store key of the block starting at `ts`."""
+        return season_of(ts)
+
+    # ---- lifecycle ------------------------------------------------------------
+
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "BaseForecaster":
-        """Cold-start training over this block's window. Must set
-        `self._fitted = True` and return `self`."""
-        raise NotImplementedError
+        """Cold-start training over this block's window."""
+        season, block_idx = self._resolve_season_params(X)
+        prep = self.prepare_inputs(self._with_target(X, y), self.config)
+        keep = self._finite_rows(prep)
+        if not keep.any():
+            raise ValueError(f"{self.name}.fit received an empty training set.")
+        if not keep.all():
+            # `index` keeps the unmasked rows; fit never reads it.
+            prep = replace(prep, y=prep.y[keep], X=(
+                prep.X.loc[keep] if isinstance(prep.X, pd.DataFrame) else prep.X[keep]))
+        prep = self._apply_feature_filter(prep, season=season)
 
-    @abstractmethod
+        tuning = self._params.get("tuning", {})
+        split = tail_split(len(prep.y), tuning.get("validation", {}), self.min_val_rows)
+        if self._best_params is None:
+            self._log.info("%s tuning at block %d: season=%s, %d trials", self.name,
+                           block_idx, season, int(tuning.get("n_trials", 50)))
+            self._save_tuned(self._search(self._make_data(prep, split)), block_idx, season)
+        self._fit_final(self._make_data(prep, split), self._best_params)
+        self._feature_schema = tuple(prep.feature_names)
+        self._fitted = True
+        return self
+
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        """Point forecasts as a 1D array aligned with the rows of `X`
-        (flatten any (n_days, 24) output to n_days*24 in index order)."""
-        raise NotImplementedError
+        """Point forecasts as a 1D array aligned with the rows of `X`."""
+        self._require_fitted()
+        prep = self._apply_feature_filter(self.prepare_inputs(self._with_target(X), self.config))
+        if tuple(prep.feature_names) != self._feature_schema:
+            raise ValueError(
+                f"{self.name}: feature schema drift between fit and predict: "
+                f"train={len(self._feature_schema)}, predict={len(prep.feature_names)}.")
+        return self._predict(prep, X.index)
+
+    def _search(self, data: Any) -> dict[str, Any]:
+        """Optuna over `search_space`, minimising the loss `_train` early-stops on."""
+        space = self._params["search_space"]
+
+        def objective(trial) -> float:
+            sampled = {name: suggest_param(trial, name, spec) for name, spec in space.items()}
+            return self._train(data, sampled, 42 + trial.number)[1]
+
+        return run_search(objective, self._params["tuning"], self._log)
 
     def _with_target(self, X: pd.DataFrame, y: pd.Series | None = None) -> pd.DataFrame:
         """The single frame `prepare_inputs` consumes. At predict time there is no
         target, so a NaN placeholder column stands in and gets dropped downstream."""
+        if "weather_source" in X.columns:
+            raise ValueError("weather_source must be excluded via the evaluation "
+                             f"config's metadata_cols before reaching {self.name}.")
         col = self.config.target_col
         target = y.rename(col) if y is not None else pd.Series(np.nan, index=X.index, name=col)
         return pd.concat([target, X], axis=1)
@@ -371,7 +466,7 @@ class BaseForecaster(ABC):
         and this fit's block index. Stored params win; only a season with no stored
         entry leaves `self._best_params` None, which triggers one search."""
         self._fit_call_count += 1
-        season = season_of(X.index.max() + pd.Timedelta(hours=1))
+        season = self._season_key(X.index.max() + pd.Timedelta(hours=1))
         if season != self._params_season:
             self._best_params = load_best(self.name, self.config.region, season)
             self._params_season = season
@@ -405,7 +500,7 @@ class BaseForecaster(ABC):
         (absent/null top_k = no-op). Selection is recomputed when the season
         changes (same cadence as the best-params store) at fit time; predict
         passes season=None and reuses the fitted selection unchanged."""
-        cfg = (self.config.params or {}).get("feature_filter") or {}
+        cfg = self._params.get("feature_filter") or {}
         top_k = cfg.get("top_k")
         if not top_k:
             return prep
@@ -418,7 +513,7 @@ class BaseForecaster(ABC):
                 X = X.astype(np.float64).to_numpy()
             self._selected_features = mi_select_features(
                 X=X,
-                y=np.asarray(prep.y, dtype=np.float64),
+                y=self._mi_target(np.asarray(prep.y, dtype=np.float64)),
                 feature_names=prep.feature_names,
                 top_k=int(top_k),
                 always_keep=tuple(cfg.get("always_keep", ())),
@@ -439,7 +534,6 @@ class BaseForecaster(ABC):
         return subset_prepared(prep, self._selected_features)
 
     def _require_fitted(self) -> None:
-        """Guard rail for `predict`. Call at the top of every override."""
         if not self._fitted:
             raise RuntimeError(
                 f"{self.__class__.__name__}.predict called before fit."

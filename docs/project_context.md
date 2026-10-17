@@ -302,44 +302,25 @@ that never opens DuckDB.
 Review of `prod` vs `main`, focused on `epf/models/*`, `run.py` and the live scripts.
 Verdict: no correctness blocker; the model layer re-implements one fit/tune/predict
 lifecycle in six classes, and the production imbalance service lives in `scripts/`.
-No file exceeds 1k lines (largest `epf/data/database.py`, 588). Nothing implemented yet.
 Order of value: **R1+R2 → R4 → R5 → R3 → R6 → R7.**
 
-**R1 — One lifecycle in `BaseForecaster` (template method).** Every family hand-writes
-`_resolve_season_params → prepare_inputs(_with_target) → _apply_feature_filter →
-finite-mask → chronological split → maybe Optuna → _save_tuned → train →
-_feature_schema/_fitted` and the mirror predict path.
-- `fit`/`predict` identical in `dnn.py:50-61`, `lightgbm_model.py:136-148`,
-  `xgboost_model.py:75-87`.
-- `force_tune=self._best_params is None` is passed then re-tested
-  (`if force_tune or self._best_params is None`) in both GBDTs — dead parameter.
-- The tail-validation split exists 4×: `lightgbm_model._chronological_split` (floor 168
-  rows), inlined in `dnn._fit_prepared` (168), `dnn_multi` (7 days), `two_stage._split`
-  (1 row) — drifted floors.
-- Schema-drift `ValueError` in 5 predict paths; `weather_source` guard 5×;
-  `if config is None: config = ModelConfig(name=self.name)` 8×.
-- `two_stage._tuned` (line 118) re-implements the param store (season, load/save,
-  history, its own `_n_fits` counter) and does not subclass `BaseForecaster` — the reason
-  `register` only checks for fit/predict.
-- Target shape: `BaseForecaster.fit` = resolve season → `_prepare` (inputs + filter +
-  finite mask) → `_split` (one policy) → search via `run_search(lambda t:
-  self._train(tr, val, sample(t)).val_loss)` if no stored params → `_train` → schema.
-  `predict` = `_prepare` → `_check_schema` → `_predict`. Families implement only
-  `prepare_inputs`, `_train(tr, val, params)`, `_predict`. Deletes `_fit_prepared`,
-  `_run_optuna`, `force_tune`, the split copies and guards (est. 300–400 lines).
-  `two_stage` becomes a subclass storing its `{classifier, down, up}` dict through
-  `_save_tuned`.
-- **Behaviour note (Guillermo's call):** unifying the split floors changes validation
-  sizes slightly for some families → re-check against stored results.
-
-**R2 — `GBDTForecaster` for LightGBM/XGBoost.** `xgboost_model.py` calls itself the
-"structural twin"; it imports the private `_cast_categorical` / `_chronological_split`
-from `lightgbm_model`. Real differences are three hooks: dataset construction,
-custom-objective anchoring (LightGBM `init_score` + re-add at predict; XGBoost
-`base_score`), and where `best_score` is read. Also: `_cast_categorical`'s domain table
-duplicates `base.CALENDAR_CATEGORIES` (merge into one table in `base`);
-`_lgb_init_scores(_berhu or None, ...)` passes a bool as a "feval" to reuse a helper —
-compute the offset once instead.
+**R1 + R2 — done (2026-10-17), outputs bit-identical.** `BaseForecaster` owns one
+lifecycle. fit = season → `prepare_inputs` → `_finite_rows` → MI filter (`_mi_target`
+reduces a 2-D y) → `tail_split` → `_search` if the season has no stored params →
+`_fit_final` → schema; predict = prepare → filter → schema check → `_predict`. Families
+implement `prepare_inputs`, `_make_data(prep, split)`, `_train(data, params, seed) ->
+(model, val_loss)`, `_fit_final`, `_predict`. Per-family validation floors kept as
+`min_val_rows` (168 rows; dnn_multi 7 days; two_stage 1), so no validation size
+changed. `epf/models/gbdt.py` holds `GBDTForecaster` + `cast_categorical` (domains in
+`base.CALENDAR_CATEGORIES`); `dnn_multi` subclasses `dnn` (shared scaling, training,
+ensembling, `_forward`). LEAR keeps its own fit (no search, no split) on the shared
+predict. `two_stage` subclasses `BaseForecaster` for the store/season handling
+(`_season_key`, `_save_tuned`) and keeps its own fit/predict; its `predict` reads only
+attributes the live pickles already have. Verified by a parity harness (every family,
+search + stored-params blocks, on real artifact slices): predictions, quantiles,
+members, extra columns, tuning history and stored params identical; pre-refactor
+`two_stage` pickles predict identically. Models pickled before the refactor of the
+other families no longer load (none are persisted in production). 3025 → 2218 lines.
 
 **R3 — DNN heads as a strategy, not inheritance.** `DDNNForecaster(DNNMultiForecaster)`
 and `DDNNRowForecaster(DNNForecaster)` customise via `_loss_fn` / `_new_y_scaler` /
