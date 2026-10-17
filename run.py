@@ -52,10 +52,12 @@ def _seconds_until(hour_utc: int) -> float:
     return (nxt - now).total_seconds()
 
 
-# Settled-price top-up after the auction publishes (~12:42 CET = 10:42 UTC in
+# Future-known top-up after the auction publishes (~12:42 CET = 10:42 UTC in
 # summer, 11:42 UTC in winter); 13:00 UTC clears it year-round. -1 disables it.
+# The TSO wind/solar forecast comes out later, so it retries until it is complete.
 DEFAULT_PRICES_HOUR_UTC = 13
-PRICES_RETRY = timedelta(hours=2)
+TOPUP_RETRY = timedelta(hours=1)
+TOPUP_ATTEMPTS = 9
 
 # A feed that has not published at the scheduled hour gets one targeted second try
 # this many minutes after the scheduled start. 0 disables it.
@@ -146,29 +148,30 @@ def _retry() -> None:
         LOG.exception("Retry failed; the first run's forecast (if any) stands.")
 
 
-def _refresh_prices() -> bool:
+def _refresh_future_known() -> bool:
     try:
-        from scripts.daily_update import refresh_prices
-        return refresh_prices()
+        from scripts.daily_update import refresh_future_known
+        return refresh_future_known()
     except Exception:
-        LOG.exception("Settled-price top-up failed.")
+        LOG.exception("Future-known top-up failed.")
         return False
 
 
-def _prices_scheduler(hour_utc: int) -> None:
-    """Afternoon: fetch the auction result so tomorrow's forecast gets its settled
-    price the same day. Its own thread and hour; it never overlaps the morning job.
-    Tomorrow's DK1 prices still missing -> one retry PRICES_RETRY later: the
-    imbalance job needs them from local midnight, the morning run is too late."""
+def _topup_scheduler(hour_utc: int) -> None:
+    """Afternoon: fetch tomorrow's settled prices, load and wind/solar forecasts.
+    Its own thread and hour; it never overlaps the morning job. Retried every
+    TOPUP_RETRY until complete: the imbalance job needs them from local midnight,
+    the morning run is too late."""
     while True:
         time.sleep(_seconds_until(hour_utc))
-        if _refresh_prices():
-            continue
-        LOG.warning("Tomorrow's DK1 day-ahead incomplete — retrying in %s.", PRICES_RETRY)
-        time.sleep(PRICES_RETRY.total_seconds())
-        if not _refresh_prices():
-            LOG.error("Tomorrow's DK1 day-ahead still incomplete: the imbalance job falls "
-                      "back from local midnight until the morning run.")
+        for attempt in range(1, TOPUP_ATTEMPTS + 1):
+            if _refresh_future_known():
+                break
+            if attempt < TOPUP_ATTEMPTS:
+                time.sleep(TOPUP_RETRY.total_seconds())
+        else:
+            LOG.error("Tomorrow's future-known inputs still incomplete: the imbalance "
+                      "job falls back from local midnight until the morning run.")
 
 
 def _scheduler(hour_utc: int, retry_minutes: int) -> None:
@@ -226,8 +229,8 @@ def main() -> None:
         threading.Thread(target=_scheduler, args=(hour, retry), daemon=True).start()
         prices_hour = int(os.environ.get("EPF_PRICES_UTC_HOUR", DEFAULT_PRICES_HOUR_UTC))
         if prices_hour >= 0:
-            LOG.info("Settled-price top-up scheduled for %02d:00 UTC.", prices_hour)
-            threading.Thread(target=_prices_scheduler, args=(prices_hour,), daemon=True).start()
+            LOG.info("Future-known top-up scheduled for %02d:00 UTC.", prices_hour)
+            threading.Thread(target=_topup_scheduler, args=(prices_hour,), daemon=True).start()
 
     # Opt-in: a deployment without the balancing history would only log errors every quarter.
     if _truthy("EPF_ENABLE_IMBALANCE") and not _truthy("EPF_DISABLE_SCHEDULER"):

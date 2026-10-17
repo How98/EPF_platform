@@ -41,6 +41,7 @@ from epf.features import (
     build_feature_view,
     view_name,
 )
+from epf.features.imbalance import ImbalanceConfig
 # Private, but reused deliberately: the freshness guard must apply exactly the
 # same glob expansion and lag spec as the build, or its report would drift from
 # what the artifact actually consumes.
@@ -51,6 +52,7 @@ from epf.logs import setup_logging
 LOG = logging.getLogger("daily_update")
 
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "dk1_features.yaml"
+IMBALANCE_CONFIG = PROJECT_ROOT / "configs" / "dk1_imbalance_features.yaml"
 # The Energinet/balancing datasets are deliberately not refreshed here: the
 # imbalance-battery project is not part of this deployment yet.
 
@@ -90,32 +92,38 @@ def refresh_database(days_back: int = 7) -> None:
         LOG.info("Fuel & carbon: +%d rows", add_fuel_prices(con, start.isoformat(), end.isoformat()))
 
 
-def refresh_prices() -> bool:
-    """Afternoon top-up: today's and tomorrow's auction results for every zone,
-    nothing else. The morning job runs before the auction clears (~12:42 CET), so
-    without this the Day-ahead page shows tomorrow's forecast with no settled price
-    beside it until the next morning. No rebuild, no models — the page reads the
-    prices straight from the database.
+def refresh_future_known() -> bool:
+    """Afternoon top-up of the inputs known a day ahead, nothing else: settled prices
+    for every zone (the Day-ahead page shows them beside tomorrow's forecast), plus the
+    load and wind/solar forecasts. The morning job runs before the auction clears and
+    before the TSO wind/solar forecast is out. No rebuild, no models.
 
-    Returns True when tomorrow's DK1 delivery day is fully priced. The imbalance job
-    and the battery need it from local midnight on; without it every quarter falls
-    back until the next morning's run."""
+    Returns True when every future-known column of the imbalance features covers every
+    hour of tomorrow's delivery day. The imbalance job drops a quarter missing any of
+    them, so without this every quarter falls back from local midnight until the next
+    morning's run."""
+    cfg = ImbalanceConfig.from_yaml(IMBALANCE_CONFIG)
     today = dt.date.today()
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
+    expected = (end - day) // pd.Timedelta(hours=1)
     with duckdb.connect(str(DB_PATH)) as con:
         added = add_entsoe_reports(con, ReportConfig(
             api_token=load_api_token(), zones=tuple(ZONE_LABELS.values()),
             period_start=today.isoformat(),
             period_end=(today + dt.timedelta(days=2)).isoformat()),
-            only=["day_ahead_prices"])
-        n = con.execute("""SELECT count(*) FROM day_ahead_prices WHERE region = 'DK1'
-            AND timestamp_utc >= ? AND timestamp_utc < ? AND price_eur_mwh IS NOT NULL""",
-            [day, end]).fetchone()[0]
-    expected = (end - day) // pd.Timedelta(minutes=15)
-    (LOG.info if n >= expected else LOG.warning)(
-        "Settled prices: +%d rows; DK1 %s: %d of %d quarters priced.",
-        added, day.tz_convert(LOCAL_TZ).date(), n, expected)
-    return n >= expected
+            only=list(cfg.future_known))
+        missing = []
+        for table, cols in cfg.future_known.items():
+            for col in cols:
+                n = con.execute(f"""SELECT count(DISTINCT date_trunc('hour', timestamp_utc))
+                    FROM {table} WHERE region = ? AND timestamp_utc >= ? AND timestamp_utc < ?
+                    AND {col} IS NOT NULL""", [cfg.region, day, end]).fetchone()[0]
+                if n < expected:
+                    missing.append(f"{table}.{col} {n}/{expected} h")
+    (LOG.warning if missing else LOG.info)(
+        "Future-known top-up: +%d rows; %s %s: %s.", added, cfg.region,
+        day.tz_convert(LOCAL_TZ).date(), "; ".join(missing) or "complete")
+    return not missing
 
 
 def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
@@ -405,9 +413,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--models", default=None,
                    help="Comma-separated model families (default: lear,ddnn).")
-    p.add_argument("--prices-only", action="store_true",
+    p.add_argument("--future-known-only", action="store_true",
                    help="Afternoon top-up: download today's and tomorrow's settled "
-                        "day-ahead prices for every zone; no rebuild, no models.")
+                        "prices, load and wind/solar forecasts; no rebuild, no models.")
     p.add_argument("--retry", action="store_true",
                    help="Second attempt only: re-download the feeds that stop the "
                         "artifact short of tomorrow, re-forecast if it now reaches further.")
@@ -419,8 +427,8 @@ def main(argv: list[str] | None = None) -> int:
 
     setup_logging(args.log_level)
     try:
-        if args.prices_only:
-            refresh_prices()
+        if args.future_known_only:
+            refresh_future_known()
         elif args.retry:
             retry_missing(args.config,
                           models=args.models.split(",") if args.models else None)

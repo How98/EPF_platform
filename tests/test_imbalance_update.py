@@ -246,8 +246,10 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
     con.close()
 
 
-def test_refresh_prices_reports_tomorrow_dk1_coverage(tmp_path, monkeypatch):
-    """The afternoon top-up says whether tomorrow's DK1 day is fully priced (run.py retries if not)."""
+def test_refresh_future_known_reports_tomorrow_dk1_coverage(tmp_path, monkeypatch):
+    """The afternoon top-up says whether every future-known input covers tomorrow's DK1
+    day (run.py retries if not). Prices alone are not enough: the imbalance features
+    drop a quarter without the wind/solar forecast, the one published latest."""
     import scripts.daily_update as du
     from epf.battery import delivery_day
     db = tmp_path / "test.duckdb"
@@ -256,13 +258,18 @@ def test_refresh_prices_reports_tomorrow_dk1_coverage(tmp_path, monkeypatch):
     monkeypatch.setattr(du, "load_api_token", lambda: "x")
     monkeypatch.setattr(du, "add_entsoe_reports", lambda *a, **k: 0)
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
-    grid = pd.date_range(day, end, freq="15min", inclusive="left")
+    quarters = pd.date_range(day, end, freq="15min", inclusive="left")
+    hours = pd.date_range(day, end, freq="h", inclusive="left")
     with duckdb.connect(str(db)) as con:
-        con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK1', 50.0)", [[t] for t in grid[:-1]])
-    assert not du.refresh_prices()
+        con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DK1', 50.0)", [[t] for t in quarters])
+        con.executemany("INSERT INTO day_ahead_load_forecast VALUES (?, 'DK1', 3000.0)", [[t] for t in hours])
+        con.executemany("INSERT INTO day_ahead_solar_wind VALUES (?, 'DK1', 0, 500, 900)",
+                        [[t] for t in quarters[:-4]])
+    assert not du.refresh_future_known()
     with duckdb.connect(str(db)) as con:
-        con.execute("INSERT INTO day_ahead_prices VALUES (?, 'DK1', 50.0)", [grid[-1]])
-    assert du.refresh_prices()
+        con.executemany("INSERT INTO day_ahead_solar_wind VALUES (?, 'DK1', 0, 500, 900)",
+                        [[t] for t in quarters[-4:]])
+    assert du.refresh_future_known()
 
 
 def test_entsoe_connection_error_masks_token(monkeypatch):
