@@ -29,7 +29,8 @@ cleanup, the comment cleanup and the forecasts database (decision 5).
    Exclude from any live evaluation (and read the drift rows' served MAE with care) the
    nightly fallback quarters, local midnight → ~09:30 UTC, every night from 2026-10-13
    until the future-known top-up fix is deployed (see Incidents).
-3. Code-quality refactor of the live job: `project_context.md` §11.2 R4–R6.
+3. Code-quality refactor: R4 + R5 done (2026-10-17, `epf/live/`); R6 (run.py
+   scheduling) open — `project_context.md` §11.2.
 4. T9 — README caveats (below). Not region-generic yet (battery and display TZ are
    Europe/Copenhagen).
 5. Later: CVaR / risk-aware dispatch (intervals now calibrated after the PIT remap);
@@ -75,8 +76,9 @@ persistence reported as a second benchmark.
 
 ## 2. The live job (T7)
 
-Server side `scripts/imbalance_update.py` (in the web process, holds the DB); model side
-`scripts/imbalance_live.py` (subprocess, never opens DuckDB, never resident).
+Server side `epf/live/quarter.py` with `serve`, `dispatch`, `drift`, `tables` (in the web
+process, holds the DB); model side `epf/live/models.py` (subprocess, never opens DuckDB,
+never resident). `scripts/imbalance_update.py` / `imbalance_live.py` are CLI shims.
 
 - **Every quarter + 5 s** (`run._imbalance_scheduler`, `run_quarter`): download the three
   live feeds (trailing 75 min + 60 min ahead; catches up ≤ 7 days after downtime;
@@ -87,7 +89,7 @@ Server side `scripts/imbalance_update.py` (in the web process, holds the DB); mo
   (computed once a day). An overrunning quarter skips to the next boundary.
   One quarter ≈ 32 s (30 s is API pacing). WARNING log line on any fallback or idle
   battery.
-- **Daily fit 00:35 UTC** (the 23:45 price is out by ~00:30): subprocess `imbalance_live
+- **Daily fit 00:35 UTC** (the 23:45 price is out by ~00:30): subprocess `epf.live.models
   fit`, both models on every row before the day with a published target (= the
   backtest's daily block → live reproduces the backtest exactly; `parity` command);
   atomic pickle replace, a failed fit leaves yesterday's model serving; also at boot when
@@ -230,6 +232,10 @@ midnight rollover simulated.
   prices, is this same mechanism. Fix: `refresh_future_known` tops up every
   `future_known` table and retries hourly until tomorrow is covered. Backtests and the
   local parity run could not see it (artifacts built from complete data).
+- **Non-reproducible PIT map (found 2026-10-17):** the calibration query had no
+  `ORDER BY`, so the seeded randomised PIT drew on rows in DuckDB's arbitrary join order;
+  the same day's map (and the drift PIT coverage) differed run to run at noise level.
+  Fixed by ordering on the timestamp.
 - ENTSO-E token reached the Railway logs via urllib3 retry warnings → pool logger at
   ERROR, token masked (rotate the token).
 - A CPU-starved fit stretched 15 s → 30 min and every quarter fell back to spot → thread

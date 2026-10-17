@@ -82,7 +82,7 @@ def plan(prices: np.ndarray, b: Battery, soc: float, budget: float) -> tuple[np.
     return res.x[:n], res.x[n:2 * n]
 
 
-def _step(b: Battery, soc: float, budget: float, c: float, d: float) -> tuple[float, float]:
+def step(b: Battery, soc: float, budget: float, c: float, d: float) -> tuple[float, float]:
     soc = min(max(soc + DT * (b.eta * c - d / b.eta), 0.0), b.energy_mwh)
     return soc, budget - DT * d / b.eta
 
@@ -95,7 +95,7 @@ def mpc_day(forecast: np.ndarray, spot: np.ndarray, b: Battery) -> np.ndarray:
     for k in range(len(spot)):
         c, d = plan(np.r_[forecast[k], spot[k + 1:]], b, soc, budget)
         net[k] = d[0] - c[0]
-        soc, budget = _step(b, soc, budget, c[0], d[0])
+        soc, budget = step(b, soc, budget, c[0], d[0])
     return net
 
 

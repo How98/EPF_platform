@@ -32,7 +32,7 @@ def quantile_levels(df: pd.DataFrame) -> np.ndarray:
     return np.array(sorted(levels), dtype=np.float64)
 
 
-def _distribution_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
+def distribution_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """A distributional model's extra forecast columns (quantile grid + the
     distribution mean) and the quantile levels. Empty for point models."""
     quantiles = getattr(model, "_last_quantiles", None) or {}
@@ -179,7 +179,7 @@ def run_evaluation(
         # distribution mean alongside the served point forecast (the median).
         # Added in one concat — a 99-percentile grid inserted column-by-column
         # fragments the block frame.
-        dist_cols, block_levels = _distribution_columns(model)
+        dist_cols, block_levels = distribution_columns(model)
         if dist_cols:
             block_df = pd.concat(
                 [block_df, pd.DataFrame(dist_cols, index=block_df.index)], axis=1)

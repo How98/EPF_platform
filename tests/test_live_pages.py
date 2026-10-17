@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 import epf.ui
 from epf.data.forecasts import connect
-from scripts.imbalance_update import DISPATCH_DDL, DRIFT_DDL, LOG_DDL
+from epf.live.tables import DISPATCH_DDL, DRIFT_DDL, LOG_DDL
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))  # `from shell import` in the pages
 

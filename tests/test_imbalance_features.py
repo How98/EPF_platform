@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epf.data.database import _insert_df, create_database
+from epf.data.database import insert_df, create_database
 from epf.features.imbalance import ImbalanceConfig, build_imbalance_frame, to_quarters, \
     update_imbalance_artifact
 from epf.features.validation import assert_lead_time_admissible
@@ -57,12 +57,12 @@ def setup(tmp_path):
     con = create_database(db)
     q = pd.date_range("2025-03-01", "2025-03-15 23:45", freq="15min", tz="UTC")
     rng = np.random.default_rng(0)
-    _insert_df(con, "imbalance_prices", pd.DataFrame({
+    insert_df(con, "imbalance_prices", pd.DataFrame({
         "timestamp_utc": q, "region": "DK1",
         "imbalance_price_eur_mwh": rng.normal(80, 30, len(q)),
         "satisfied_demand_mw": rng.normal(0, 50, len(q))}), ["timestamp_utc", "region"])
     h = pd.date_range("2025-03-01", "2025-03-16 23:00", freq="h", tz="UTC")  # one day ahead
-    _insert_df(con, "day_ahead_prices", pd.DataFrame({
+    insert_df(con, "day_ahead_prices", pd.DataFrame({
         "timestamp_utc": h, "region": "DK1", "price_eur_mwh": np.arange(len(h), dtype=float)}),
         ["timestamp_utc", "region"])
     con.close()
@@ -113,7 +113,7 @@ def test_second_region_source_reads_its_own_rows(setup, tmp_path):
     import duckdb
     with duckdb.connect(str(db)) as con:
         q = pd.date_range(pd.Timestamp("2025-03-01", tz="UTC"), last, freq="15min")
-        _insert_df(con, "imbalance_prices", pd.DataFrame({
+        insert_df(con, "imbalance_prices", pd.DataFrame({
             "timestamp_utc": q, "region": "DK2",
             "imbalance_price_eur_mwh": np.arange(len(q), dtype=float)}), ["timestamp_utc", "region"])
     path = tmp_path / "dk2.yaml"

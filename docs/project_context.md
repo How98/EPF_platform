@@ -73,25 +73,28 @@ epf/
 ├── battery.py       MILP/MPC battery (scipy.optimize.milp), delivery_day
 ├── data/            entsoe · weather · fuel · energinet · database · forecasts
 ├── features/        feature_view · build_features · imbalance · lags · calendar · validation
-├── models/          base · _nets · param_store · lear · lightgbm_model · xgboost_model ·
-│                    dnn · dnn_multi · ddnn (ddnn + ddnn_row) · two_stage · residual
-└── evaluation/      splits · runner · metrics · statistics · benchmarks · reports ·
-                     orchestrate · compare · run_analysis · viz · palette · mtu
+├── models/          base · _nets · param_store · lear · gbdt · lightgbm_model ·
+│                    xgboost_model · dnn · dnn_multi · ddnn (ddnn + ddnn_row) · two_stage ·
+│                    residual
+├── evaluation/      splits · runner · metrics · statistics · benchmarks · reports ·
+│                    orchestrate · compare · run_analysis · viz · palette · mtu · recalibration
+└── live/            the deployed jobs: daily (day-ahead) · quarter (imbalance) · serve ·
+                     dispatch · drift · tables · paths · models (fit/predict subprocess)
 app/                 Home.py (st.navigation router) · shell.py · views/
 configs/             features, per-model YAMLs, evaluation(_imbalance), operational,
                      battery, weather_config, best_params, experiments/
-scripts/             daily_update · operational_forecast · imbalance_update ·
-                     imbalance_live · build_features · build_imbalance_features ·
+scripts/             operational_forecast · build_features · build_imbalance_features ·
                      run_evaluation · run_results_analysis · run_battery ·
                      recalibrate_quantiles · measure_publication_delay · repair_prices ·
-                     migrate_weather_split
+                     migrate_weather_split; daily_update · imbalance_update · imbalance_live
+                     are CLI shims over epf.live
 run.py               container entry point (scheduler threads + Streamlit, one process)
-tests/               offline pytest suite (no network, tmp_path DBs only) — 160 tests
+tests/               offline pytest suite (no network, tmp_path DBs only) — 162 tests
 ```
 
-**Layering rule:** `data` → `features` → `models` → `evaluation` → `app`. Nothing below
-the app layer imports `epf.ui`. (Known violation: `run.py` and some scripts import from
-`scripts/` — see §11.2 R4.)
+**Layering rule:** `data` → `features` → `models` → `evaluation` → `live` → `app`.
+Nothing below the app layer imports `epf.ui`; nothing in `epf` imports `scripts` (the
+daily job runs `scripts.operational_forecast` as a subprocess).
 
 ---
 
@@ -273,7 +276,7 @@ scheduler threads, then hands off to `streamlit.web.bootstrap.run` in the same p
 DB work runs in-process; anything that loads the model stack runs as a **subprocess**
 that never opens DuckDB.
 
-- **Daily day-ahead job** (`scripts/daily_update.run_once`, `EPF_DAILY_UTC_HOUR`):
+- **Daily day-ahead job** (`epf.live.daily.run_once`, `EPF_DAILY_UTC_HOUR`):
   download trailing window → rebuild artifact → `report_freshness` → forecast
   subprocesses (`scripts/operational_forecast.py`, `--trailing-days 1`) → `store_runs`
   loads the run folders into `fc.da_forecast_runs` / `fc.da_forecasts` and deletes them.
@@ -335,40 +338,37 @@ levels, min_tail)`) owning `n_outputs`, `loss`, `y_scaler`, `decode(member_outpu
 `BaseForecaster._apply_feature_filter` except for `y.mean(axis=1)` — make the 1-D target
 reduction a hook and delete the copy.
 
-**R4 — Move the live service out of `scripts/` into `epf/live/`.** Today `run.py`
-imports `scripts.daily_update` / `scripts.imbalance_update`; `scripts/imbalance_live.py`
-imports constants from `scripts/imbalance_update.py`; that one imports `pit_tau` /
-`read_at_levels` from `scripts.recalibrate_quantiles`. Private cross-module imports in
-production paths: `epf.battery._step`, `epf.data.database._insert_df`,
-`epf.evaluation.runner._distribution_columns`, and
-`build_features._assemble_lag_spec` / `_expand_column_globs` (with a comment justifying
-it). Target modules: `paths` (LIVE_DIR, artifact/tail/model paths, ARTIFACT_CONFIGS),
-`tables` (the four DDLs + `ensure_tables`), `serve` (fallback chain + PIT remap),
-`dispatch`, `drift`, `quarter` (`run_quarter`). Scripts become CLI shims; the private
-functions become public. Keep the guarantee pinned by
-`test_server_side_never_imports_the_model_stack`.
-
-**R5 — `imbalance_update.py`: schema once, one memo pattern, pure drift.**
-- `with WRITE_LOCK: con.execute(<DDL>)` sits at the top of `pit_map`, `dispatch`,
-  `check_drift`, `log_forecasts`, `seed_log_from_backtest` (and `pit_map` /
-  `check_drift` also re-run `LOG_DDL`) on every quarter. Create tables once at startup
-  (`ensure_tables`, next to `migrate_live_tables`).
-- `dispatch`, `check_drift`, `pit_map` share "DESCRIBE → SELECT by key → return if
-  present → compute → `_insert_df`". Extract `memo_row(con, table, key, compute)`.
-- `check_drift` merges two independent computations (regime-share drift, served
-  MAE/PIT) into one 50-line body built with `row |= …`. Split into two pure functions
-  over DataFrames; I/O stays in the caller (testable without DuckDB).
-- `DRIFT_REF = {"mae": 42.85, ...}` and `BACKTEST_RUNS` hard-code backtest numbers and
-  paths; read them from the backtest run's metrics/metadata so a re-run cannot silently
-  invalidate the alarm.
+**R4 + R5 — done (2026-10-17), live job bit-identical.** The service lives in
+`epf/live/` (see §3); `scripts/{daily_update,imbalance_update,imbalance_live}.py` are
+CLI shims, and the subprocesses run `-m epf.live.models`. PIT math moved to
+`epf.evaluation.recalibration`. Now public: `battery.step`, `database.insert_df`,
+`runner.distribution_columns`, `build_features.expand_column_globs` /
+`assemble_lag_spec`. `tables.ensure_tables` creates the four live tables once at boot
+(`run._migrate_forecasts`, and the CLI) and absorbs the old `migrate_live_tables`;
+`tables.memo_row` is the one "stored, or compute + store" path (`dispatch`,
+`check_drift`, `pit_map`); drift is two pure functions (`regime_drift`,
+`served_quality`) under a thin I/O wrapper. Loggers keep the job names
+(`imbalance_update`, …), so Railway log lines are unchanged.
+- `DRIFT_REF` stays a constant: `results/` is gitignored and never reaches the
+  container, so reading the backtest metrics at runtime would break the drift check.
+  `test_drift_reference_matches_the_backtest_run` pins it to the run's metrics (0.5 %)
+  wherever the run exists.
+- **Bug fixed on the way:** the PIT-map calibration query and the drift check's served
+  query had no `ORDER BY`; DuckDB's parallel join returns rows in arbitrary order, so
+  the seeded randomised-PIT draw landed on different rows each run and the served
+  quantile grid (and drift PIT coverage) was not reproducible. Both now order by
+  timestamp. Changes the served quantiles at noise level from the next PIT map on.
+- Verified with an end-to-end harness: 18 quarters (E2 served, local-midnight battery
+  reset, spot fallbacks), boot migration, PIT map, dispatch and drift on a sandbox DB
+  built from the dev copy, old code vs new: every table identical. `imbalance_live
+  parity --day 2026-06-15`: 96 quarters × 109 columns, max |diff| 0.
 
 **R6 — `run.py` scheduling.** `_run_once`, `_retry`, `_refresh_future_known`
 are one wrapper (lazy import, call, log exception, return default) → `_guarded(name, fn,
 default)`. `_scheduler` and `_topup_scheduler` both hand-roll "sleep until hour, run,
 retry once later" → one `daily(hour, job, retry_after, retry_job)` loop; only
 `_imbalance_scheduler` (per-quarter cadence) stays bespoke. `_models_fitted_at`
-re-derives `LIVE_DIR / f"{name}.pkl"` instead of using `imbalance_live.model_path`
-(resolved by R4's `paths`).
+now uses `epf.live.paths.model_path`.
 
 **R7 — Boundary/typing cleanups.**
 - `PreparedInputs.X: Any` / `y: Any` forces runtime `isinstance(prep.X, pd.DataFrame)`

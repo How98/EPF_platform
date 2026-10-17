@@ -90,7 +90,7 @@ def test_retry_downloads_only_what_is_short_and_reforecasts_only_on_new_hours(mo
     """The second attempt maps each lagging column to its own feed (not a full
     download), and re-runs the models only when the artifact reaches further."""
     import pandas as pd
-    from scripts import daily_update as du
+    from epf.live import daily as du
 
     reports, weather, fuel = du.sources_for(
         ["load_forecast_mw_de_lu", "load_forecast_mw_dk2", "gen_dk1_fossil_gas_lag_48",

@@ -389,7 +389,7 @@ REPORT_SPECS = {
 WRITE_LOCK = threading.RLock()
 
 
-def _insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
+def insert_df(con: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame,
                pk_cols: list[str], overwrite: bool = False) -> int:
     """Insert a DataFrame; on PK conflict keep existing non-null values and only
     backfill NULLs (COALESCE). overwrite=True flips the precedence: an incoming
@@ -454,12 +454,12 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
     for name, df in reports.items():
         normalizer, pk_cols = REPORT_SPECS[name]
         ndf = normalizer(df) if not df.empty else df
-        added = _insert_df(con, name, ndf, pk_cols, overwrite=overwrite)
+        added = insert_df(con, name, ndf, pk_cols, overwrite=overwrite)
         LOG.debug("%-32s +%s rows", name, f"{added:,}")
         total += added
         if name == "day_ahead_prices" and not df.empty:
             other = "day_ahead_prices_other_sequences"
-            added = _insert_df(con, other, _norm_other_sequences(df),
+            added = insert_df(con, other, _norm_other_sequences(df),
                                ["timestamp_utc", "region", "sequence"], overwrite=overwrite)
             LOG.debug("%-32s +%s rows", other, f"{added:,}")
             total += added
@@ -512,7 +512,7 @@ def add_weather(con: duckdb.DuckDBPyConnection,
             raise ValueError("Provide start_date/end_date or a pre-downloaded weather_df.")
         weather_df = download_all_weather(start_date, end_date, source=source, **download_kwargs)
 
-    added = _insert_df(con, table, weather_df[WEATHER_COLUMNS],
+    added = insert_df(con, table, weather_df[WEATHER_COLUMNS],
                        ["timestamp_utc", "region", "point"])
     LOG.debug("%-32s +%s rows", table, f"{added:,}")
     return added
@@ -530,7 +530,7 @@ def add_fuel_prices(con: duckdb.DuckDBPyConnection,
             raise ValueError("Provide start_date/end_date or a pre-downloaded fuel_df.")
         fuel_df = download_fuel_prices(start_date, end_date, series=series)
 
-    added = _insert_df(con, "fuel_prices", fuel_df[FUEL_COLUMNS],
+    added = insert_df(con, "fuel_prices", fuel_df[FUEL_COLUMNS],
                        ["timestamp_utc", "series"])
     LOG.debug("%-32s +%s rows", "fuel_prices", f"{added:,}")
     return added
@@ -553,7 +553,7 @@ def add_energinet(con: duckdb.DuckDBPyConnection,
     total = 0
     for name, df in frames.items():
         table = EDS_DATASETS[name].table
-        added = _insert_df(con, table, df, ["timestamp_utc", "region"])
+        added = insert_df(con, table, df, ["timestamp_utc", "region"])
         LOG.debug("%-32s +%s rows", table, f"{added:,}")
         total += added
     return total

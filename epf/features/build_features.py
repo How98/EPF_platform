@@ -162,14 +162,14 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
 
     # 1. Expand glob patterns in the column lists, then validate the view
     #    exposes everything we need
-    cfg = _expand_column_globs(cfg, base.columns)
+    cfg = expand_column_globs(cfg, base.columns)
     _check_view_columns(base, cfg)
 
     # 2. Apply fill strategies BEFORE lagging
     base_filled = _apply_fill_strategies(base, cfg.fill_strategies)
 
     # 3. Lags
-    lag_spec = _assemble_lag_spec(cfg)
+    lag_spec = assemble_lag_spec(cfg)
     lags_df = build_lag_features(base_filled, lag_spec)
 
     # 4. Future-known passthrough (filled, no shift)
@@ -253,7 +253,7 @@ _COLUMN_LIST_FIELDS = (
 )
 
 
-def _expand_column_globs(cfg: FeatureConfig, columns: "pd.Index") -> FeatureConfig:
+def expand_column_globs(cfg: FeatureConfig, columns: "pd.Index") -> FeatureConfig:
     """Expand fnmatch patterns in the column-list fields against the view's
     columns (sorted, deduplicated). A pattern matching nothing fails fast —
     it means the view and the config disagree."""
@@ -276,7 +276,7 @@ def _expand_column_globs(cfg: FeatureConfig, columns: "pd.Index") -> FeatureConf
     return replace(cfg, **updates) if updates else cfg
 
 
-def _assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
+def assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
     """
     Map column -> lag-hours tuple. Three actuals pools (load, generation,
     flows) carry the lagged-only EPF tradition (Lago et al. 2021 §4.2).

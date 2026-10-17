@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.stats import norm
 
-from scripts.recalibrate_quantiles import recalibrate
+from epf.evaluation.recalibration import recalibrate
 
 
 def test_recalibration_fixes_a_too_wide_grid_and_is_non_anticipative():

@@ -79,8 +79,8 @@ def _fit_due(t: datetime) -> datetime:
 def _models_fitted_at() -> datetime | None:
     """Oldest model file's mtime (None if one is missing). Read from the file, not by
     unpickling: that would load LightGBM into the web process."""
-    from scripts.imbalance_update import ARTIFACT_CONFIGS, LIVE_DIR
-    paths = [LIVE_DIR / f"{name}.pkl" for name in ARTIFACT_CONFIGS]
+    from epf.live.paths import ARTIFACT_CONFIGS, model_path
+    paths = [model_path(name) for name in ARTIFACT_CONFIGS]
     if not all(p.exists() for p in paths):
         return None
     return datetime.fromtimestamp(min(p.stat().st_mtime for p in paths), timezone.utc)
@@ -99,7 +99,7 @@ def _fit_if_due(before: datetime) -> None:
         time.sleep(wait)
     LOG.debug("Imbalance models: daily fit (last %s).", fitted)
     try:
-        proc = subprocess.run([sys.executable, "-m", "scripts.imbalance_live", "fit"],
+        proc = subprocess.run([sys.executable, "-m", "epf.live.models", "fit"],
                               cwd=PROJECT_ROOT, timeout=1800)
         if proc.returncode:
             LOG.error("Imbalance fit exited %d; the previous models keep serving.", proc.returncode)
@@ -111,7 +111,7 @@ def _imbalance_scheduler() -> None:
     """Every quarter: run_quarter (feeds -> forecast -> log -> dispatch). A run that
     overran its quarter makes the thread skip to the next boundary rather than issue
     a late forecast; the skipped quarter has no row (no forecast, battery idle)."""
-    from scripts.imbalance_update import run_quarter
+    from epf.live.quarter import run_quarter
     _fit_if_due(_next_quarter(datetime.now(timezone.utc)))
     last = None
     while True:
@@ -131,7 +131,7 @@ def _imbalance_scheduler() -> None:
 def _run_once() -> bool:
     """True when tomorrow is fully covered; False when a feed was short or the run failed."""
     try:
-        from scripts.daily_update import run_once
+        from epf.live.daily import run_once
         return run_once()
     except Exception:
         # Never let one bad day kill the thread: the site stays up and the job
@@ -142,7 +142,7 @@ def _run_once() -> bool:
 
 def _retry() -> None:
     try:
-        from scripts.daily_update import retry_missing
+        from epf.live.daily import retry_missing
         retry_missing()
     except Exception:
         LOG.exception("Retry failed; the first run's forecast (if any) stands.")
@@ -150,7 +150,7 @@ def _retry() -> None:
 
 def _refresh_future_known() -> bool:
     try:
-        from scripts.daily_update import refresh_future_known
+        from epf.live.daily import refresh_future_known
         return refresh_future_known()
     except Exception:
         LOG.exception("Future-known top-up failed.")
@@ -192,8 +192,8 @@ def _scheduler(hour_utc: int, retry_minutes: int) -> None:
 
 
 def _migrate_forecasts() -> None:
-    """Move history from before the forecasts database into it: the live imbalance
-    tables and any day-ahead run folders. Idempotent; a no-op once done."""
+    """Create the live imbalance tables and move history from before the forecasts
+    database into it (legacy live tables, day-ahead run folders). Idempotent."""
     from epf import DB_PATH, OPERATIONAL_DIR
     if not DB_PATH.exists():
         return
@@ -201,8 +201,8 @@ def _migrate_forecasts() -> None:
         import yaml
 
         from epf.data.forecasts import connect, ingest_dir
-        from scripts.imbalance_update import migrate_live_tables
-        migrate_live_tables(DB_PATH)
+        from epf.live.tables import ensure_tables
+        ensure_tables(DB_PATH)
         if OPERATIONAL_DIR.exists():
             # Folders written before the metadata carried a region.
             region = yaml.safe_load((PROJECT_ROOT / "configs" / "operational.yaml")

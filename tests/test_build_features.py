@@ -7,7 +7,7 @@ from epf.features.build_features import (
     FeatureConfig,
     FillRule,
     _apply_fill_strategies,
-    _expand_column_globs,
+    expand_column_globs,
 )
 
 MINIMAL = """\
@@ -40,7 +40,7 @@ def cfg(tmp_path):
 
 
 def test_globs_expand_sorted_literals_kept(cfg):
-    out = _expand_column_globs(cfg, COLS)
+    out = expand_column_globs(cfg, COLS)
     assert out.future_known_weather == (
         "wx_fc_temperature_2m_dk1_p1", "wx_fc_temperature_2m_dk1_p2")
     # literal first, then the pattern's sorted matches (act before fc)
@@ -55,7 +55,7 @@ def test_globs_expand_sorted_literals_kept(cfg):
 
 def test_unmatched_pattern_fails_fast(cfg):
     with pytest.raises(KeyError, match="wx_fc_"):
-        _expand_column_globs(cfg, pd.Index(["load_forecast_mw_dk1"]))
+        expand_column_globs(cfg, pd.Index(["load_forecast_mw_dk1"]))
 
 
 def test_ffill_bridges_gaps_but_never_runs_past_the_last_real_value():
