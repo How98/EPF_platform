@@ -29,8 +29,7 @@ cleanup, the comment cleanup and the forecasts database (decision 5).
    Exclude from any live evaluation (and read the drift rows' served MAE with care) the
    nightly fallback quarters, local midnight → ~09:30 UTC, every night from 2026-10-13
    until the future-known top-up fix is deployed (see Incidents).
-3. Code-quality refactor: R4 + R5 done (2026-10-17, `epf/live/`); R6 (run.py
-   scheduling) open — `project_context.md` §11.2.
+3. Code-quality refactor R1–R7 done (2026-10-17) — `project_context.md` §11.2.
 4. T9 — README caveats (below). Not region-generic yet (battery and display TZ are
    Europe/Copenhagen).
 5. Later: CVaR / risk-aware dispatch (intervals now calibrated after the PIT remap);

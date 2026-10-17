@@ -45,7 +45,7 @@ class GBDTForecaster(BaseForecaster):
     def prepare_inputs(self, feature_df: pd.DataFrame, config: ModelConfig) -> PreparedInputs:
         """Calendar columns cast to Categorical; X stays a DataFrame because the
         category dtype is what both libraries read (numpy cannot carry it)."""
-        categorical = tuple((config.params or {}).get("feature_handling", {})
+        categorical = tuple(config.params.get("feature_handling", {})
                             .get("categorical_columns", ()))
         df = cast_categorical(feature_df, categorical)
         X = df.drop(columns=[config.target_col])

@@ -21,7 +21,8 @@ from scipy.stats import johnsonsu, norm
 from epf.evaluation.metrics import (all_metrics, coverage, crps_series,
                                     kupiec_p_value, pinball_series)
 from epf.models.base import ModelConfig
-from epf.models.ddnn import (DDNNForecaster, _EPS, _unpack, mean_np, nll,
+from epf.models.ddnn import DDNNForecaster
+from epf.models.heads import (_EPS, _unpack, mean_np, nll,
                              quantiles_np)
 
 from test_dnn_multi import _artifact   # sibling test module (rootdir on sys.path)
@@ -340,6 +341,6 @@ def test_ddnn_row_tail_floor_keeps_quantiles_finite():
     xi, lam, gamma, delta = _unpack(raw, "jsu", min_tail=0.1)
     assert delta.item() >= 0.1
     params = tuple(t.numpy()[:, 0] if t.dim() > 1 else t.numpy() for t in (xi, lam, gamma, delta))
-    from epf.models.ddnn import quantiles_np
+    from epf.models.heads import quantiles_np
     assert np.isfinite(quantiles_np(params, np.array([0.01, 0.5, 0.99]), "jsu")).all()
     assert np.isfinite(mean_np(params, "jsu")).all()

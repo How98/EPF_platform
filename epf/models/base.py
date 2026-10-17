@@ -32,14 +32,18 @@ class ModelConfig:
     region: str = ""  # bidding zone of the artifact; keys the best-params store
     params: Mapping[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if self.params is None:     # an empty family YAML loads as None
+            object.__setattr__(self, "params", {})
+
 
 @dataclass
 class PreparedInputs:
     """Output of `prepare_inputs`, in whatever shape the family needs:
     per-row families give X (n_samples, n_features) and y (n_samples,);
     per-day families give X (n_days, n_wide) and y (n_days, 24)."""
-    X: Any
-    y: Any
+    X: pd.DataFrame | np.ndarray
+    y: np.ndarray
     index: pd.DatetimeIndex
     feature_names: list[str] | None = None
     extras: dict[str, Any] = field(default_factory=dict)
@@ -187,6 +191,9 @@ class InvariantScaler:
         if self.median_ is None or self.mad_ is None:
             raise RuntimeError("InvariantScaler used before fit")
 
+
+# Calendar columns one-hot encoded unless `feature_handling.one_hot_columns` says otherwise.
+DEFAULT_ONE_HOT: tuple[str, ...] = ("day_of_week", "month")
 
 # Fixed domains so the dummy / categorical schema is identical across train/test
 # slices — plain get_dummies or astype("category") would drift on a slice that
@@ -361,7 +368,11 @@ class BaseForecaster:
 
     @property
     def _params(self) -> Mapping[str, Any]:
-        return self.config.params or {}
+        return self.config.params
+
+    def _one_hot_cols(self) -> tuple[str, ...]:
+        return tuple(self._params.get("feature_handling", {})
+                     .get("one_hot_columns", DEFAULT_ONE_HOT))
 
     @property
     def _log(self) -> logging.Logger:

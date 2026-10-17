@@ -20,6 +20,7 @@ from epf.models._nets import train_one
 from epf.models.base import (BaseForecaster, InvariantScaler, ModelConfig,
                              PreparedInputs, one_hot_calendar, register,
                              resolve_device, split_continuous_vs_dummy)
+from epf.models.heads import DistributionalHead, PointHead
 
 LOG = logging.getLogger(__name__)
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -27,9 +28,11 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 @register("dnn")
 class DNNForecaster(BaseForecaster):
-    """Per-row feed-forward network; a seed ensemble averaged at predict. Also the
-    training/scaling base of the per-day `dnn_multi` (y of shape (n_days, 24))."""
+    """Per-row feed-forward network; a seed ensemble combined by the head at predict.
+    Also the training/scaling base of the per-day `dnn_multi` (y of shape (n_days, 24)).
+    `distributional` swaps the point head for the probability layer (ddnn, ddnn_row)."""
     name = "dnn"
+    distributional = False
 
     def __init__(self, config: ModelConfig | None = None) -> None:
         super().__init__(config)
@@ -40,22 +43,11 @@ class DNNForecaster(BaseForecaster):
         self._cont_idx: list[int] | None = None
         self._last_member_preds: dict[int, np.ndarray] = {}
         self._device: torch.device | None = None
-
-    def _loss_fn(self) -> Any:
-        """Trainer loss. None -> resolved from `training.loss`."""
-        return None
-
-    def _new_y_scaler(self) -> Any:
-        """Target scaler; the distributional heads need a linear one (see ddnn)."""
-        return InvariantScaler()
-
-    def _head_outputs(self, n_targets: int) -> int:
-        """Output neurons for `n_targets` predicted values per sample."""
-        return n_targets
-
-    def _one_hot_cols(self) -> tuple[str, ...]:
-        return tuple(self._params.get("feature_handling", {})
-                     .get("one_hot_columns", ("day_of_week", "month")))
+        self._head = (DistributionalHead.from_params(self._params) if self.distributional
+                      else PointHead())
+        if self.distributional:   # the runner records a grid when these exist
+            self._last_quantiles: dict[float, np.ndarray] = {}
+            self._last_mean_pred: np.ndarray | None = None
 
     def prepare_inputs(
         self,
@@ -83,7 +75,7 @@ class DNNForecaster(BaseForecaster):
             feature_names=prep.feature_names, one_hot_cols=self._one_hot_cols())
         X, y, c = prep.X, prep.y, self._cont_idx
         self._x_scaler = InvariantScaler().fit(X[:split][:, c])
-        self._y_scaler = self._new_y_scaler().fit(y[:split].reshape(-1, 1))
+        self._y_scaler = self._head.y_scaler().fit(y[:split].reshape(-1, 1))
 
         def scale(Xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             Xs = Xs.copy()
@@ -94,14 +86,14 @@ class DNNForecaster(BaseForecaster):
 
     def _train(self, data, params: dict[str, Any], seed: int) -> tuple[Any, float]:
         X_tr, y_tr, X_val, y_val = data
-        n_outputs = self._head_outputs(1 if y_tr.ndim == 1 else y_tr.shape[1])
+        n_outputs = self._head.n_outputs(1 if y_tr.ndim == 1 else y_tr.shape[1])
         return train_one(
             X_tr=X_tr, y_tr=y_tr, X_val=X_val, y_val=y_val,
             n_features=X_tr.shape[1], hyperparams=params,
             training=self._params.get("training", {}), device=self._device,
             seed=int(seed), deterministic=bool(self._params.get("deterministic", True)),
             n_outputs=n_outputs, squeeze_output=y_tr.ndim == 1 and n_outputs == 1,
-            loss_fn=self._loss_fn(),
+            loss_fn=self._head.loss_fn(),
         )
 
     def _fit_final(self, data, params: dict[str, Any]) -> None:
@@ -121,13 +113,15 @@ class DNNForecaster(BaseForecaster):
                 out.append(model(X_t))
         return out
 
+    def _decode(self, prep: PreparedInputs, back) -> np.ndarray:
+        """The head's forecasts from the members' outputs; `back` inverse-scales the
+        layout and aligns it with the predicted rows."""
+        d = self._head.decode(self._forward(prep), self._ensemble_seeds, back)
+        self._last_member_preds = d.members
+        if d.quantiles is not None:
+            self._last_quantiles, self._last_mean_pred = d.quantiles, d.mean
+        return d.y_pred
+
     def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
-        """Average of the members (in scaled space), inverse-scaled."""
-        outs = self._forward(prep)
-        inv = lambda t: self._y_scaler.inverse_transform(
-            t.cpu().numpy().astype(np.float64).reshape(-1, 1)).ravel()
-        self._last_member_preds = {s: inv(o) for s, o in zip(self._ensemble_seeds, outs)}
-        ensemble = torch.zeros_like(outs[0])
-        for o in outs:
-            ensemble += o
-        return inv(ensemble / len(outs))
+        return self._decode(prep, lambda a: self._y_scaler.inverse_transform(
+            a.reshape(-1, 1)).ravel())

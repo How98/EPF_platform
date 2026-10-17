@@ -70,12 +70,7 @@ class LEARForecaster(BaseForecaster):
             raise KeyError("LEAR requires the integer 'hour_of_day' column.")
         hour_series = feature_df["hour_of_day"].astype(np.int8)
 
-        # Apply the LEAR-specific encoding
-        params = config.params or {}
-        feat_cfg = params.get("feature_handling", {})
-        one_hot_cols = tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month")))
-
-        df_encoded = one_hot_calendar(feature_df, one_hot_cols)
+        df_encoded = one_hot_calendar(feature_df, self._one_hot_cols())
 
         # Split target / features
         y = df_encoded[target_col].to_numpy(dtype=np.float64)
@@ -115,7 +110,7 @@ class LEARForecaster(BaseForecaster):
         # low-cardinality integers it treats as dummies, not scaled continuous columns.
         cont_idx, _ = split_continuous_vs_dummy(
             feature_names=prep.feature_names,
-            one_hot_cols=tuple(feat_cfg.get("one_hot_columns", ("day_of_week", "month"))),
+            one_hot_cols=self._one_hot_cols(),
             passthrough=tuple(
                 feat_cfg.get("passthrough_calendar",
                              ("hour_of_day", "iso_week", "is_dst", "is_holiday"))

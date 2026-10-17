@@ -314,3 +314,34 @@ def test_drift_reference_matches_the_backtest_run():
         pytest.skip("backtest run not present")
     mae = yaml.safe_load(metrics.read_text())["mae"]
     assert abs(drift.DRIFT_REF["mae"] / mae - 1) < 0.005
+
+
+def test_daily_loop_retries_from_the_start_then_gives_up(monkeypatch, caplog):
+    import run
+
+    class Stop(Exception):
+        pass
+
+    slept, calls = [], []
+    clock = iter(range(0, 10_000, 60))                       # each job takes a minute
+
+    def sleep(s):
+        slept.append(s)
+        if len(slept) > 3:                                   # the next day's wait: stop
+            raise Stop
+
+    monkeypatch.setattr(run.time, "sleep", sleep)
+    monkeypatch.setattr(run.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(run, "_seconds_until", lambda h: 0)
+    job = lambda: calls.append("job") or False
+    retry = lambda: calls.append("retry") or False
+    with pytest.raises(Stop):
+        run._daily(13, job, retry, run.timedelta(hours=1), attempts=3, give_up="gave up")
+    assert calls == ["job", "retry", "retry"]
+    assert slept[1:3] == [3600 - 60, 7200 - 120]             # anchored to the start
+    assert "gave up" in caplog.text
+
+    slept.clear(); calls.clear(); caplog.clear()
+    with pytest.raises(Stop):
+        run._daily(13, lambda: calls.append("job") or True, retry, run.timedelta(hours=1), attempts=3)
+    assert calls == ["job"] * 3 and "Tomorrow not complete" not in caplog.text   # no retries

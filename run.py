@@ -128,67 +128,41 @@ def _imbalance_scheduler() -> None:
         _fit_if_due(boundary + QUARTER)
 
 
-def _run_once() -> bool:
-    """True when tomorrow is fully covered; False when a feed was short or the run failed."""
-    try:
-        from epf.live.daily import run_once
-        return run_once()
-    except Exception:
-        # Never let one bad day kill the thread: the site stays up and the job
-        # tries again at the next scheduled time.
-        LOG.exception("Daily update failed; retrying at the next scheduled run.")
-        return False
+def _daily_job(name: str, failure: str):
+    """epf.live.daily.<name>, imported on first call. Any exception is logged and
+    reads as False: one bad day must never kill a scheduler thread — the site stays
+    up and the job runs again at its next time."""
+    def call() -> bool:
+        try:
+            from epf.live import daily
+            return bool(getattr(daily, name)())
+        except Exception:
+            LOG.exception(failure)
+            return False
+    return call
 
 
-def _retry() -> None:
-    try:
-        from epf.live.daily import retry_missing
-        retry_missing()
-    except Exception:
-        LOG.exception("Retry failed; the first run's forecast (if any) stands.")
-
-
-def _refresh_future_known() -> bool:
-    try:
-        from epf.live.daily import refresh_future_known
-        return refresh_future_known()
-    except Exception:
-        LOG.exception("Future-known top-up failed.")
-        return False
-
-
-def _topup_scheduler(hour_utc: int) -> None:
-    """Afternoon: fetch tomorrow's settled prices, load and wind/solar forecasts.
-    Its own thread and hour; it never overlaps the morning job. Retried every
-    TOPUP_RETRY until complete: the imbalance job needs them from local midnight,
-    the morning run is too late."""
-    while True:
-        time.sleep(_seconds_until(hour_utc))
-        for attempt in range(1, TOPUP_ATTEMPTS + 1):
-            if _refresh_future_known():
-                break
-            if attempt < TOPUP_ATTEMPTS:
-                time.sleep(TOPUP_RETRY.total_seconds())
-        else:
-            LOG.error("Tomorrow's future-known inputs still incomplete: the imbalance "
-                      "job falls back from local midnight until the morning run.")
-
-
-def _scheduler(hour_utc: int, retry_minutes: int) -> None:
-    if _truthy("EPF_RUN_ON_BOOT"):
-        LOG.info("EPF_RUN_ON_BOOT set — running the daily update now.")
-        _run_once()
+def _daily(hour_utc: int, job, retry_job, retry_every: timedelta, attempts: int,
+           give_up: str | None = None, run_now: bool = False) -> None:
+    """Run `job` daily at `hour_utc`; while it reports False, `retry_job` at
+    start + k * retry_every, up to `attempts` runs in all — anchored to the start,
+    so a slow first run cannot push a retry later. `give_up` is logged as an ERROR
+    when the last attempt fails too. `run_now`: one extra run at boot, no retries."""
+    if run_now:
+        job()
     while True:
         time.sleep(_seconds_until(hour_utc))
         started = time.monotonic()
-        if _run_once() or not retry_minutes:
-            continue
-        # Anchored to the scheduled start, not to the end of the first run, so a
-        # slow first run cannot push the retry past the auction gate.
-        wait = retry_minutes * 60 - (time.monotonic() - started)
-        LOG.info("Input missing for tomorrow — targeted retry in %.0f min.", max(wait, 0) / 60)
-        time.sleep(max(wait, 0))
-        _retry()
+        ok = job()
+        for k in range(1, attempts):
+            if ok:
+                break
+            wait = max(k * retry_every.total_seconds() - (time.monotonic() - started), 0)
+            LOG.info("Tomorrow not complete — retry %d/%d in %.0f min.", k, attempts - 1, wait / 60)
+            time.sleep(wait)
+            ok = retry_job()
+        if not ok and give_up:
+            LOG.error(give_up)
 
 
 def _migrate_forecasts() -> None:
@@ -226,11 +200,23 @@ def main() -> None:
         retry = int(os.environ.get("EPF_DAILY_RETRY_MINUTES", DEFAULT_RETRY_MINUTES))
         LOG.info("Daily update scheduled for %02d:00 UTC (retry if short: %s).",
                  hour, f"+{retry} min" if retry else "off")
-        threading.Thread(target=_scheduler, args=(hour, retry), daemon=True).start()
+        if _truthy("EPF_RUN_ON_BOOT"):
+            LOG.info("EPF_RUN_ON_BOOT set — running the daily update now.")
+        threading.Thread(target=_daily, daemon=True, kwargs=dict(
+            hour_utc=hour,
+            job=_daily_job("run_once", "Daily update failed; retrying at the next scheduled run."),
+            retry_job=_daily_job("retry_missing", "Retry failed; the first run's forecast (if any) stands."),
+            retry_every=timedelta(minutes=retry), attempts=2 if retry else 1,
+            run_now=_truthy("EPF_RUN_ON_BOOT"))).start()
         prices_hour = int(os.environ.get("EPF_PRICES_UTC_HOUR", DEFAULT_PRICES_HOUR_UTC))
         if prices_hour >= 0:
             LOG.info("Future-known top-up scheduled for %02d:00 UTC.", prices_hour)
-            threading.Thread(target=_topup_scheduler, args=(prices_hour,), daemon=True).start()
+            topup = _daily_job("refresh_future_known", "Future-known top-up failed.")
+            threading.Thread(target=_daily, daemon=True, kwargs=dict(
+                hour_utc=prices_hour, job=topup, retry_job=topup,
+                retry_every=TOPUP_RETRY, attempts=TOPUP_ATTEMPTS,
+                give_up="Tomorrow's future-known inputs still incomplete: the imbalance "
+                        "job falls back from local midnight until the morning run.")).start()
 
     # Opt-in: a deployment without the balancing history would only log errors every quarter.
     if _truthy("EPF_ENABLE_IMBALANCE") and not _truthy("EPF_DISABLE_SCHEDULER"):

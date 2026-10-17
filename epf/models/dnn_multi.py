@@ -17,7 +17,6 @@ import logging
 import numpy as np
 import optuna
 import pandas as pd
-import torch
 
 from epf.models.base import CALENDAR_CATEGORIES, ModelConfig, PreparedInputs, register
 from epf.models.dnn import DNNForecaster
@@ -210,14 +209,7 @@ class DNNMultiForecaster(DNNForecaster):
                 .reindex(index).to_numpy(dtype=np.float64))
 
     def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
-        outs = self._forward(prep)
-        ensemble = torch.zeros_like(outs[0])
-        for o in outs:
-            ensemble += o
-        days = lambda t: t.cpu().numpy().astype(np.float64)
-        self._last_member_preds = {s: self._scatter(days(o), prep, index)
-                                   for s, o in zip(self._ensemble_seeds, outs)}
-        y_out = self._scatter(days(ensemble / len(outs)), prep, index)
+        y_out = self._decode(prep, lambda a: self._scatter(a, prep, index))
         if np.isnan(y_out).any():
             self._log.warning("%s.predict: %d/%d hours NaN (incomplete UTC days).",
                               self.name, int(np.isnan(y_out).sum()), len(y_out))

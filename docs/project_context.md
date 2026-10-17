@@ -74,7 +74,7 @@ epf/
 ├── data/            entsoe · weather · fuel · energinet · database · forecasts
 ├── features/        feature_view · build_features · imbalance · lags · calendar · validation
 ├── models/          base · _nets · param_store · lear · gbdt · lightgbm_model ·
-│                    xgboost_model · dnn · dnn_multi · ddnn (ddnn + ddnn_row) · two_stage ·
+│                    xgboost_model · dnn · dnn_multi · heads · ddnn (ddnn + ddnn_row) · two_stage ·
 │                    residual
 ├── evaluation/      splits · runner · metrics · statistics · benchmarks · reports ·
 │                    orchestrate · compare · run_analysis · viz · palette · mtu · recalibration
@@ -89,7 +89,7 @@ scripts/             operational_forecast · build_features · build_imbalance_f
                      migrate_weather_split; daily_update · imbalance_update · imbalance_live
                      are CLI shims over epf.live
 run.py               container entry point (scheduler threads + Streamlit, one process)
-tests/               offline pytest suite (no network, tmp_path DBs only) — 162 tests
+tests/               offline pytest suite (no network, tmp_path DBs only) — 163 tests
 ```
 
 **Layering rule:** `data` → `features` → `models` → `evaluation` → `live` → `app`.
@@ -305,7 +305,7 @@ that never opens DuckDB.
 Review of `prod` vs `main`, focused on `epf/models/*`, `run.py` and the live scripts.
 Verdict: no correctness blocker; the model layer re-implements one fit/tune/predict
 lifecycle in six classes, and the production imbalance service lives in `scripts/`.
-Order of value: **R1+R2 → R4 → R5 → R3 → R6 → R7.**
+Order of value: **R1+R2 → R4 → R5 → R3 → R6 → R7** — all done 2026-10-17.
 
 **R1 + R2 — done (2026-10-17), outputs bit-identical.** `BaseForecaster` owns one
 lifecycle. fit = season → `prepare_inputs` → `_finite_rows` → MI filter (`_mi_target`
@@ -325,18 +325,14 @@ members, extra columns, tuning history and stored params identical; pre-refactor
 `two_stage` pickles predict identically. Models pickled before the refactor of the
 other families no longer load (none are persisted in production). 3025 → 2218 lines.
 
-**R3 — DNN heads as a strategy, not inheritance.** `DDNNForecaster(DNNMultiForecaster)`
-and `DDNNRowForecaster(DNNForecaster)` customise via `_loss_fn` / `_new_y_scaler` /
-`_head_outputs`, with mismatched signatures (`_head_outputs(n_hours)` vs
-`_head_outputs()`). The distributional predict loop (unpack per member → quantiles,
-mean, median → qEns → inverse-scale → `_last_*`) is written twice (`ddnn.py:170`,
-`ddnn.py:296`), and `DDNNRowForecaster` calls `DDNNForecaster._median_from_grid` across
-the hierarchy. Target: a `Head` value (`PointHead`, `DistributionalHead(distribution,
-levels, min_tail)`) owning `n_outputs`, `loss`, `y_scaler`, `decode(member_outputs) ->
-(y_pred, extras)`; `ddnn`/`ddnn_row` become `dnn_multi`/`dnn` with a head from config
-(aliases can keep the registry names). `dnn_multi._mi_select` (line 336) duplicates
-`BaseForecaster._apply_feature_filter` except for `y.mean(axis=1)` — make the 1-D target
-reduction a hook and delete the copy.
+**R3 — done (2026-10-17), outputs bit-identical.** `epf/models/heads.py` holds the
+distribution math and two heads: `PointHead` and `DistributionalHead(distribution,
+levels, min_tail)`, each owning `n_outputs`, `loss_fn`, `y_scaler` and `decode(member
+outputs, seeds, back) -> Decoded`. `DNNForecaster` picks the head from its
+`distributional` class flag; `ddnn` / `ddnn_row` (epf/models/ddnn.py) are now two
+registered subclasses of `dnn_multi` / `dnn` that set the flag. The qEns/median decode
+exists once. `_last_quantiles` / `_last_mean_pred` exist only on distributional models
+(orchestrate refuses residual-AR on them by that attribute).
 
 **R4 + R5 — done (2026-10-17), live job bit-identical.** The service lives in
 `epf/live/` (see §3); `scripts/{daily_update,imbalance_update,imbalance_live}.py` are
@@ -363,24 +359,26 @@ CLI shims, and the subprocesses run `-m epf.live.models`. PIT math moved to
   built from the dev copy, old code vs new: every table identical. `imbalance_live
   parity --day 2026-06-15`: 96 quarters × 109 columns, max |diff| 0.
 
-**R6 — `run.py` scheduling.** `_run_once`, `_retry`, `_refresh_future_known`
-are one wrapper (lazy import, call, log exception, return default) → `_guarded(name, fn,
-default)`. `_scheduler` and `_topup_scheduler` both hand-roll "sleep until hour, run,
-retry once later" → one `daily(hour, job, retry_after, retry_job)` loop; only
-`_imbalance_scheduler` (per-quarter cadence) stays bespoke. `_models_fitted_at`
-now uses `epf.live.paths.model_path`.
+**R6 — done (2026-10-17).** `run._daily(hour, job, retry_job, retry_every, attempts,
+give_up, run_now)` is the one daily loop (day-ahead job: one targeted retry after
+`EPF_DAILY_RETRY_MINUTES`; future-known top-up: hourly to 21:00 UTC, then ERROR);
+retries are anchored to the scheduled start. `_daily_job(name, failure)` is the one
+lazy-import + log-and-return-False wrapper. `_imbalance_scheduler` stays bespoke.
+Retry log line is now "Tomorrow not complete — retry k/n in m min.". Pinned by
+`test_daily_loop_retries_from_the_start_then_gives_up`.
 
-**R7 — Boundary/typing cleanups.**
-- `PreparedInputs.X: Any` / `y: Any` forces runtime `isinstance(prep.X, pd.DataFrame)`
-  checks (both GBDTs, `subset_prepared`); after R1 each family owns its prepared type.
-- `ModelConfig.params: Mapping[str, Any]` read as `(params or {}).get(...).get(...)`
-  everywhere; `one_hot_columns` default `("day_of_week", "month")` repeated 4×. Parse a
-  small frozen dataclass per family in `__init__`.
-- `two_stage`: multi-line lambdas (`side = lambda s: ...`, the objective closure in a
-  loop) and `_reg` keyed by `(side, ("q", alpha))` tuples → named functions and
-  `(side, alpha | "mean")` keys.
-- `param_store.STORE_PATH = PARAM_STORE_PATH` is an alias kept for test monkeypatching;
-  pass `path=` explicitly.
+**R7 — done where it paid (2026-10-17).** `ModelConfig` normalises `params=None` to
+`{}` (no more `or {}`), `PreparedInputs.X/y` typed, one `DEFAULT_ONE_HOT` and
+`BaseForecaster._one_hot_cols()`; the two_stage lambdas went in R1. **Deliberately not
+done:**
+- `two_stage._reg` keys `(side, ("q", alpha))`: the live job unpickles models fitted by
+  the previous deploy; new keys would make every quarter fall back to spot until the
+  00:35 refit (or need a compatibility shim). Revisit only together with a forced
+  refit at deploy.
+- `param_store.STORE_PATH` alias: it is the seam `tests/conftest.py` patches so no
+  test can write the real store (a past suite did). Threading `path=` through every
+  model to remove a one-line alias would weaken that guard.
+- A frozen params dataclass per family: after R1 each key is read in one place.
 
 Earlier deferred cleanup (still open): `run_results_analysis.py` takes `--runs` instead
 of a source edit; tests for `statistics.py` (DM) and `metrics.py`; an explicit protocol
