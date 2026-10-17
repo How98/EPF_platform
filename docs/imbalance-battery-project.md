@@ -1,6 +1,6 @@
 # Imbalance-Price Forecast + Battery — DK1
 
-_Last updated: 2026-10-14. Companion to `docs/project_context.md` (platform reference,
+_Last updated: 2026-10-17. Companion to `docs/project_context.md` (platform reference,
 refactor backlog §11.2, operations checklist §11.3). Literature source:
 `docs/imbalance-forecasting-recommendation.md`. Per-key config rationale:
 `docs/config-decisions.md`. Superseded session logs live in git history._
@@ -21,17 +21,18 @@ battery* (`app/views/imbalance.py`, `app/views/battery.py`) are on `prod`, as ar
 cleanup, the comment cleanup and the forecasts database (decision 5).
 
 **Open:**
-1. Operations checks — `project_context.md` §11.3 (forecasts-DB migration on the
-   volume, battery midnight reset, token rotation, alerts, backups).
+1. After the 2026-10-17 deploy: confirm the 22:00 UTC quarter is served by `e2` (no
+   nightly fallback) — `project_context.md` §11.3. Other operations checks are closed.
 2. **Drift:** the last weeks' regime mix is far from the training sample (at-spot ~36 %
    vs 21 %; 10-14 row `warn: down −26.1 pp; at +12.2 pp; up +13.9 pp`). Drift experiments
    (below) found no variant that helps on the drift weeks → revisit with October's data.
    Exclude from any live evaluation (and read the drift rows' served MAE with care) the
    nightly fallback quarters, local midnight → ~09:30 UTC, every night from 2026-10-13
    until the future-known top-up fix is deployed (see Incidents).
-3. Code-quality refactor R1–R7 done (2026-10-17) — `project_context.md` §11.2.
-4. T9 — README caveats (below). Not region-generic yet (battery and display TZ are
-   Europe/Copenhagen).
+3. Code-quality refactor R1–R7 and the deferred cleanups done (2026-10-17) —
+   `project_context.md` §11.2.
+4. T9 — README caveats: done (2026-10-17, README § Caveats). Not region-generic yet
+   (battery and display TZ are Europe/Copenhagen).
 5. Later: CVaR / risk-aware dispatch (intervals now calibrated after the PIT remap);
    revenue by regime; capacity-market revenue streams (D3 kept imbalance-only).
 
@@ -270,7 +271,7 @@ scratchpad is wiped between days — keep anything durable in `data/` or `result
 
 ---
 
-## 8. README caveats (T9, still to write)
+## 8. README caveats (T9, in the README since 2026-10-17)
 
 - Passive imbalance trading is not a neutral strategy: a BRP deliberately taking
   imbalance positions is regulated and may be penalised. This is a **market analysis,

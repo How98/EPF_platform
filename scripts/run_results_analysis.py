@@ -1,8 +1,14 @@
-"""Cross-run analysis: loads all model runs plus the naive baseline and
-produces the comparison artifacts under `results/analysis/`."""
+"""Cross-run analysis: loads the given model runs plus the naive baseline (taken from
+the first run's y_naive) and writes the comparison artifacts (DM matrices, segment
+metrics, residual diagnostics, figures, LaTeX table).
+
+    python -m scripts.run_results_analysis \
+        --runs LEAR=results/lear_h2026 LightGBM=results/lightgbm_h2026 [--out results/analysis]
+"""
 
 from __future__ import annotations
 
+import argparse
 import logging
 from pathlib import Path
 
@@ -30,20 +36,18 @@ from epf.evaluation.viz import (
 LOG = logging.getLogger("results_analysis")
 
 
-RESULTS_ROOT = Path("results")
-ANALYSIS_DIR = RESULTS_ROOT / "analysis"
-FIGURES_DIR = ANALYSIS_DIR / "figures"
-TABLES_DIR  = ANALYSIS_DIR / "tables"
-
-# Which run directory each model name maps to. `None` for the naive: it is
-# synthesised from a peer run's y_naive column, so it needs no directory.
-RUN_DIRS: dict[str, Path | None] = {
-    "Naive":     None,
-    "LEAR":      RESULTS_ROOT / "lear_rolling4",
-    "LightGBM":  RESULTS_ROOT / "lightgbm_rolling4",
-    "DNN":       RESULTS_ROOT / "dnn_rolling4_new_scaler",
-    "DNN-ens":   RESULTS_ROOT / "dnn_rolling4_new_scaler_ensemble",
-}
+def parse_runs(items: list[str]) -> dict[str, Path | None]:
+    """['LEAR=results/lear_h2026', ...] -> {'Naive': None, 'LEAR': Path(...), ...}.
+    The naive needs no directory: load_all_runs synthesises it from a peer's y_naive."""
+    runs: dict[str, Path | None] = {"Naive": None}
+    for item in items:
+        label, sep, run_dir = item.partition("=")
+        if not sep or not label or not run_dir:
+            raise ValueError(f"--runs expects LABEL=DIR, got {item!r}")
+        if not Path(run_dir).is_dir():
+            raise FileNotFoundError(f"run directory not found: {run_dir}")
+        runs[label] = Path(run_dir)
+    return runs
 
 
 def stage_dm_matrices(
@@ -244,28 +248,25 @@ def _summarise_significance(
     return (m < alpha).sum(axis=0)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--runs", nargs="+", required=True, metavar="LABEL=DIR",
+                   help="Runs to compare; labels in DEFAULT_MODEL_ORDER sort first.")
+    p.add_argument("--out", type=Path, default=Path("results/analysis"))
+    args = p.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     )
+    analysis_dir = args.out
+    figures_dir, tables_dir = analysis_dir / "figures", analysis_dir / "tables"
 
-    LOG.info("Loading %d runs...", len(RUN_DIRS))
-    results = load_all_runs(RUN_DIRS)
-
-    # Sanity: model order in the loaded dict should match DEFAULT_MODEL_ORDER
-    expected = [m for m in DEFAULT_MODEL_ORDER if m in RUN_DIRS]
-    actual = list(results.keys())
-    if actual != expected:
-        LOG.warning(
-            "Model order from load_all_runs (%s) differs from "
-            "DEFAULT_MODEL_ORDER filtered to RUN_DIRS (%s). "
-            "Matrices will use DEFAULT_MODEL_ORDER.",
-            actual, expected,
-        )
+    run_dirs = parse_runs(args.runs)
+    LOG.info("Loading %d runs...", len(run_dirs))
+    results = load_all_runs(run_dirs)
 
     # Stage 1: DM matrices.
-    matrices = stage_dm_matrices(results, ANALYSIS_DIR)
+    matrices = stage_dm_matrices(results, analysis_dir)
     for loss, m in matrices.items():
         _log_matrix(f"{loss}-loss DM p-values", m)
         sig = _summarise_significance(m, alpha=0.05)
@@ -274,7 +275,7 @@ def main() -> None:
             loss, sig.to_dict(),
         )
 
-    LOG.info("stage 1 complete. Artifacts in %s/", ANALYSIS_DIR)
+    LOG.info("stage 1 complete. Artifacts in %s/", analysis_dir)
 
     # Stage 2: per-segment metrics.
     peer_name = next(iter(results))
@@ -287,7 +288,7 @@ def main() -> None:
         len(spike_blocks), sorted(spike_blocks),
     )
     seg_df = stage_per_segment(
-        results, ANALYSIS_DIR, spike_blocks=spike_blocks,
+        results, analysis_dir, spike_blocks=spike_blocks,
     )
     # Quick aggregate preview: MAE per model, per segment_type
     preview = (
@@ -303,7 +304,7 @@ def main() -> None:
 
     # Stage 3: residual diagnostics.
     diag_df, autocorr_df = stage_residuals(
-        results, ANALYSIS_DIR, spike_blocks=spike_blocks,
+        results, analysis_dir, spike_blocks=spike_blocks,
     )
 
     # Bias preview: which (model, segment_type, segment_value)
@@ -349,20 +350,20 @@ def main() -> None:
         diag_df=diag_df,
         dm_matrices=matrices,
         spike_blocks=spike_blocks,
-        out_dir=FIGURES_DIR,
+        out_dir=figures_dir,
     )
 
     # Stage 5: spike-vs-calm LaTeX table.
-    LOG.info("Writing spike-vs-calm LaTeX table to %s/ ...", TABLES_DIR)
+    LOG.info("Writing spike-vs-calm LaTeX table to %s/ ...", tables_dir)
     stage_spike_vs_calm_table(
         seg_df=seg_df,
-        out_dir=TABLES_DIR,
+        out_dir=tables_dir,
     )
 
     LOG.info(
         "results visualization complete. "
         "CSV artifacts in %s/, LaTeX tables in %s/, figures in %s/",
-        ANALYSIS_DIR, TABLES_DIR, FIGURES_DIR,
+        analysis_dir, tables_dir, figures_dir,
     )
 
 

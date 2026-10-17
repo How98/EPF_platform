@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-14_
+_Last updated: 2026-10-17_
 
 Handoff document: what this project is, how it is structured, what binds, and what to
 do next. Sections 1–10 are durable reference. **Section 11 is the open work**, including
@@ -89,7 +89,7 @@ scripts/             operational_forecast · build_features · build_imbalance_f
                      migrate_weather_split; daily_update · imbalance_update · imbalance_live
                      are CLI shims over epf.live
 run.py               container entry point (scheduler threads + Streamlit, one process)
-tests/               offline pytest suite (no network, tmp_path DBs only) — 163 tests
+tests/               offline pytest suite (no network, tmp_path DBs only) — 170 tests
 ```
 
 **Layering rule:** `data` → `features` → `models` → `evaluation` → `live` → `app`.
@@ -338,7 +338,7 @@ exists once. `_last_quantiles` / `_last_mean_pred` exist only on distributional 
 `epf/live/` (see §3); `scripts/{daily_update,imbalance_update,imbalance_live}.py` are
 CLI shims, and the subprocesses run `-m epf.live.models`. PIT math moved to
 `epf.evaluation.recalibration`. Now public: `battery.step`, `database.insert_df`,
-`runner.distribution_columns`, `build_features.expand_column_globs` /
+`runner.forecast_columns`, `build_features.expand_column_globs` /
 `assemble_lag_spec`. `tables.ensure_tables` creates the four live tables once at boot
 (`run._migrate_forecasts`, and the CLI) and absorbs the old `migrate_live_tables`;
 `tables.memo_row` is the one "stored, or compute + store" path (`dispatch`,
@@ -380,36 +380,51 @@ done:**
   model to remove a one-line alias would weaken that guard.
 - A frozen params dataclass per family: after R1 each key is read in one place.
 
-Earlier deferred cleanup (still open): `run_results_analysis.py` takes `--runs` instead
-of a source edit; tests for `statistics.py` (DM) and `metrics.py`; an explicit protocol
-for the runner ↔ model private attributes (`_last_quantiles`, `_last_mean_pred`,
-`_last_member_preds`, `_last_extra_cols`) — fits naturally into R1/R3.
+**Earlier deferred cleanup — done (2026-10-17).** `scripts/run_results_analysis.py`
+takes `--runs LABEL=DIR ... [--out]` (the naive is synthesised from the first run);
+`tests/test_statistics.py` (DM at h = 1 equals scipy's one-sample t-test to 1e-10,
+one-sided direction, pairwise NaN drop, HAC lag) and `tests/test_metrics.py` (point
+metrics and Kupiec on hand-computed values); the runner ↔ model contract is written
+once in `runner.ModelProtocol` and read once by `runner.forecast_columns` (the runner
+and the live job both use it).
 
-### 11.3 Operations checklist
+### 11.3 Operations — state (2026-10-17)
 
-- Verify the forecasts-DB boot migration on Railway (log lines "Moved imbalance_forecasts
-  to the forecasts database: N rows" ×4, "Stored N day-ahead run folder(s)"); delete
-  `EPF_OPERATIONAL_KEEP_DAYS` from the Railway variables.
-- Check the battery reset at local midnight (first normal night 2026-10-14 22:00 UTC:
-  SoC 1.0 MWh, budget 2.0).
-- Rotate the ENTSO-E token (it reached the logs before the masking fix was deployed).
-- Alerts on `@level:warn` (fallback quarter) and `@level:error`; volume backups.
-- Volume space: `energy.duckdb.gz` / `.part` leftovers (ssh `du`).
-- Delete the ~10 GB local scratch in `data/database_dev/` (`railway_upload/`,
-  `railway_1013*.duckdb`); optional git history purge.
-- Repair `data/database/` from the A03 bug if it is ever used again.
+All checks closed. Verified: forecasts-DB boot migration on Railway (4 tables, 40
+day-ahead run folders, 2026-10-14 17:11 UTC), battery reset at local midnight,
+`EPF_OPERATIONAL_KEEP_DAYS` removed, volume leftovers cleared, local scratch deleted.
+Decided not to do (Guillermo): rotate the ENTSO-E token (logs are private, masking
+deployed); alerts and volume backups (not on the Hobby plan); git history purge
+(private repo, history kept); repair `data/database/` (unused — the Railway volume is
+the live DB; the dev copy is the local working DB).
 
-### 11.4 Later candidates (not committed to)
+**To check after the 2026-10-17 deploy (future-known top-up fix):** an afternoon
+`Future-known top-up: … complete` log line, and the 22:00 UTC quarter served by `e2`.
+Then confirm the DK1 wind/solar day-ahead forecast lands inside the 13–21 UTC retry
+window (on 2026-10-17 tomorrow's prices were out by ~11:00 UTC, the wind/solar
+forecast not yet at 11:02).
 
-- Second region config (e.g. `de_lu_features.yaml`) to prove the generic pipeline; then
-  make the battery and display TZ region-driven.
-- Re-measure the decisions built on A03-bug symptoms: `flow_lags_h: [72]`, option A
+**Local results:** `results/ddnn_h2026/` (the served day-ahead model's headline
+backtest, §12 2026-09-26) was deleted by mistake; re-run it with
+`scripts.run_evaluation --model ddnn` if the figures are needed. The Railway app does
+not read it.
+
+### 11.4 Later candidates (not committed to) — pick from here in later sessions
+
+- **Second region** (e.g. `configs/de_lu_features.yaml`) to prove the region-generic
+  pipeline; then make the battery delivery-day TZ (`epf.battery.LOCAL_TZ`) and the
+  app's display TZ (`shell.MARKET_TZ`) region-driven. DE_LU needs its control-area EIC
+  for A84 and the price-sequence repair first (§4).
+- **Re-measure the decisions built on A03-bug symptoms:** `flow_lags_h: [72]`, option A
   (TSO RES forecasts lagged only), the coalesce-to-zero list (§12, 2026-09-22).
-- Outlier gate for ENTSO-E source glitches (e.g. NL load forecast 2022-03-09 reads
+- **Outlier gate for ENTSO-E source glitches** (e.g. NL load forecast 2022-03-09 reads
   17–29 GW vs ~10.5 GW).
-- `ddnn` pEns (mixture) ensemble combination; Ljung-Box with/without residual-AR.
-- 15-minute day-ahead option B (learned intra-hour shape) once more inputs are
+- **`ddnn` pEns** (mixture of the member distributions) next to qEns; **Ljung-Box with
+  and without residual-AR**.
+- **15-minute day-ahead option B** (a learned intra-hour shape) once more inputs are
   quarter-hourly.
+- Imbalance side (details in `docs/imbalance-battery-project.md` ▶ RESUME HERE): drift
+  revisit with October's data, CVaR / risk-aware dispatch.
 
 ---
 

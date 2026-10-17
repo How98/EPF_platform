@@ -32,16 +32,18 @@ def quantile_levels(df: pd.DataFrame) -> np.ndarray:
     return np.array(sorted(levels), dtype=np.float64)
 
 
-def distribution_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """A distributional model's extra forecast columns (quantile grid + the
-    distribution mean) and the quantile levels. Empty for point models."""
+def forecast_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Every extra column of the model's last `predict` (see ModelProtocol), in the
+    forecasts.parquet order, and the quantile levels ([] for a point model)."""
+    cols = {f"y_pred_seed_{seed}": p
+            for seed, p in (getattr(model, "_last_member_preds", None) or {}).items()}
     quantiles = getattr(model, "_last_quantiles", None) or {}
     levels = np.array(sorted(float(k) for k in quantiles), dtype=np.float64)
-    cols = {quantile_column(level): quantiles[level] for level in levels}
-    mean_pred = getattr(model, "_last_mean_pred", None)
-    if mean_pred is not None:
-        cols["y_pred_mean"] = mean_pred
-    return cols, levels
+    cols |= {quantile_column(level): quantiles[level] for level in levels}
+    for attr, col in (("_last_mean_pred", "y_pred_mean"), ("_last_base_pred", "y_pred_base")):
+        if (values := getattr(model, attr, None)) is not None:
+            cols[col] = values
+    return cols | (getattr(model, "_last_extra_cols", None) or {}), levels
 
 
 def _quantile_matrix(df: pd.DataFrame, levels: np.ndarray) -> np.ndarray | None:
@@ -56,7 +58,17 @@ def _quantile_matrix(df: pd.DataFrame, levels: np.ndarray) -> np.ndarray | None:
 
 class ModelProtocol(Protocol):
     """The runner only ever calls `fit` and `predict`; seeding, tuning and input
-    reshaping all live inside the model."""
+    reshaping all live inside the model. After `predict`, a model may expose extra
+    outputs for the rows it just predicted — all optional, read only by
+    `forecast_columns`:
+
+      _last_member_preds  {seed: array}   -> y_pred_seed_<seed>  (ensembles)
+      _last_quantiles     {level: array}  -> y_q<per-mille>      (distributional models;
+                          the attribute's presence marks one: orchestrate refuses residual-AR)
+      _last_mean_pred     array           -> y_pred_mean
+      _last_base_pred     array           -> y_pred_base  (residual-AR's uncorrected base)
+      _last_extra_cols    {column: array} -> as named     (two_stage's regime diagnostics)
+    """
     def fit(self, X: pd.DataFrame, y: pd.Series) -> Any: ...
     def predict(self, X: pd.DataFrame) -> np.ndarray: ...
 
@@ -171,27 +183,11 @@ def run_evaluation(
             "train_size": len(y_train),
         }, index=test_idx)
 
-        member_preds = getattr(model, "_last_member_preds", {})
-        for seed, preds in member_preds.items():
-            block_df[f"y_pred_seed_{seed}"] = preds
-
-        # Distributional models (ddnn) expose a predictive quantile grid and the
-        # distribution mean alongside the served point forecast (the median).
-        # Added in one concat — a 99-percentile grid inserted column-by-column
-        # fragments the block frame.
-        dist_cols, block_levels = distribution_columns(model)
-        if dist_cols:
+        # One concat: a 99-percentile grid inserted column-by-column fragments the frame.
+        extra_cols, block_levels = forecast_columns(model)
+        if extra_cols:
             block_df = pd.concat(
-                [block_df, pd.DataFrame(dist_cols, index=block_df.index)], axis=1)
-
-        # Residual-corrected models expose the uncorrected base prediction;
-        # kept so the before/after Ljung-Box table can be computed per run.
-        base_preds = getattr(model, "_last_base_pred", None)
-        if base_preds is not None:
-            block_df["y_pred_base"] = base_preds
-        # Model-specific diagnostics (two_stage: regime probabilities, per-regime spreads).
-        for col, values in (getattr(model, "_last_extra_cols", None) or {}).items():
-            block_df[col] = values
+                [block_df, pd.DataFrame(extra_cols, index=block_df.index)], axis=1)
         block_records.append(block_df)
 
         # Per-block metrics - only computed if there is something to score

@@ -34,7 +34,7 @@ import pandas as pd
 
 from epf import PROJECT_ROOT
 from epf.evaluation.orchestrate import build_walk_forward_config, instantiate_model, load_full_config
-from epf.evaluation.runner import distribution_columns
+from epf.evaluation.runner import forecast_columns
 from epf.features.imbalance import splice_artifact, write_artifact
 from epf.live.paths import (ARTIFACT_CONFIGS, LIVE_DIR, PREDICTION, artifact_path, model_path,
                             tail_path)
@@ -102,9 +102,8 @@ def load(name: str):
 def predict_rows(model, meta: dict, X: pd.DataFrame) -> pd.DataFrame:
     """Every forecast column the backtest writes (y_pred, quantiles, regime probs...)."""
     out = pd.DataFrame({"y_pred": model.predict(X[meta["features"]])}, index=X.index)
-    dist, _ = distribution_columns(model)
-    extra = getattr(model, "_last_extra_cols", None) or {}
-    return pd.concat([out, pd.DataFrame({**dist, **extra}, index=X.index)], axis=1)
+    cols, _ = forecast_columns(model)
+    return pd.concat([out, pd.DataFrame(cols, index=X.index)], axis=1)
 
 
 def predict(target: pd.Timestamp) -> pd.DataFrame:
