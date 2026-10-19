@@ -181,6 +181,39 @@ def to_display(index: pd.DatetimeIndex, tz: str) -> pd.DatetimeIndex:
     return index.tz_convert(tz).tz_localize(None)
 
 
+
+HIGHLIGHT = "#5B6B7F"   # slate: the clicked MTU, distinct from the series and trade colours
+
+
+def _long_time(df: pd.DataFrame, tz: str, width: pd.Timedelta | None = None) -> pd.DataFrame:
+    """UTC-indexed frame -> rows with a display `time`, its MTU `end` and a UTC `mtu` key.
+
+    The pin selects on `mtu`, not on `time`: the display time repeats in the autumn
+    DST hour, and Vega hands a selected temporal value back in the browser's zone.
+    """
+    disp = to_display(df.index, tz)
+    if width is None:
+        width = pd.Series(df.index).diff().min() if len(df) > 1 else pd.Timedelta(minutes=15)
+    return (df.set_axis(disp).rename_axis("time").reset_index()
+              .assign(end=disp + width, mtu=_mtu_key(df.index)))
+
+
+def _mtu_key(index: pd.DatetimeIndex) -> pd.Index:
+    return index.tz_convert("UTC").strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _spans(frame: pd.DataFrame, tz: str, colors: dict[str, str], width: pd.Timedelta,
+           x: alt.X, legend: bool) -> alt.Chart:
+    """Full-height shading of whole MTUs, coloured by the frame's `kind` column."""
+    kinds = list(colors)
+    return alt.Chart(_long_time(frame, tz, width)).mark_rect(opacity=0.30).encode(
+        x=x, x2="end:T", y=alt.value(0), y2=alt.value("height"),
+        color=alt.Color("kind:N", title=None,
+                        legend=alt.Legend(orient="top", direction="horizontal") if legend else None)
+                 .scale(domain=kinds, range=[colors[k] for k in kinds]),
+    )
+
+
 def chart(
     df: pd.DataFrame,
     *,
@@ -190,6 +223,8 @@ def chart(
     colors: dict[str, str] | None = None,
     height: int = 320,
     bands: list[tuple[str, pd.DataFrame, str, float]] | None = None,
+    spans: pd.DataFrame | None = None,
+    span_colors: dict[str, str] | None = None,
 ) -> None:
     """Render a wide frame (UTC index, one column per series) as one house-style chart.
 
@@ -200,48 +235,73 @@ def chart(
 
     `bands`: (label, frame with `lo`/`hi` columns on the same UTC index, colour,
     opacity), drawn widest first underneath the lines — prediction intervals.
+    `spans`: frame with a `kind` column; each MTU listed is shaded full height in
+    `span_colors[kind]` (battery trades).
+
+    Clicking an MTU shades it and writes its time and every series' value on the
+    chart; clicking it again clears it (several can be pinned to compare; double-click
+    clears all). All in the browser: a Streamlit rerun per click made it lag.
     """
     if df.empty or not len(df.columns):
         st.info("No data for this selection.")
         return
 
-    long = (df.set_axis(to_display(df.index, ctx.tz))
-              .rename_axis("time").reset_index()
-              .melt("time", var_name="series", value_name="value")
+    long = (_long_time(df, ctx.tz)
+              .melt(["time", "end", "mtu"], var_name="series", value_name="value")
               .dropna(subset=["value"]))
     if long.empty:
         st.info("No data for this selection.")
         return
 
+    x = alt.X("time:T", title=None, axis=alt.Axis(format="%H:%M", labelAngle=0, labelFlush=False))
     color = alt.Color("series:N", title=None,
                       legend=alt.Legend(orient="top", direction="horizontal"))
     if colors:
         present = [c for c in df.columns if c in colors]
         color = color.scale(domain=present, range=[colors[c] for c in present])
+    tooltip = [alt.Tooltip("time:T", title="Time", format="%Y-%m-%d %H:%M"),
+               alt.Tooltip("series:N", title="Series"),
+               alt.Tooltip("value:Q", title=y_label, format=".2f")]
 
-    line = alt.Chart(long).mark_line(
-        interpolate="step-after" if step else "linear", strokeWidth=1.8,
-    ).encode(
-        x=alt.X("time:T", title=None, axis=alt.Axis(format="%H:%M", labelAngle=0)),
-        y=alt.Y("value:Q", title=y_label).scale(zero=False),
-        color=color,
-        tooltip=[alt.Tooltip("time:T", title="Time", format="%Y-%m-%d %H:%M"),
-                 alt.Tooltip("series:N", title="Series"),
-                 alt.Tooltip("value:Q", title=y_label, format=".2f")],
-    )
+    pin = alt.selection_point(name="pin", fields=["mtu"], on="click", nearest=True,
+                              toggle="true", clear="dblclick", empty=False)
+    base = alt.Chart(long)
+    mtu = pd.Series(df.index).diff().min() if len(df) > 1 else pd.Timedelta(minutes=15)
     layers = []
+    if spans is not None and len(spans := spans.dropna(subset=["kind"])):
+        layers.append(_spans(spans, ctx.tz, span_colors or {}, mtu, x, legend=True))
+    mtus = alt.Chart(_long_time(df[[]], ctx.tz, mtu))
+    layers.append(mtus.mark_rect(color=HIGHLIGHT, opacity=0.18).encode(
+        x=x, x2="end:T", y=alt.value(0), y2=alt.value("height")).transform_filter(pin))
     for label, band, fill, opacity in bands or []:
-        b = (band.set_axis(to_display(band.index, ctx.tz)).rename_axis("time")
-                 .reset_index().dropna().assign(band=label))
+        b = _long_time(band, ctx.tz).dropna().assign(band=label)
         layers.append(alt.Chart(b).mark_area(
             interpolate="step-after" if step else "linear", opacity=opacity, color=fill,
         ).encode(
-            x="time:T", y="lo:Q", y2="hi:Q",
+            x=x, y="lo:Q", y2="hi:Q",
             tooltip=[alt.Tooltip("band:N", title="Interval"),
                      alt.Tooltip("lo:Q", title="Lower", format=".2f"),
                      alt.Tooltip("hi:Q", title="Upper", format=".2f")],
         ))
-    st.altair_chart(alt.layer(*layers, line).properties(height=height), width="stretch")
+    layers.append(base.mark_line(
+        interpolate="step-after" if step else "linear", strokeWidth=1.8,
+    ).encode(x=x, y=alt.Y("value:Q", title=y_label).scale(zero=False), color=color))
+    on_pin = color.legend(None)
+    layers += [
+        # Invisible hit targets: the tooltip and the click snap to the nearest MTU.
+        base.mark_point(size=200, opacity=0).encode(x=x, y="value:Q", tooltip=tooltip).add_params(pin),
+        base.mark_point(filled=True, size=55, opacity=1).encode(x=x, y="value:Q", color=on_pin)
+            .transform_filter(pin),
+        *(base.mark_text(align="left", dx=7, dy=-9, fontSize=13, fontWeight="bold", **halo)
+              .encode(x=x, y="value:Q", text=alt.Text("value:Q", format=".2f"),
+                      **({} if halo else {"color": on_pin}))
+              .transform_filter(pin)
+          for halo in ({"color": "white", "stroke": "white", "strokeWidth": 4}, {})),
+        mtus.mark_text(baseline="top", dy=4, fontSize=12, color=HIGHLIGHT, fontWeight="bold")
+            .encode(x=x, y=alt.value(0), text=alt.Text("time:T", format="%H:%M")).transform_filter(pin),
+    ]
+    spec = alt.layer(*layers).resolve_scale(color="independent").properties(height=height)
+    st.altair_chart(spec, width="stretch")
 
 
 def kpi_row(items: list[tuple[str, str, str | None]]) -> None:
@@ -257,7 +317,8 @@ def hour_table(df: pd.DataFrame, *, ctx: Context, filename: str, fmt: str = "{:.
     if df.empty:
         return
     out = df.set_axis(to_display(df.index, ctx.tz)).rename_axis(f"Time ({ctx.tz_label})")
-    st.dataframe(out.style.format(fmt, na_rep="—"), width="stretch")
+    styled = out.style.format(fmt, na_rep="—")
+    st.dataframe(styled, width="stretch")
     st.download_button(
         "Download CSV", df.to_csv().encode(), file_name=filename, mime="text/csv",
     )

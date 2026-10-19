@@ -5,19 +5,24 @@ idle because the job was down). Revenue is settled on the realised imbalance pri
 DT * net MW * price, joined here because the job never stores it.
 """
 
+import datetime as dt
+from dataclasses import replace
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 import yaml
 
 from epf import PROJECT_ROOT
-from epf.battery import DT, delivery_day
-from epf.evaluation.palette import _WONG
+from epf.battery import DT
+from epf.evaluation.palette import _WONG, SERIES_COLORS
 from epf.data.forecasts import has_table
 from epf.ui import connect, db_exists, run_query
-from shell import MARKET_TZ, chart, context_bar, hour_table, kpi_row
+from shell import chart, context_bar, hour_table, kpi_row, to_display
 
-PNL_DAYS = 30
+PNL_DAYS = 7
+BLOCK_HOURS = 4
+TRADE_COLORS = {"Sold": _WONG[1], "Bought": "#CC3311"}
 SQL = """SELECT d.*, p.imbalance_price_eur_mwh AS price
     FROM fc.battery_dispatch d LEFT JOIN imbalance_prices p
       ON p.timestamp_utc = d.timestamp_utc AND p.region = d.region
@@ -69,6 +74,16 @@ st.caption(f"{spec['power_mw']:g} MW / {spec['energy_mwh']:g} MWh, round trip "
            f"{spec['round_trip']:.0%}, {ctx.day:%A %d %B %Y}, {ctx.tz_label}. "
            "Positive power = discharge (selling).")
 
+trades = ctx.resample(df[["price", "forecast", "net_mw"]])
+side = (pd.Series(None, index=trades.index, dtype=object)
+          .mask(trades["net_mw"] > 1e-6, "Sold").mask(trades["net_mw"] < -1e-6, "Bought"))
+st.caption("Imbalance price. Shaded: the quarters the battery sold (green) or bought (red). "
+           "Click a quarter to see its values; click it again to clear.")
+chart(trades[["price", "forecast"]].set_axis(["Realised imbalance", "Forecast (served)"], axis=1),
+      ctx=ctx, y_label="€/MWh", step=True, height=360,
+      colors={"Realised imbalance": SERIES_COLORS["y_true"], "Forecast (served)": SERIES_COLORS["y_pred"]},
+      spans=side.to_frame("kind"), span_colors=TRADE_COLORS)
+
 c_power, c_soc = st.columns(2, gap="medium")
 with c_power:
     chart(ctx.resample(df[["net_mw"]].rename(columns={"net_mw": "Net power"})),
@@ -90,20 +105,48 @@ table = df[["source", "status", "forecast", "price", "net_mw", "soc_after_mwh",
 hour_table(table, ctx=ctx, filename=f"battery_{ctx.zone}_{ctx.day}.csv",
            fmt={c: "{:.2f}" for c in table.columns if c not in ("source", "status")})
 
-st.subheader(f"Daily revenue, last {PNL_DAYS} days")
-hist = load(ctx.zone, end - pd.Timedelta(days=PNL_DAYS), end)
-if hist["revenue"].notna().any():
-    daily = (hist.groupby(hist.index.map(lambda t: delivery_day(t)[0].tz_convert(MARKET_TZ).date()))
-             .agg(revenue=("revenue", "sum"), settled=("revenue", "count"), quarters=("net_mw", "size"))
-             .rename_axis("day").reset_index())
-    daily["day"] = pd.to_datetime(daily["day"])
-    st.altair_chart(alt.Chart(daily).mark_bar().encode(
-        x=alt.X("day:T", title=None, axis=alt.Axis(format="%d %b")),
-        y=alt.Y("revenue:Q", title="€"),
-        color=alt.condition("datum.revenue >= 0", alt.value(_WONG[1]), alt.value(_WONG[4])),
-        tooltip=[alt.Tooltip("day:T", format="%Y-%m-%d"), alt.Tooltip("revenue:Q", format=".2f"),
-                 "settled:Q", "quarters:Q"],
-    ).properties(height=220), width="stretch")
-    st.caption("A day's bar sums its settled quarters only; hover for how many of its rows that is.")
+st.subheader(f"Trading revenue, last {PNL_DAYS} days")
+first, last = replace(ctx, day=ctx.day - dt.timedelta(days=PNL_DAYS - 1)).window_utc(PNL_DAYS)
+hist = load(ctx.zone, first, last)
+# Settled trades summed per 4-hour block of market time: one quarter-wide bar per trade
+# over 7 days was too thin to read. Each block starts where the previous one ended.
+w = hist[(hist["net_mw"].abs() > 1e-6) & hist["revenue"].notna()].copy()
+if len(w):
+    w["time"] = to_display(w.index, ctx.tz).floor(f"{BLOCK_HOURS}h")
+    w["sold"], w["bought"] = DT * w["net_mw"].clip(lower=0), DT * (-w["net_mw"]).clip(lower=0)
+    w["sell_eur"], w["buy_eur"] = w["revenue"].where(w["net_mw"] > 0, 0.0), w["revenue"].where(w["net_mw"] < 0, 0.0)
+    b = w.groupby("time").agg(revenue=("revenue", "sum"), sold=("sold", "sum"), bought=("bought", "sum"),
+                              sell_eur=("sell_eur", "sum"), buy_eur=("buy_eur", "sum")).reset_index()
+    b["sell_price"] = (b["sell_eur"] / b["sold"]).where(b["sold"] > 0)
+    b["buy_price"] = (-b["buy_eur"] / b["bought"]).where(b["bought"] > 0)
+    b["end"] = b["time"] + pd.Timedelta(hours=BLOCK_HOURS)
+    b["total"] = b["revenue"].cumsum()
+    b["start"] = b["total"] - b["revenue"]
+    b["result"] = b["revenue"].ge(0).map({True: "Gain", False: "Loss"})
+    tip = [alt.Tooltip("time:T", title="From", format="%a %d %b %H:%M"),
+           alt.Tooltip("end:T", title="To", format="%H:%M"),
+           alt.Tooltip("sold:Q", title="MWh sold", format=".2f"),
+           alt.Tooltip("sell_price:Q", title="Mean sell €/MWh", format=".2f"),
+           alt.Tooltip("bought:Q", title="MWh bought", format=".2f"),
+           alt.Tooltip("buy_price:Q", title="Mean buy €/MWh", format=".2f"),
+           alt.Tooltip("revenue:Q", title="Block revenue €", format=".2f"),
+           alt.Tooltip("total:Q", title="Running total €", format=".2f")]
+    domain = [t.isoformat() for t in to_display(pd.DatetimeIndex([first, last]), ctx.tz)]
+    st.altair_chart(alt.layer(
+        alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#888888", strokeDash=[2, 2]).encode(y="y:Q"),
+        alt.Chart(b).mark_rect(stroke="white", strokeWidth=1).encode(
+            x=alt.X("time:T", title=None, axis=alt.Axis(format="%a %d %b", labelAngle=0, tickCount="day"),
+                    scale=alt.Scale(domain=domain)),
+            x2="end:T",
+            y=alt.Y("start:Q", title="€, running total"), y2="total:Q",
+            color=alt.Color("result:N", title=None, legend=alt.Legend(orient="top", direction="horizontal"))
+                     .scale(domain=["Gain", "Loss"], range=[TRADE_COLORS["Sold"], TRADE_COLORS["Bought"]]),
+            tooltip=tip),
+    ).properties(height=300), width="stretch")
+    st.caption(f"Settled trades of the {PNL_DAYS} days to {ctx.day:%d %b}, summed per {BLOCK_HOURS}-hour block. "
+               "Each block starts where the previous one left the running revenue: green a net gain "
+               "(mostly selling), red a net cost (mostly buying). "
+               f"**Total {w['revenue'].sum():.2f} €** from {int((w['net_mw'] > 0).sum())} sell and "
+               f"{int((w['net_mw'] < 0).sum())} buy quarters. Hover a block for volumes and prices.")
 else:
-    st.caption("No settled quarter in this period yet.")
+    st.caption("No settled trade in this period yet.")

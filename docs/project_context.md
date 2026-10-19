@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-17_
+_Last updated: 2026-10-19_
 
 Handoff document: what this project is, how it is structured, what binds, and what to
 do next. Sections 1–10 are durable reference. **Section 11 is the open work**, including
@@ -240,6 +240,18 @@ Cross-cutting:
   `views/imbalance.py` + `views/battery.py` (live tables, DK1), `views/overview.py`,
   `views/operations.py` (Data Manager, own READONLY guard), `views/run_forecast.py` and
   `views/hyperparameters.py` (dev only).
+- `shell.chart()`: clicking an MTU shades it (slate) and writes its time and every
+  series' value on the chart; a second click clears it, double-click clears all. Pure
+  Vega, no Streamlit rerun (the rerun-per-click version lagged and could not highlight
+  the table row without it). The selection keys on a UTC `mtu` string (the autumn DST
+  hour repeats in display time). `spans=` shades whole MTUs by kind (battery trades).
+- Imbalance page: no served-by strip (source/status are table columns); a caption
+  explains Served / E2 / E1 / DA spot for web visitors; the drift check is a note at
+  the bottom: status, what it means, regime shares vs training and the MAE ratio.
+- Battery page: imbalance price with the traded quarters shaded (green sold, red
+  bought), net power, SoC, and a 7-day revenue waterfall in 4-hour blocks of market time
+  (each block starts where the previous one left the running total; per-trade bars
+  over 7 days were too thin to read).
 - Charts: Altair for the app; matplotlib for thesis figures only. No Plotly, no custom CSS.
 
 ---
@@ -421,6 +433,10 @@ not read it.
   17–29 GW vs ~10.5 GW).
 - **`ddnn` pEns** (mixture of the member distributions) next to qEns; **Ljung-Box with
   and without residual-AR**.
+- **Frontend: FastAPI + React** (Lightweight Charts / AG Grid), Guillermo 2026-10-19:
+  the planned later update, not Dash. Fits the one-process constraint (FastAPI serves
+  the built files and the data from the process holding DuckDB). Streamlit stays until
+  the app is for outside users, streaming, or multi-zone screens.
 - **15-minute day-ahead option B** (a learned intra-hour shape) once more inputs are
   quarter-hourly.
 - Imbalance side (details in `docs/imbalance-battery-project.md` ▶ RESUME HERE): drift

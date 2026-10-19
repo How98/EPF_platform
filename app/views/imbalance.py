@@ -6,7 +6,6 @@ spot) with its PIT-remapped band; E2 / E1 are the raw model rows, which also hol
 seeded backtest before go-live.
 """
 
-import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -14,11 +13,10 @@ import streamlit as st
 from epf.evaluation.palette import _WONG, NAIVE_COLOR, SERIES_COLORS
 from epf.data.forecasts import has_table
 from epf.ui import connect, db_exists, run_query
-from shell import chart, context_bar, hour_table, kpi_row, to_display
+from shell import chart, context_bar, hour_table, kpi_row
 
 QUANTILES = {"P5": "y_q050", "P25": "y_q250", "P75": "y_q750", "P95": "y_q950"}
 MODELS = {"Served": "served", "E2": "e2", "E1": "e1"}
-SOURCE_COLORS = {"e2": _WONG[1], "e1": _WONG[0], "spot": NAIVE_COLOR}
 
 st.title("Imbalance price")
 
@@ -40,6 +38,15 @@ ctx = context_bar(zones=run_query(
     "SELECT DISTINCT region FROM fc.imbalance_forecasts ORDER BY region")["region"].tolist())
 start, end = ctx.window_utc()
 choice = st.segmented_control("Forecast", list(MODELS), default="Served") or "Served"
+st.caption(
+    "**Served** is what the live system actually used for each quarter: **E2** when it can run, "
+    "else **E1**, else the **DA spot** price.  \n"
+    "**E2** — the main model. It learns from recent imbalance prices, the balancing energy "
+    "the grid operator activated, and Energinet's minute-by-minute power-system feed (wind, "
+    "solar, cross-border flows).  \n"
+    "**E1** — the backup: the same model without the minute-by-minute feed, used when that "
+    "feed has gaps.  \n"
+    "**DA spot** — no model at all: the day-ahead market price of the same quarter.")
 
 fc = run_query(f"""SELECT timestamp_utc, source, status, y_pred, {", ".join(QUANTILES.values())}
     FROM fc.imbalance_forecasts WHERE region = ? AND model = ? AND timestamp_utc >= ?
@@ -73,8 +80,9 @@ kpi_row([
      "Share of realised prices inside P25–P75 (target 50 %)"),
     ("90 % band coverage", f"{inside('y_q050', 'y_q950'):.0%}" if len(both) else "—",
      "Share of realised prices inside P5–P95 (target 90 %)"),
-    ("Quarters", " · ".join(f"{s} {n}" for s, n in counts.items()) or "—",
-     "Forecast rows by the model behind them"),
+    ("From E2", f"{counts.get('e2', 0)} / {len(fc)}" if len(fc) else "—",
+     "Quarters forecast by the E2 model, of all forecast quarters. "
+     + (" · ".join(f"{s} {n}" for s, n in counts.items()) or "")),
 ])
 
 frame = ctx.resample(pd.DataFrame({"Realised": df["realised"], f"Forecast ({choice})": df["y_pred"],
@@ -87,21 +95,14 @@ st.caption(f"{ctx.zone} imbalance price, {ctx.day:%A %d %B %Y}, {ctx.tz_label}. 
 chart(frame, ctx=ctx, y_label="€/MWh", step=True, height=420, bands=bands,
       colors={"Realised": SERIES_COLORS["y_true"], f"Forecast ({choice})": SERIES_COLORS["y_pred"],
               "DA spot": NAIVE_COLOR})
+if n := int((fc["status"] != "ok").sum()):
+    st.warning(f"{n} quarter(s) on a fallback — see the source and status columns in the table.")
 
-if len(fc):
-    strip = (fc[["source", "status"]].set_axis(to_display(fc.index, ctx.tz))
-             .rename_axis("time").reset_index())
-    strip["end"] = strip["time"] + pd.Timedelta(minutes=15)
-    st.altair_chart(alt.Chart(strip).mark_rect().encode(
-        x=alt.X("time:T", title=None, axis=alt.Axis(format="%H:%M", labelAngle=0)),
-        x2=alt.X2("end:T"),
-        color=alt.Color("source:N", title="Served by", legend=alt.Legend(orient="right"))
-                 .scale(domain=list(SOURCE_COLORS), range=list(SOURCE_COLORS.values())),
-        tooltip=[alt.Tooltip("time:T", format="%H:%M"), "source:N", "status:N"],
-    ).properties(height=40),
-        width="stretch")
-    if n := int((fc["status"] != "ok").sum()):
-        st.warning(f"{n} quarter(s) on a fallback — hover the strip for the reason.")
+table = df[["realised", "y_pred", *QUANTILES.values(), "spot", "source", "status"]].rename(
+    columns={"realised": "Realised", "y_pred": "Forecast", "spot": "DA spot",
+             **{v: k for k, v in QUANTILES.items()}})
+num = table.select_dtypes(np.number).columns
+hour_table(table, ctx=ctx, filename=f"imbalance_{ctx.zone}_{ctx.day}.csv", fmt=dict.fromkeys(num, "{:.2f}"))
 
 # The drift check runs once a day after the 00:35 refit, on the 7 days before.
 if _has("fc.imbalance_drift"):
@@ -109,21 +110,17 @@ if _has("fc.imbalance_drift"):
                       "ORDER BY timestamp_utc DESC LIMIT 1", [ctx.zone, end])
     if len(drift):
         d = drift.iloc[0]
-        with st.expander(f"Drift monitor — {d['status']}", expanded=d["status"] != "ok"):
-            pct = lambda v: "—" if pd.isna(v) else f"{v:.0%}"  # noqa: E731
-            kpi_row([
-                ("Below spot", pct(d["share_down"]), f"Training sample {pct(d['train_down'])}"),
-                ("At spot", pct(d["share_at"]), f"Training sample {pct(d['train_at'])}"),
-                ("Above spot", pct(d["share_up"]), f"Training sample {pct(d['train_up'])}"),
-                ("Served MAE / backtest", "—" if pd.isna(d["mae_ratio"]) else f"{d['mae_ratio']:.2f}×",
-                 f"{d['n_served']} served quarters; warns above 1.25×"),
-            ])
-            st.caption(f"The {int(d['n_quarters'])} quarters before "
-                       f"{pd.Timestamp(d['timestamp_utc']).tz_convert(ctx.tz):%Y-%m-%d}. "
-                       "Report only: nothing is switched off.")
-
-table = df[["realised", "y_pred", *QUANTILES.values(), "spot", "source", "status"]].rename(
-    columns={"realised": "Realised", "y_pred": "Forecast", "spot": "DA spot",
-             **{v: k for k, v in QUANTILES.items()}})
-num = table.select_dtypes(np.number).columns
-hour_table(table, ctx=ctx, filename=f"imbalance_{ctx.zone}_{ctx.day}.csv", fmt=dict.fromkeys(num, "{:.2f}"))
+        pct = lambda v: "—" if pd.isna(v) else f"{v:.0%}"  # noqa: E731
+        st.divider()
+        st.caption(
+            f"**Drift check: {d['status']}.** Once a day the system compares the last 7 days with "
+            "the data the model learned from. *warn* means the market has recently behaved "
+            "differently, so the forecasts may be less reliable; it is a report only, nothing "
+            "is switched off.")
+        st.markdown(
+            f"Imbalance price below / at / above the day-ahead price, last 7 days: "
+            f"**{pct(d['share_down'])} / {pct(d['share_at'])} / {pct(d['share_up'])}** "
+            f"(training: {pct(d['train_down'])} / {pct(d['train_at'])} / {pct(d['train_up'])}) · "
+            f"forecast error vs backtest: **"
+            + ("—" if pd.isna(d["mae_ratio"]) else f"{d['mae_ratio']:.2f}×") + "** "
+            f"(MAE {d['mae']:.1f} €/MWh over {int(d['n_served'])} quarters; warns above 1.25×)")
