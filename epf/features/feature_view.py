@@ -22,11 +22,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import duckdb
 import pandas as pd
 import yaml
 
-from epf.data.database import WRITE_LOCK
+from epf.data.database import WRITE_LOCK, connect as db_connect
 from epf.data.entsoe import REAL_BORDERS
 from epf.data.fuel import FUEL_SERIES
 from epf.data.weather import DEFAULT_CONFIG_PATH, OPEN_METEO_COL_MAP, load_weather_points
@@ -358,7 +357,7 @@ def build_feature_view(spec: ViewSpec, db_path: Path | str = DB_PATH,
     sql = _build_sql(spec, materialize,
                      _weather_point_vars(spec.weather_zones, weather_config))
     name = view_name(spec.region)
-    with duckdb.connect(str(db_path)) as con:
+    with db_connect(db_path) as con:
         with WRITE_LOCK:
             con.execute(sql)
         n_rows, n_unique = con.execute(
@@ -384,7 +383,7 @@ def load_feature_frame(start: str | pd.Timestamp, end: str | pd.Timestamp | None
               else pd.Timestamp(end, tz="UTC"))
     # Read-write on purpose: this runs inside the Streamlit process in a
     # deployment, and DuckDB refuses mixed read-only/read-write opens of one file.
-    with duckdb.connect(str(db_path)) as con:
+    with db_connect(db_path) as con:
         df = con.execute(query, [pd.Timestamp(start, tz="UTC"), end_ts]).df()
 
     df["timestamp_utc"] = pd.to_datetime(df["timestamp_utc"], utc=True)

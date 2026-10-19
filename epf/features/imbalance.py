@@ -20,11 +20,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-import duckdb
 import pandas as pd
 import yaml
 
 from epf import DB_PATH, PROJECT_ROOT
+from epf.data.database import connect as db_connect
 from epf.features.calendar import build_calendar_features
 from epf.features.lags import build_lag_features
 from epf.features.validation import assert_lead_time_admissible, run_all_gates
@@ -149,7 +149,7 @@ def build_imbalance_frame(cfg: ImbalanceConfig, db_path: Path | str = DB_PATH,
 
     # Plain read-write open on purpose: DuckDB refuses mixed read-only/read-write
     # configs in one process, and this runs next to the app (see feature_view).
-    with duckdb.connect(str(db_path)) as con:
+    with db_connect(db_path) as con:
         realized = [_read(con, s.table, s.columns, s.region or cfg.region, load_from)
                     .set_axis(s.features, axis=1) for s in cfg.realized.values()]
         future = {t: _read(con, t, list(m), cfg.region, load_from).rename(columns=m)

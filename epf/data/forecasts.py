@@ -23,6 +23,7 @@ import yaml
 
 from epf import DB_PATH
 from epf.data.database import WRITE_LOCK
+from epf.data.database import connect as db_connect
 
 LOG = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ def forecasts_path(db_path: Path | str) -> Path:
 
 def connect(db_path: Path | str = DB_PATH) -> duckdb.DuckDBPyConnection:
     """The market database with the forecasts database attached as `fc`."""
-    con = duckdb.connect(str(db_path))
+    con = db_connect(db_path)
     con.execute(f"ATTACH IF NOT EXISTS '{forecasts_path(db_path)}' AS fc")
     return con
 

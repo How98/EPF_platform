@@ -7,6 +7,7 @@ Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from pathlib import Path
@@ -29,6 +30,7 @@ from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, download_energinet
 LOG = logging.getLogger(__name__)
 
 __all__ = [
+    "connect",
     "create_database",
     "delete_database",
     "empty_database",
@@ -242,9 +244,22 @@ DATA_TABLES = [
     ds.table for ds in EDS_DATASETS.values()]
 
 
+# DuckDB sizes its threads and buffer pool from the host, not the container's limits.
+# Every open in the process must pass the same config (DuckDB rejects a mismatch),
+# so all of them go through connect().
+DUCKDB_CONFIG = {k: v for k, v in {
+    "threads": os.environ.get("EPF_DUCKDB_THREADS"),
+    "memory_limit": os.environ.get("EPF_DUCKDB_MEMORY_LIMIT"),
+}.items() if v}
+
+
+def connect(db_path: Path | str) -> duckdb.DuckDBPyConnection:
+    return duckdb.connect(str(db_path), config=DUCKDB_CONFIG)
+
+
 def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open (creating if needed) the DB, apply the schema, and seed dim_region."""
-    con = duckdb.connect(str(db_path))
+    con = connect(db_path)
     con.execute(SCHEMA_SQL)
     seed_regions(con)
     return con

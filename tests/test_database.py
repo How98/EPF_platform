@@ -72,3 +72,16 @@ def test_delete_database_removes_file(tmp_path):
     assert db.exists()
     delete_database(db)
     assert not db.exists()
+
+
+def test_every_open_shares_the_duckdb_limits(tmp_path, monkeypatch):
+    """With limits set, the three open paths share one file (DuckDB rejects a second
+    open with a different config), and the limits hold."""
+    from epf.data import database, forecasts
+    monkeypatch.setitem(database.DUCKDB_CONFIG, "threads", "2")
+    monkeypatch.setitem(database.DUCKDB_CONFIG, "memory_limit", "256MB")
+    path = tmp_path / "test.duckdb"
+    with create_database(path) as a, forecasts.connect(path) as b, database.connect(path) as c:
+        assert a.execute("SELECT current_setting('threads')").fetchone()[0] == 2
+        assert b.execute("SELECT current_setting('memory_limit')").fetchone()[0].startswith("244")
+        c.execute("SELECT 1")

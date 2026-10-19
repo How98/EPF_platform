@@ -4,7 +4,6 @@ Downloads run synchronously — fine for a local tool."""
 import calendar
 import datetime as dt
 
-import duckdb
 import pandas as pd
 import streamlit as st
 
@@ -13,6 +12,7 @@ from epf.ui import DB_PATH, db_exists, run_query, table_columns, capture_output,
 from epf.data.database import (
     create_database, delete_database, empty_database,
     add_entsoe_reports, add_weather, add_fuel_prices, add_energinet, DATA_TABLES,
+    connect as db_connect,
 )
 from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, REQUEST_INTERVAL_SEC
 from epf.data.fuel import FUEL_SERIES
@@ -147,7 +147,7 @@ if db_exists():
     show_counts()
     c1, c2 = st.columns(2)
     if c1.button("Empty (wipe rows, keep schema)"):
-        with capture_output() as buf, duckdb.connect(str(DB_PATH)) as con:
+        with capture_output() as buf, db_connect(DB_PATH) as con:
             empty_database(con)
         st.code(buf.getvalue() or "done")
         st.rerun()
@@ -181,7 +181,7 @@ if st.button("Download all", type="primary", disabled=a_end <= a_start):
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading everything… (progress streams below)"):
-        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+        with live_log(log), db_connect(DB_PATH) as con:
             if token:
                 print("=== ENTSO-E (all reports, all zones) ===")
                 add_entsoe_reports(con, ReportConfig(
@@ -227,7 +227,7 @@ if st.button("Download ENTSO-E", type="primary",
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading… (per-report / per-chunk progress streams below)"):
-        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+        with live_log(log), db_connect(DB_PATH) as con:
             add_entsoe_reports(con, cfg, only=reports, overwrite=overwrite)
     st.success("Done.")
 
@@ -257,7 +257,7 @@ if st.button("Download weather", type="primary", disabled=w_end <= w_start or no
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading weather… (per-point progress streams below)"):
-        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+        with live_log(log), db_connect(DB_PATH) as con:
             # Open-Meteo end_date is inclusive; subtract a day to match the exclusive picker.
             w_end_incl = (w_end - dt.timedelta(days=1)).isoformat()
             for label in wx_pick:
@@ -281,7 +281,7 @@ if st.button("Download fuel prices", type="primary",
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading fuel prices…"):
-        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+        with live_log(log), db_connect(DB_PATH) as con:
             add_fuel_prices(con, f_start.isoformat(), f_end.isoformat(),
                             series=fuel_pick)
     st.success("Done.")
@@ -306,7 +306,7 @@ if st.button("Download Energinet", type="primary",
     st.caption("Live log:")
     log = st.empty()
     with st.spinner("Downloading Energinet datasets… (paced, progress streams below)"):
-        with live_log(log), duckdb.connect(str(DB_PATH)) as con:
+        with live_log(log), db_connect(DB_PATH) as con:
             add_energinet(con, n_start.isoformat(), n_end.isoformat(),
                           datasets=eds_pick, regions=tuple(eds_regions))
     st.success("Done.")

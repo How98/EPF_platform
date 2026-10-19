@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import argparse
 
-import duckdb
 import pandas as pd
 
 from epf import DB_PATH
+from epf.data.database import connect as db_connect
 from epf.data.database import replace_day_ahead_prices
 from epf.data.entsoe import ReportConfig, download_zone_report, load_api_token
 
@@ -39,7 +39,7 @@ def main() -> None:
         period_start=args.start, period_end=args.end))
     if fresh.empty:
         raise SystemExit("Nothing downloaded; database untouched.")
-    with duckdb.connect(str(DB_PATH)) as con:
+    with db_connect(DB_PATH) as con:
         replace_day_ahead_prices(con, fresh)
 
 

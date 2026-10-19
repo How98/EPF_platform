@@ -26,12 +26,11 @@ import sys
 import time
 from pathlib import Path
 
-import duckdb
 import pandas as pd
 
 from epf import DB_PATH, FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
 from epf.battery import LOCAL_TZ, delivery_day
-from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather
+from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather, connect as db_connect
 from epf.data.entsoe import ZONE_LABELS, ReportConfig, load_api_token
 from epf.data.forecasts import connect as forecasts_connect, ingest_dir
 from epf.features import (
@@ -64,7 +63,7 @@ def refresh_database(days_back: int = 7) -> None:
     end = today + dt.timedelta(days=2)     # exclusive; reaches tomorrow's day-ahead
     LOG.info("Refreshing database %s .. %s (end exclusive)", start, end)
 
-    with duckdb.connect(str(DB_PATH)) as con:
+    with db_connect(DB_PATH) as con:
         try:
             token = load_api_token()
         except Exception as exc:                      # noqa: BLE001 - reported, not fatal
@@ -104,7 +103,7 @@ def refresh_future_known() -> bool:
     today = dt.date.today()
     day, end = delivery_day(pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1))
     expected = (end - day) // pd.Timedelta(hours=1)
-    with duckdb.connect(str(DB_PATH)) as con:
+    with db_connect(DB_PATH) as con:
         added = add_entsoe_reports(con, ReportConfig(
             api_token=load_api_token(), zones=tuple(ZONE_LABELS.values()),
             period_start=today.isoformat(),
@@ -175,7 +174,7 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
 
     # Read-write, like epf.ui.connect: a read-only open fails while any page query
     # holds the file read-write in this process (and blocks them while it is open).
-    with duckdb.connect(str(DB_PATH)) as con:
+    with db_connect(DB_PATH) as con:
         view = view_name(spec.region)
         view_cols = [r[0] for r in con.execute(f"DESCRIBE {view}").fetchall()]
         cfg = expand_column_globs(cfg, pd.Index(view_cols))
@@ -274,7 +273,7 @@ def refresh_sources(reports: dict[str, set[str]], weather: bool, fuel: bool,
     days back covers every lag the artifact reads at tomorrow's hours (≤ 72 h)."""
     today = dt.date.today()
     start, end = today - dt.timedelta(days=days_back), today + dt.timedelta(days=2)
-    with duckdb.connect(str(DB_PATH)) as con:
+    with db_connect(DB_PATH) as con:
         if reports:
             token = load_api_token()
             for report, zones in sorted(reports.items()):

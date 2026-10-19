@@ -266,7 +266,8 @@ Cross-cutting:
   `EPF_ENABLE_IMBALANCE=1`, `EPF_DAILY_UTC_HOUR` (pre-auction, 9 on Railway — the code
   default 13 is post-auction and produces no forward hours), `EPF_DAILY_RETRY_MINUTES`,
   `EPF_PRICES_UTC_HOUR` (13), `EPF_DAILY_MODELS`, `EPF_IMBALANCE_THREADS` (4),
-  `EPF_LOG_LEVEL`. The volume is mounted at **`/app/data`** (not `/data`).
+  `EPF_LOG_LEVEL`, `EPF_DUCKDB_THREADS` (4) / `EPF_DUCKDB_MEMORY_LIMIT` (1GB) — §11.1
+  Memory. The volume is mounted at **`/app/data`** (not `/data`).
 - See `README.md` for setup and CLI commands.
 
 **Artifacts / store (2026-10):** day-ahead `features_dk1_hourly.parquet` (hourly-mean,
@@ -309,6 +310,23 @@ that never opens DuckDB.
   `@level:warn` / `@level:error`); `epf` library at WARNING; one line per step.
 - Boot migration `run._migrate_forecasts` (idempotent) moves legacy imbalance tables and
   run folders into the forecasts DB.
+- **Memory (2026-10-19).** Idle was 1.6–2.5 GB, billed as RAM. A container
+  snapshot at 1.56 GB: 464 MB anon (process heap), 680 MB file page cache (558 MB
+  inactive: the DuckDB file and parquet reads), ~410 MB kernel. Two levers, no change
+  to any output: `run._release_memory` (`malloc_trim(0)`) after every scheduled job,
+  since glibc keeps freed heap otherwise (local replay of the daily build: retained
+  heap grew 349 → 435 MB over 3 runs; trimmed it stays ~250 MB); and every DuckDB open
+  goes through `database.connect` with `EPF_DUCKDB_THREADS` / `EPF_DUCKDB_MEMORY_LIMIT`
+  (unset locally = DuckDB defaults, sized from the host). One helper because DuckDB
+  rejects a second open of a file with a different config
+  (`test_every_open_shares_the_duckdb_limits`). Cost measured: feature build 1.7 → 2.5
+  s at 4 threads (24-core dev box; Railway caps at 8 vCPU); a query over the limit
+  spills to disk. `MALLOC_ARENA_MAX=2` rejected (worse: 758 MB retained). Page cache:
+  Railway bills it (`memory.current` 1.555 GB incl. the cache = the billed metric,
+  1.61 GB); `_release_memory` also drops the cached pages of every file under the data
+  directory (`posix_fadvise(DONTNEED)`, ~14 ms). Measured on NVMe: the daily build
+  caches 325 MB of the DB; cold after a drop it is +50 ms, a page query +17 ms (slower
+  on the Railway volume: the first page view after a job pays the disk read).
 - Still DK1-specific: battery delivery-day TZ (`epf.battery.LOCAL_TZ`) and the app's
   display TZ (`shell.MARKET_TZ`).
 

@@ -15,6 +15,7 @@ on a container with no visitors and the forecasts would quietly go stale.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import subprocess
@@ -62,6 +63,27 @@ TOPUP_ATTEMPTS = 9
 # A feed that has not published at the scheduled hour gets one targeted second try
 # this many minutes after the scheduled start. 0 disables it.
 DEFAULT_RETRY_MINUTES = 30
+
+
+def _release_memory() -> None:
+    """Hand back what a finished job left resident, since the idle container is billed
+    for it: the heap glibc keeps after a free, and the page cache of the files the job
+    read from the data directory (the volume on Railway), which Railway counts as used
+    memory."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:  # not glibc
+        pass
+    from epf import DB_PATH
+    for path in (p for p in DB_PATH.parent.rglob("*") if p.is_file()):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:  # deleted meanwhile
+            continue
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
 
 
 def _next_quarter(now: datetime) -> datetime:
@@ -125,6 +147,7 @@ def _imbalance_scheduler() -> None:
             run_quarter()
         except Exception:
             LOG.exception("Imbalance quarter %s failed; next quarter as usual.", boundary)
+        _release_memory()
         _fit_if_due(boundary + QUARTER)
 
 
@@ -139,6 +162,8 @@ def _daily_job(name: str, failure: str):
         except Exception:
             LOG.exception(failure)
             return False
+        finally:
+            _release_memory()
     return call
 
 
