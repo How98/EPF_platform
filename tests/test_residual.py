@@ -3,6 +3,9 @@
 import numpy as np
 import pandas as pd
 
+import pytest
+
+from epf.models.base import Forecast
 from epf.models.residual import ResidualAR, ResidualCorrector, ljung_box
 
 
@@ -21,7 +24,15 @@ class _ZeroModel:
         return self
 
     def predict(self, X):
-        return np.zeros(len(X))
+        return Forecast(np.zeros(len(X)))
+
+
+def test_corrector_refuses_a_distributional_base():
+    class _Distributional(_ZeroModel):
+        name, distributional = "dist", True
+
+    with pytest.raises(ValueError, match="distributional"):
+        ResidualCorrector(_Distributional())
 
 
 def test_ljung_box_flags_autocorrelation():
@@ -53,7 +64,9 @@ def test_corrector_beats_uncorrected_base():
     X_test, y_test = X_test.drop(X_test.index[3]), y_test.drop(y_test.index[3])
 
     model = ResidualCorrector(_ZeroModel()).fit(X_train, y_train)
-    pred = model.predict(X_test)
+    f = model.predict(X_test)
+    pred = f.y_pred
+    assert (f.extra["y_pred_base"] == 0).all()   # the uncorrected base rides along
 
     base_mae = y_test.abs().mean()
     corrected_mae = (y_test - pred).abs().mean()

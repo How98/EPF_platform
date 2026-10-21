@@ -149,15 +149,16 @@ def test_benchmarks_read_the_admissible_columns():
     X = pd.DataFrame({"da_price_eur_mwh": [1.0, 2.0],
                       "imbalance_price_eur_mwh_lag_96q": [5.0, 6.0],
                       "imbalance_price_eur_mwh_lag_9q": [7.0, 8.0]})
-    assert DASpotBenchmark().predict(X).tolist() == [1.0, 2.0]
+    assert DASpotBenchmark().predict(X).y_pred.tolist() == [1.0, 2.0]
     cfg = ModelConfig(name="persistence", target_col="imbalance_price_eur_mwh")
-    assert PersistenceBenchmark(cfg).predict(X).tolist() == [7.0, 8.0]   # newest lag, not first listed
+    assert PersistenceBenchmark(cfg).predict(X).y_pred.tolist() == [7.0, 8.0]   # newest lag, not first listed
 
 
 def test_runner_uses_the_configured_benchmark_and_records_h():
     from epf.evaluation.benchmarks import DASpotBenchmark
     from epf.evaluation.runner import run_evaluation
     from epf.evaluation.splits import WalkForwardConfig
+    from epf.models.base import Forecast
     idx = pd.date_range("2025-01-01", periods=96 * 20, freq="15min", tz="UTC")
     rng = np.random.default_rng(1)
     df = pd.DataFrame({"y": rng.normal(80, 20, len(idx)),
@@ -167,7 +168,7 @@ def test_runner_uses_the_configured_benchmark_and_records_h():
     class Mean:
         name = "mean"
         def fit(self, X, y): self.m = y.mean(); return self
-        def predict(self, X): return np.full(len(X), self.m)
+        def predict(self, X): return Forecast(np.full(len(X), self.m))
 
     wf = WalkForwardConfig(train_start=idx[0], test_start=idx[96 * 15], test_end=idx[-1],
                            recalibration_step_hours=24, min_train_hours=10)

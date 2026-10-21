@@ -17,7 +17,7 @@ import pandas as pd
 import torch
 
 from epf.models._nets import train_one
-from epf.models.base import (BaseForecaster, InvariantScaler, ModelConfig,
+from epf.models.base import (BaseForecaster, Forecast, InvariantScaler, ModelConfig,
                              PreparedInputs, one_hot_calendar, register,
                              resolve_device, split_continuous_vs_dummy)
 from epf.models.heads import DistributionalHead, PointHead
@@ -32,7 +32,6 @@ class DNNForecaster(BaseForecaster):
     Also the training/scaling base of the per-day `dnn_multi` (y of shape (n_days, 24)).
     `distributional` swaps the point head for the probability layer (ddnn, ddnn_row)."""
     name = "dnn"
-    distributional = False
 
     def __init__(self, config: ModelConfig | None = None) -> None:
         super().__init__(config)
@@ -41,13 +40,9 @@ class DNNForecaster(BaseForecaster):
         self._x_scaler: InvariantScaler | None = None
         self._y_scaler: Any = None
         self._cont_idx: list[int] | None = None
-        self._last_member_preds: dict[int, np.ndarray] = {}
         self._device: torch.device | None = None
         self._head = (DistributionalHead.from_params(self._params) if self.distributional
                       else PointHead())
-        if self.distributional:   # the runner records a grid when these exist
-            self._last_quantiles: dict[float, np.ndarray] = {}
-            self._last_mean_pred: np.ndarray | None = None
 
     def prepare_inputs(
         self,
@@ -113,15 +108,11 @@ class DNNForecaster(BaseForecaster):
                 out.append(model(X_t))
         return out
 
-    def _decode(self, prep: PreparedInputs, back) -> np.ndarray:
-        """The head's forecasts from the members' outputs; `back` inverse-scales the
+    def _decode(self, prep: PreparedInputs, back) -> Forecast:
+        """The head's forecast from the members' outputs; `back` inverse-scales the
         layout and aligns it with the predicted rows."""
-        d = self._head.decode(self._forward(prep), self._ensemble_seeds, back)
-        self._last_member_preds = d.members
-        if d.quantiles is not None:
-            self._last_quantiles, self._last_mean_pred = d.quantiles, d.mean
-        return d.y_pred
+        return self._head.decode(self._forward(prep), self._ensemble_seeds, back)
 
-    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> Forecast:
         return self._decode(prep, lambda a: self._y_scaler.inverse_transform(
             a.reshape(-1, 1)).ravel())

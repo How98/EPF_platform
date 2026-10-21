@@ -47,7 +47,7 @@ def test_fit_predict_learns_signal():
     X, y = _synthetic()
     model = XGBoostForecaster(_config())
     model.fit(X.iloc[:500], y.iloc[:500])
-    preds = model.predict(X.iloc[500:])
+    preds = model.predict(X.iloc[500:]).y_pred
 
     assert preds.shape == (100,)
     assert np.all(np.isfinite(preds))

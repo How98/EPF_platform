@@ -29,13 +29,13 @@ def test_two_stage_learns_regime_and_spreads():
     X = pd.DataFrame({"spot": rng.normal(80, 20, n), "state": rng.integers(-1, 2, n)})
     y = X["spot"] + np.select([X["state"] > 0, X["state"] < 0], [50.0, -30.0], 0.0)
     m = TwoStageForecaster(ModelConfig(name="two_stage", params=PARAMS)).fit(X, pd.Series(y))
-    pred = m.predict(X)
-    assert np.abs(pred - y).mean() < 2.0                       # regime known -> near exact
-    assert np.abs(m._last_mean_pred - y).mean() < 2.0
-    assert np.abs(m._last_extra_cols["y_pred_mixmed"] - y).mean() < 2.0
-    assert set(m._last_extra_cols) >= {"p_down", "p_at", "p_up"}
-    q = np.column_stack([m._last_quantiles[l] for l in sorted(m._last_quantiles)])
-    assert len(m._last_quantiles) == 9 and (np.diff(q, axis=1) >= -1e-9).all()  # monotone
+    f = m.predict(X)
+    assert np.abs(f.y_pred - y).mean() < 2.0                   # regime known -> near exact
+    assert np.abs(f.mean - y).mean() < 2.0
+    assert np.abs(f.extra["y_pred_mixmed"] - y).mean() < 2.0
+    assert set(f.extra) >= {"p_down", "p_at", "p_up"}
+    q = np.column_stack([f.quantiles[l] for l in sorted(f.quantiles)])
+    assert len(f.quantiles) == 9 and (np.diff(q, axis=1) >= -1e-9).all()  # monotone
 
 
 def test_two_stage_tunes_each_stage_once_per_season(tmp_path, monkeypatch):
@@ -68,7 +68,7 @@ def test_recency_weights_follow_a_level_shift_and_month_keys_the_store(tmp_path,
     y = pd.Series(X["spot"] + np.where(X["state"] > 0, up, 0.0) + rng.normal(0, 1, n), index=idx)
     head = X.iloc[[-1]].assign(state=1.0)
     lift = lambda p: float(TwoStageForecaster(ModelConfig(name="two_stage", params={
-        **PARAMS, "side_levels": [0.5], **p})).fit(X, y).predict(head)[0] - head["spot"].iloc[0])
+        **PARAMS, "side_levels": [0.5], **p})).fit(X, y).predict(head).y_pred[0] - head["spot"].iloc[0])
     recent, flat = lift({"recency_half_life_days": 3}), lift({})
     assert abs(recent - 10) < 1 and abs(recent - 10) < abs(flat - 10)   # recent level dominates
     params = {**PARAMS, "side_levels": [0.5], "tuning": {"n_trials": 1, "period": "month"},

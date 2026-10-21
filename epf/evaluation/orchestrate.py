@@ -128,16 +128,6 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
     model: ModelProtocol = get_forecaster(name, cfg)
 
     if model_cfg.get("residual_correction", False):
-        # The corrector shifts the point forecast only; a distributional model's
-        # quantile grid would stay uncorrected, so CRPS/coverage would no longer
-        # describe the served forecast. Refuse rather than report inconsistent
-        # probabilistic metrics.
-        if hasattr(model, "_last_quantiles"):
-            raise ValueError(
-                f"residual_correction is not supported for the distributional "
-                f"model '{name}': the AR layer would correct the point forecast "
-                f"but not the predictive distribution."
-            )
         lags = tuple(model_cfg.get("residual_lags") or DEFAULT_LAGS)
         model = ResidualCorrector(model, lags=lags)
     return model

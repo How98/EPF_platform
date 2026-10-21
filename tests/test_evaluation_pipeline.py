@@ -10,7 +10,7 @@ from epf.evaluation.orchestrate import instantiate_model
 from epf.evaluation.reports import load_evaluation_result, write_evaluation_result
 from epf.evaluation.runner import run_evaluation
 from epf.evaluation.splits import WalkForwardConfig
-from epf.models.base import ModelConfig
+from epf.models.base import Forecast, ModelConfig
 from epf.models.lear import LEARForecaster
 from epf.models.param_store import delete_entry, load_best, load_store, save_best, season_of
 from epf.models.residual import ResidualCorrector
@@ -43,7 +43,7 @@ class _MeanModel:
         return self
 
     def predict(self, X):
-        return np.full(len(X), self._mean)
+        return Forecast(np.full(len(X), self._mean))
 
 
 def test_lear_prepare_inputs_accepts_new_schema():
@@ -63,7 +63,7 @@ def test_instantiate_model_wraps_residual_corrector():
     )
     assert isinstance(model, ResidualCorrector)
     assert model.name == "lear_ar"
-    assert model.config.target_col == "price_eur_mwh"  # delegated to base
+    assert model.base.config.target_col == "price_eur_mwh"
 
 
 def test_runner_and_reports_with_residual_correction(tmp_path):
@@ -148,4 +148,9 @@ def test_lightgbm_reuses_stored_params(tmp_path, monkeypatch):
     )
     model.fit(X, y)
     assert model._params_season == "winter"
-    assert np.isfinite(model.predict(X)).all()
+    assert np.isfinite(model.predict(X).y_pred).all()
+    # metadata.yaml records the stored params, also through the residual wrapper
+    from epf.evaluation.reports import _hyperparameters
+    expected = {"final": {"learning_rate": 0.1, "num_leaves": 15}}
+    assert _hyperparameters(model) == _hyperparameters(ResidualCorrector(model)) == expected
+    assert _hyperparameters(_MeanModel()) == {}

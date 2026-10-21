@@ -198,21 +198,21 @@ def test_fit_predict_yields_median_and_quantile_grid():
     model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
 
     X_test = df.iloc[15 * 24 : 19 * 24]          # 4 complete days
-    preds = model.predict(X_test)
+    f = model.predict(X_test)
+    preds = f.y_pred
 
     assert preds.shape == (4 * 24,)
     assert np.all(np.isfinite(preds))
     # Full percentile grid, per-hour, aligned with the point forecast.
-    assert len(model._last_quantiles) == 99
-    grid = np.column_stack([model._last_quantiles[l]
-                            for l in sorted(model._last_quantiles)])
+    assert len(f.quantiles) == 99
+    grid = np.column_stack([f.quantiles[l] for l in sorted(f.quantiles)])
     assert grid.shape == (4 * 24, 99)
     # Quantiles must be non-decreasing across levels for every hour.
     assert np.all(np.diff(grid, axis=1) >= -1e-9)
     # y_pred IS the median of that grid (level 0.50 sits at index 49).
     assert preds == pytest.approx(grid[:, 49], rel=1e-9)
-    assert model._last_mean_pred.shape == (4 * 24,)
-    assert np.all(np.isfinite(model._last_mean_pred))
+    assert f.mean.shape == (4 * 24,)
+    assert np.all(np.isfinite(f.mean))
 
 
 def test_normal_head_is_narrower_than_jsu():
@@ -223,7 +223,7 @@ def test_normal_head_is_narrower_than_jsu():
         model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
         head = list(model._models[0].net)[-1]
         assert head.out_features == 24 * k
-        assert np.all(np.isfinite(model.predict(df.iloc[15 * 24 : 17 * 24])))
+        assert np.all(np.isfinite(model.predict(df.iloc[15 * 24 : 17 * 24]).y_pred))
 
 
 def test_incomplete_day_predicts_nan():
@@ -232,10 +232,10 @@ def test_incomplete_day_predicts_nan():
     model = DDNNForecaster(_config())
     model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
 
-    preds = model.predict(df.iloc[15 * 24 : 15 * 24 + 12])
-    assert preds.shape == (12,)
-    assert np.all(np.isnan(preds))
-    assert all(np.all(np.isnan(v)) for v in model._last_quantiles.values())
+    f = model.predict(df.iloc[15 * 24 : 15 * 24 + 12])
+    assert f.y_pred.shape == (12,)
+    assert np.all(np.isnan(f.y_pred))
+    assert all(np.all(np.isnan(v)) for v in f.quantiles.values())
 
 
 def test_fuel_taken_once_per_day_not_widened():
@@ -325,14 +325,15 @@ def test_ddnn_row_per_row_distribution_contract():
     params = {**cfg.params, "feature_handling": {"one_hot_columns": ["day_of_week", "month"]}}
     model = DDNNRowForecaster(ModelConfig(name="ddnn_row", target_col="y", params=params))
     train, test = df.iloc[:500], df.iloc[500:]
-    y_pred = model.fit(train.drop(columns="y"), train["y"]).predict(test.drop(columns="y"))
+    f = model.fit(train.drop(columns="y"), train["y"]).predict(test.drop(columns="y"))
+    y_pred = f.y_pred
 
-    q = np.column_stack([model._last_quantiles[l] for l in sorted(model._last_quantiles)])
+    q = np.column_stack([f.quantiles[l] for l in sorted(f.quantiles)])
     assert y_pred.shape == (100,) and q.shape == (100, 99)
     assert (np.diff(q, axis=1) >= -1e-9).all()                       # monotone grid
     np.testing.assert_allclose(y_pred, q[:, 49])                      # median served
     assert np.corrcoef(y_pred, test["x"])[0, 1] > 0.8                 # learned the signal
-    assert model._last_mean_pred.shape == (100,)
+    assert f.mean.shape == (100,)
 
 
 def test_ddnn_row_tail_floor_keeps_quantiles_finite():

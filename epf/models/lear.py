@@ -20,7 +20,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNetCV, Lasso, LassoLarsIC
 from sklearn.utils._testing import ignore_warnings
 
-from epf.models.base import (BaseForecaster, InvariantScaler, ModelConfig,
+from epf.models.base import (BaseForecaster, Forecast, InvariantScaler, ModelConfig,
                              PreparedInputs, one_hot_calendar, register,
                              split_continuous_vs_dummy)
 
@@ -209,7 +209,7 @@ class LEARForecaster(BaseForecaster):
         self._fitted = True
         return self
 
-    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> Forecast:
         """Vectorized per-hour prediction: each hour's model on its rows,
         inverse-transformed and scattered back into input order."""
         X = prep.X
@@ -242,4 +242,4 @@ class LEARForecaster(BaseForecaster):
                 "unseen hours).", n_missing, len(y_pred),
             )
 
-        return y_pred
+        return Forecast(y_pred)

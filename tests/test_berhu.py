@@ -89,7 +89,7 @@ def _berhu_config(name, extra_fixed):
 
 def _assert_learns(model, X, y):
     model.fit(X.iloc[:500], y.iloc[:500])
-    preds = model.predict(X.iloc[500:])
+    preds = model.predict(X.iloc[500:]).y_pred
     yv = y.iloc[500:].to_numpy()
     assert preds.shape == (100,) and np.all(np.isfinite(preds))
     assert preds.mean() > 30.0  # reached the price level (guards the mean-y anchor)

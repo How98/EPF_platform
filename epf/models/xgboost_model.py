@@ -14,7 +14,7 @@ import optuna
 import pandas as pd
 import xgboost as xgb
 
-from epf.models.base import PreparedInputs, berhu_error, berhu_grad_hess, register
+from epf.models.base import Forecast, PreparedInputs, berhu_error, berhu_grad_hess, register
 from epf.models.gbdt import GBDTForecaster
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -68,6 +68,7 @@ class XGBoostForecaster(GBDTForecaster):
         )
         return booster, float(booster.best_score)  # best val Berhu (or MAE)
 
-    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
-        return self._booster.predict(xgb.DMatrix(prep.X, enable_categorical=True),
-                                     iteration_range=(0, self._booster.best_iteration + 1))
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> Forecast:
+        return Forecast(self._booster.predict(
+            xgb.DMatrix(prep.X, enable_categorical=True),
+            iteration_range=(0, self._booster.best_iteration + 1)))

@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from epf.models.base import BaseForecaster
 from .runner import EvaluationResult
 from .splits import WalkForwardConfig
 
@@ -186,59 +187,23 @@ def _build_metadata(
 
     meta.update(_yaml_safe(result.info))
 
-    if model is not None:
-        hparams = _extract_hyperparameters(model)
-        if hparams:
-            meta["hyperparameters"] = hparams
+    if model is not None and (hparams := _hyperparameters(model)):
+        meta["hyperparameters"] = hparams
 
     return meta
 
 
-def _extract_hyperparameters(model: Any) -> dict[str, Any]:
-    """
-    Best-effort capture of a model's hyperparameters for metadata.yaml.
-    """
-    getter = getattr(model, "get_hyperparameters", None)
-    if callable(getter):
-        try:
-            value = getter()
-        except Exception as exc:  
-            LOG.warning(
-                "model.get_hyperparameters() raised; falling back (%s).", exc,
-            )
-        else:
-            safe = _yaml_safe(value)
-            if safe:
-                LOG.info("Captured hyperparameters from `get_hyperparameters()`.")
-                return safe if isinstance(safe, dict) else {"value": safe}
+def _hyperparameters(model: Any) -> dict[str, Any]:
+    """The searched params of a BaseForecaster, through the residual wrapper:
+    one Optuna result per tuned block, and the params the last fit used."""
+    from epf.models.residual import ResidualCorrector
 
-    out: dict[str, Any] = {}
-
-    history = getattr(model, "_best_params_history", None)
-    if history:
-        out["per_block"] = _yaml_safe(history)
-
-    for attr in ("_best_params", "best_params", "hyperparams"):
-        value = getattr(model, attr, None)
-        if value:
-            out["final"] = _yaml_safe(value)
-            break
-
-    static = getattr(model, "params", None)
-    if static:
-        out["static"] = _yaml_safe(static)
-
-    if not out:
-        LOG.info(
-            "No hyperparameters captured from %s (no populated source).",
-            type(model).__name__,
-        )
-    else:
-        LOG.info(
-            "Captured hyperparameters from %s: keys=%s.",
-            type(model).__name__, list(out),
-        )
-    return out
+    if isinstance(model, ResidualCorrector):
+        model = model.base
+    if not isinstance(model, BaseForecaster):
+        return {}
+    return _yaml_safe({k: v for k, v in (("per_block", model._best_params_history),
+                                         ("final", model._best_params)) if v})
 
 
 def _yaml_safe(value: Any) -> Any:

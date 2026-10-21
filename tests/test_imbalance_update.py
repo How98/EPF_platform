@@ -74,7 +74,8 @@ def test_refresh_writes_and_backs_off_when_lock_is_busy(tmp_path, monkeypatch):
 
 class _StubModel:
     def predict(self, X):
-        return X["a"].to_numpy() * 2.0
+        from epf.models.base import Forecast
+        return Forecast(X["a"].to_numpy() * 2.0)
 
 
 def test_predict_splices_tail_and_reports_feed_gap(tmp_path, monkeypatch):

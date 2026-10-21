@@ -101,8 +101,9 @@ def load(name: str):
 
 def predict_rows(model, meta: dict, X: pd.DataFrame) -> pd.DataFrame:
     """Every forecast column the backtest writes (y_pred, quantiles, regime probs...)."""
-    out = pd.DataFrame({"y_pred": model.predict(X[meta["features"]])}, index=X.index)
-    cols, _ = forecast_columns(model)
+    f = model.predict(X[meta["features"]])
+    out = pd.DataFrame({"y_pred": f.y_pred}, index=X.index)
+    cols, _ = forecast_columns(f)
     return pd.concat([out, pd.DataFrame(cols, index=X.index)], axis=1)
 
 

@@ -18,7 +18,7 @@ import numpy as np
 import optuna
 import pandas as pd
 
-from epf.models.base import CALENDAR_CATEGORIES, ModelConfig, PreparedInputs, register
+from epf.models.base import CALENDAR_CATEGORIES, Forecast, ModelConfig, PreparedInputs, register
 from epf.models.dnn import DNNForecaster
 
 LOG = logging.getLogger(__name__)
@@ -208,9 +208,9 @@ class DNNMultiForecaster(DNNForecaster):
         return (pd.Series(y_days.reshape(-1), index=prep.index)
                 .reindex(index).to_numpy(dtype=np.float64))
 
-    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
-        y_out = self._decode(prep, lambda a: self._scatter(a, prep, index))
-        if np.isnan(y_out).any():
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> Forecast:
+        f = self._decode(prep, lambda a: self._scatter(a, prep, index))
+        if n_nan := int(np.isnan(f.y_pred).sum()):
             self._log.warning("%s.predict: %d/%d hours NaN (incomplete UTC days).",
-                              self.name, int(np.isnan(y_out).sum()), len(y_out))
-        return y_out
+                              self.name, n_nan, len(f.y_pred))
+        return f

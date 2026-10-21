@@ -204,7 +204,8 @@ Cross-cutting:
   month (`tuning.period: month`).
 - **MI top-k pre-filter** with `always_keep` protecting calendar and `fuel_*` (guarded by
   `tests/test_feature_filter.py`).
-- **Residual-AR** wrapper (`<base>_ar`), refused for `ddnn`.
+- **Residual-AR** wrapper (`<base>_ar`), refused for distributional families
+  (`distributional = True`: `ddnn`, `ddnn_row`, `two_stage`).
 - `orchestrate.PER_DAY_FAMILIES` refuses `dnn_multi`/`ddnn` on a lead-time artifact.
 
 ---
@@ -213,7 +214,8 @@ Cross-cutting:
 
 - `splits.py` walk-forward, daily recalibration (`recalibration_step_hours: 24`).
 - `runner.py` → `forecasts.parquet` (`y_true`, `y_pred`, benchmark, block, members,
-  `y_pred_base`; distributional: `y_q###`, `y_pred_mean`, `crps`; `_last_extra_cols`).
+  `y_pred_base`; distributional: `y_q###`, `y_pred_mean`, `crps`; two_stage's
+  regime diagnostics), one column per field of the `Forecast` that `predict` returns.
   `y_pred` is the median for distributional models.
 - `metrics.py` MAE/RMSE/sMAPE/rMAE + CRPS/pinball/coverage/Kupiec/PIT coverage.
 - `statistics.py` Diebold-Mariano with HAC + HLN correction (as `forecast::dm.test`).
@@ -417,6 +419,17 @@ one-sided direction, pairwise NaN drop, HAC lag) and `tests/test_metrics.py` (po
 metrics and Kupiec on hand-computed values); the runner ↔ model contract is written
 once in `runner.ModelProtocol` and read once by `runner.forecast_columns` (the runner
 and the live job both use it).
+
+**`predict` returns a `Forecast` — done (2026-10-21).** Every model and benchmark
+returns `epf.models.base.Forecast(y_pred, members, quantiles, mean, extra)` instead of
+an array plus `_last_*` attributes the runner read with `getattr`. `heads.Decoded` is
+gone (the heads build the `Forecast`); `ResidualCorrector` wraps it explicitly
+(`y_pred_base` in `extra`) and lost its `__getattr__` forwarding; the distributional
+check is the `distributional` class flag, enforced in `ResidualCorrector.__init__`.
+`reports._hyperparameters` reads only `_best_params_history` / `_best_params` (the
+removed probe looked for attributes no model has). forecasts.parquet columns and order
+are unchanged. Pickled `two_stage` models keep loading: the stored state is unchanged,
+only the class's `predict` return type is new.
 
 ### 11.3 Operations — state (2026-10-17)
 
