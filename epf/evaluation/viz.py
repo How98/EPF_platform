@@ -3,11 +3,11 @@
 from __future__ import annotations
 import logging
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from .palette import MODEL_COLORS, color_for, ordered_models
+from .palette import color_for, ordered_models
 from .reports import EvaluationResult
 
 LOG = logging.getLogger(__name__)

@@ -150,3 +150,25 @@ def test_retry_downloads_only_what_is_short_and_reforecasts_only_on_new_hours(mo
     assert not du.retry_missing(models=["lear"]) and len(ran) == 1
     monkeypatch.setattr(du, "rebuild_artifact", rebuild_dropping([]))
     assert du.retry_missing(models=["lear"]) and len(ran) == 2
+
+
+def test_cli_model_choice_wins_in_every_mode(monkeypatch, tmp_path):
+    """--models reaches the model runs whether or not the job downloads first, and
+    --skip-download never downloads. EPF_DAILY_MODELS is only the default."""
+    from epf.live import daily as du
+
+    calls = []
+    monkeypatch.setattr(du, "DB_PATH", tmp_path / "energy.duckdb")   # main applies the schema
+    monkeypatch.setenv("EPF_DAILY_MODELS", "ddnn")
+    monkeypatch.setattr(du, "refresh_database", lambda *a: calls.append("download"))
+    monkeypatch.setattr(du, "rebuild_artifact", lambda _: (None, 24))
+    monkeypatch.setattr(du, "missing_inputs", lambda _: [])
+    monkeypatch.setattr(du.subprocess, "run",
+                        lambda cmd, **k: calls.append(cmd[cmd.index("--model") + 1])
+                        or type("P", (), {"returncode": 0})())
+    monkeypatch.setattr(du, "store_runs", lambda: None)
+
+    assert du.main(["--skip-download", "--models", "lear"]) == 0
+    assert calls == ["lear"]
+    assert du.main(["--models", "lear"]) == 0 and calls == ["lear", "download", "lear"]
+    assert du.main(["--skip-download"]) == 0 and calls[-1] == "ddnn"   # env default

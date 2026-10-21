@@ -239,11 +239,6 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
     return out
 
 
-def load_feature_artifact(path: Path | str) -> pd.DataFrame:
-    """Read a pre-built parquet artifact (every model adapter starts here)."""
-    return pd.read_parquet(path, engine="pyarrow")
-
-
 _COLUMN_LIST_FIELDS = (
     "future_known_load_forecasts", "future_known_res_forecasts",
     "future_known_cross_border", "future_known_weather",

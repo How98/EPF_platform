@@ -10,7 +10,7 @@ from epf.data.database import (
     add_entsoe_reports,
     add_weather,
 )
-from epf.data.weather import WEATHER_COLUMNS, format_weather_df
+from epf.data.weather import format_weather_df
 
 
 def _count(con, table):

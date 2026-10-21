@@ -210,3 +210,26 @@ def test_repair_prices_removes_the_blend_and_keeps_undownloaded_days(tmp_path):
                        "FROM day_ahead_prices ORDER BY timestamp_utc").fetchall()
     assert rows == [("01 12:15", 11.0), ("02 22:00", 98.26)]
     assert con.execute("SELECT COUNT(*) FROM day_ahead_prices_other_sequences").fetchone()[0] == 4
+
+
+def test_repair_prices_failure_rolls_the_zone_back(tmp_path, monkeypatch):
+    """The delete and the re-insert land together or not at all, and a failure
+    leaves no open transaction on the caller's connection."""
+    import pytest
+
+    import epf.data.database as db
+
+    con = create_database(tmp_path / "t.duckdb")
+    con.executemany("INSERT INTO day_ahead_prices VALUES (?, 'DE_LU', ?)", [
+        ("2024-06-02 22:00:00+00", 98.26), ("2024-06-02 22:15:00+00", 79.50)])
+    fresh = _tag_zone(parse_xml_bytes(DE_LU_TWO_SEQUENCES_XML), "DE_LU")
+
+    def fail(*a, **k):                  # the re-insert fails after the delete ran
+        raise RuntimeError("insert failed")
+    monkeypatch.setattr(db, "add_entsoe_reports", fail)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        db.replace_day_ahead_prices(con, fresh)
+
+    assert con.execute("SELECT COUNT(*) FROM day_ahead_prices").fetchone()[0] == 2   # delete undone
+    con.execute("BEGIN")                # no transaction left open
+    con.execute("COMMIT")

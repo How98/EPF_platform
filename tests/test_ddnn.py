@@ -18,8 +18,7 @@ import pytest
 import torch
 from scipy.stats import johnsonsu, norm
 
-from epf.evaluation.metrics import (all_metrics, coverage, crps_series,
-                                    kupiec_p_value, pinball_series)
+from epf.evaluation.metrics import (all_metrics, coverage, kupiec_p_value, pinball_series)
 from epf.models.base import ModelConfig
 from epf.models.ddnn import DDNNForecaster
 from epf.models.heads import (_EPS, _unpack, mean_np, nll,

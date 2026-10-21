@@ -1,6 +1,6 @@
-"""Pure helpers for the "Analyse a run" page: discover runs on disk, load and
-align them to a shared timestamp index, and build the palette the app renders
-with. No Streamlit here — rendering stays in the page; the heavy compute is
+"""Pure helpers for the "Analyse a run" page: discover runs on disk, label them
+and align them to a shared timestamp index (loading is `compare.load_all_runs`).
+No Streamlit here — rendering stays in the page; the heavy compute is
 reused from `compare`/`viz`. Kept import-light so it stays unit-testable."""
 
 from __future__ import annotations
@@ -9,12 +9,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from .compare import build_naive_result_from_peer
 from .metrics import all_metrics
-from .palette import palette_for
-from .reports import EvaluationResult, load_evaluation_result
-
-NAIVE_LABEL = "Naive"
+from .reports import EvaluationResult
 
 
 def discover_runs(results_dir: Path, max_depth: int = 2) -> list[Path]:
@@ -38,27 +34,6 @@ def label_runs(paths, results_dir: Path) -> dict[str, Path]:
         lbl = p.name if leaves.count(p.name) == 1 else str(p.relative_to(results_dir))
         out[lbl] = p
     return out
-
-
-def build_palette(labels) -> dict[str, str]:
-    """Stable colour per run label, shared with the thesis figures — a run of a
-    known family gets that family's colour whatever its directory is called."""
-    return palette_for(labels)
-
-
-def load_runs(
-    labelled: dict[str, Path],
-    *,
-    include_naive: bool = False,
-    naive_label: str = NAIVE_LABEL,
-) -> dict[str, EvaluationResult]:
-    """Load each labelled run; optionally prepend the naive baseline synthesised
-    from the first run's `y_naive` sidecar (guarantees timestamp alignment)."""
-    results = {lbl: load_evaluation_result(p) for lbl, p in labelled.items()}
-    if include_naive and results:
-        peer = next(iter(results.values()))
-        results = {naive_label: build_naive_result_from_peer(peer, naive_label), **results}
-    return results
 
 
 def common_index(results: dict[str, EvaluationResult]) -> pd.DatetimeIndex:

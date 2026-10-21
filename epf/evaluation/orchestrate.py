@@ -6,6 +6,7 @@ harness, persist the run under results/."""
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -170,6 +171,10 @@ def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationRes
         random_seed=cfg["model"].get("random_seed", 42),
         benchmark=benchmark,
     )
+    # metadata.yaml carries the region beside the artifact's attrs (forward_dropped):
+    # the forecasts database files an operational run under it.
+    if region := cfg["artifact"].get("region"):
+        result = replace(result, info={**result.info, "region": region})
 
     out_dir = write_evaluation_result(
         result=result,

@@ -3,7 +3,7 @@ DB tests run on a pytest tmp_path — NEVER the real data/database/ path."""
 
 import pandas as pd
 
-from epf.data.database import add_energinet, create_database
+from epf.data.database import add_energinet, apply_schema, create_database
 from epf.data.energinet import EDS_DATASETS, parse_records
 
 
@@ -57,8 +57,9 @@ def test_energinet_ingest_upsert_and_table_autocreate(tmp_path):
     assert con.execute("SELECT count(*), max(imbalance_price_eur_mwh) FROM imbalance_prices"
                        ).fetchone() == (1, 250.0)
 
-    # DBs created before the Energinet schema get the tables on first ingest
+    # A DB created before the Energinet schema gets the table from apply_schema
     con.execute("DROP TABLE imbalance_prices")
+    apply_schema(con)
     ingest(250.0)
     assert con.execute("SELECT count(*) FROM imbalance_prices").fetchone()[0] == 1
     con.close()

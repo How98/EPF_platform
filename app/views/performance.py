@@ -28,19 +28,13 @@ from epf.evaluation import viz  # noqa: F401 — applies the thesis matplotlib s
 from epf.evaluation.compare import (
     DK1_TIMEZONE,
     compute_global_spike_blocks,
+    load_all_runs,
     per_segment_metrics,
     residual_autocorrelation,
     residual_diagnostics,
 )
-from epf.evaluation.palette import SERIES_COLORS
-from epf.evaluation.run_analysis import (
-    align_results,
-    build_palette,
-    discover_runs,
-    label_runs,
-    load_runs,
-    seg_pivot,
-)
+from epf.evaluation.palette import SERIES_COLORS, palette_for
+from epf.evaluation.run_analysis import align_results, discover_runs, label_runs, seg_pivot
 
 st.title("Model performance")
 
@@ -80,11 +74,10 @@ def _colors(df: pd.DataFrame, palette: dict) -> list[str]:
 
 # ── single-run deep dive ────────────────────────────────────────────────────
 def render_single(label: str, path: Path) -> None:
-    results = load_runs({label: path}, include_naive=True)  # -> {Naive, label}
+    results = load_all_runs({"Naive": None, label: path})
     res = results[label]
-    naive = results["Naive"]
     f = res.forecasts
-    color = build_palette([label])[label]
+    color = palette_for([label])[label]
     spike = compute_global_spike_blocks(f)
     seg = per_segment_metrics(results, spike_blocks=spike)
 
@@ -217,12 +210,12 @@ def render_single(label: str, path: Path) -> None:
 
 # ── cross-model comparison ──────────────────────────────────────────────────
 def render_compare(labelled: dict[str, Path], include_naive: bool) -> None:
-    results = load_runs(labelled, include_naive=include_naive)
+    results = load_all_runs({"Naive": None, **labelled} if include_naive else labelled)
     aligned, common = align_results(results)
     if len(common) == 0:
         st.error("Selected runs share no timestamps — pick runs from the same test window.")
         return
-    palette = build_palette(aligned)
+    palette = palette_for(aligned)
     sizes = {k: int(v.forecasts.index.notna().sum()) for k, v in results.items()}
     st.caption(f"Aligned on {len(common)} shared hours "
                f"({common.min():%Y-%m-%d} → {common.max():%Y-%m-%d}). "

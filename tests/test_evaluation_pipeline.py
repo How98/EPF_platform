@@ -154,3 +154,26 @@ def test_lightgbm_reuses_stored_params(tmp_path, monkeypatch):
     expected = {"final": {"learning_rate": 0.1, "num_leaves": 15}}
     assert _hyperparameters(model) == _hyperparameters(ResidualCorrector(model)) == expected
     assert _hyperparameters(_MeanModel()) == {}
+
+
+def test_operational_run_files_its_region_and_degraded_inputs(tmp_path):
+    """The run's metadata.yaml carries the artifact's forward_dropped and the
+    configured region, and the forecasts database stores the run under them."""
+    from epf.data.forecasts import connect, ingest_dir
+    from epf.evaluation.orchestrate import run_from_config
+
+    df = _synthetic_artifact().drop(columns=["weather_source"])
+    df.attrs["forward_dropped"] = ["load_forecast_mw_de_lu"]
+    art = tmp_path / "features.parquet"
+    df.to_parquet(art)
+    cfg = {"artifact": {"path": str(art), "target_col": "price_eur_mwh", "region": "dk1"},
+           "walk_forward": {"train_start": "2024-01-01", "test_start": "2024-02-05",
+                            "test_end": "2024-02-11 23:00", "recalibration_step_hours": 168,
+                            "min_train_hours": 168},
+           "output": {"root": str(tmp_path / "op")}, "model": {"name": "naive_last_week"}}
+
+    _, out_dir = run_from_config(cfg, run_id="20240211")
+    with connect(tmp_path / "t.duckdb") as con:
+        assert ingest_dir(con, tmp_path / "op") == [out_dir.name]
+        assert con.execute("SELECT region, degraded_without FROM fc.da_forecast_runs").fetchone() \
+            == ("DK1", ["load_forecast_mw_de_lu"])

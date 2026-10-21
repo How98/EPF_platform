@@ -82,7 +82,7 @@ def ingest_run(con: duckdb.DuckDBPyConnection, run_dir: Path, region: str) -> in
         "written_utc": pd.to_datetime(meta.get("written_at_utc"), utc=True),
         "test_start": pd.to_datetime(window.get("test_start"), utc=True),
         "test_end": pd.to_datetime(window.get("test_end"), utc=True),
-        "degraded_without": list(meta.get("degraded_without") or []),
+        "degraded_without": list(meta.get("forward_dropped") or []),
         "metadata": json.dumps(meta, default=str),
         "per_block_metrics": _csv_json(run_dir / "per_block_metrics.csv"),
         "ljung_box": _csv_json(run_dir / "ljung_box.csv"),

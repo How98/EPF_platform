@@ -127,7 +127,10 @@ DataFrame-first: downloaders return pandas DataFrames that `database.py` ingests
   (existing non-null values kept); `add_entsoe_reports(..., overwrite=True)` exists for
   repairs. `WRITE_LOCK` (RLock) is taken per write inside `_insert_df` and around view
   DDL, so the quarter job can write while the daily job holds a connection.
-  `SCHEMA_SQL` is idempotent and runs before ingest, so new tables need no migration.
+  The DDL is generated from `ZONE_TABLES` / `BORDER_TABLES` (plus three hand-written
+  tables); `apply_schema` (all CREATE IF NOT EXISTS) runs once per process at its entry
+  point (run.py boot, the daily/quarter CLIs, the Data Manager), so a new table needs
+  no migration.
 - **`forecasts.py`** — the **forecasts database** `forecasts.duckdb` beside the market DB,
   attached to every connection as `fc` (`connect`). Holds every live forecast (§11.1).
 
@@ -169,8 +172,8 @@ One YAML per zone (`configs/dk1_features.yaml`) holds all region specifics.
   **No trailing fill:** fills bridge interior gaps only, never past a column's last real
   value. `forward_until=` (operational builds only) **drops a feature column** with a gap
   in the hours to forecast instead of dropping those hours; dropped names ride in
-  `attrs["forward_dropped"]` → `degraded_without` in the run metadata → a warning on the
-  Day-ahead page.
+  `attrs["forward_dropped"]` → `forward_dropped` in the run's metadata.yaml →
+  `degraded_without` in `fc.da_forecast_runs` → a warning on the Day-ahead page.
 - **`validation.py`** — unique index, no leakage, no feature NaN (continuity gates
   deliberately not run: genuine publication gaps would fail valid data).
 - **`imbalance.py`** — the 15-minute imbalance artifacts (see the imbalance doc):
@@ -430,6 +433,23 @@ check is the `distributional` class flag, enforced in `ResidualCorrector.__init_
 removed probe looked for attributes no model has). forecasts.parquet columns and order
 are unchanged. Pickled `two_stage` models keep loading: the stored state is unchanged,
 only the class's `predict` return type is new.
+
+**Code-quality pass — done (2026-10-21).**
+- Dead code removed: `database.build_database` / `table_counts`,
+  `load_feature_artifact`, `run_analysis.build_palette` / `load_runs` (the
+  performance page uses `compare.load_all_runs` and `palette.palette_for`).
+- `epf.live.daily`: the model lists are resolved once, in `run_models`; `--skip-download`
+  is `run_once(download=False)`. **Fixed:** with `EPF_DAILY_MODELS` set,
+  `--skip-download --models X` ran the env list, not X. `freshness()` (pure) and
+  `report_freshness()` (logs) replace the `top=None` mode flag.
+- `epf.data.database`: the DDL is generated from one table spec (a fresh DB's schema
+  is identical, checked column by column). The schema is applied once per process at
+  its entry point, not inside every ingest. **Fixed:** a failure inside
+  `replace_day_ahead_prices` left the zone's delete applied in an open transaction; it
+  now rolls back.
+- Operational runs no longer rewrite metadata.yaml: `run_from_config` adds the region,
+  and the artifact's `forward_dropped` was already in it (pandas keeps attrs through
+  parquet); `ingest_run` reads `forward_dropped`.
 
 ### 11.3 Operations — state (2026-10-17)
 

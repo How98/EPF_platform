@@ -6,13 +6,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-try:
-    import holidays as _holidays
-except ImportError as exc:  # pragma: no cover - environment guard
-    raise ImportError(
-        "The 'holidays' package is required for calendar features. "
-        "Install with: pip install holidays"
-    ) from exc
+import holidays as _holidays
 
 
 def build_calendar_features(index: pd.DatetimeIndex, country: str, tz: str) -> pd.DataFrame:

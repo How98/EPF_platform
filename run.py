@@ -191,16 +191,20 @@ def _daily(hour_utc: int, job, retry_job, retry_every: timedelta, attempts: int,
 
 
 def _migrate_forecasts() -> None:
-    """Create the live imbalance tables and move history from before the forecasts
-    database into it (legacy live tables, day-ahead run folders). Idempotent."""
+    """Bring the market database to the current schema, create the live imbalance
+    tables and move history from before the forecasts database into it (legacy
+    live tables, day-ahead run folders). Idempotent."""
     from epf import DB_PATH, OPERATIONAL_DIR
     if not DB_PATH.exists():
         return
     try:
         import yaml
 
+        from epf.data.database import apply_schema
         from epf.data.forecasts import connect, ingest_dir
         from epf.live.tables import ensure_tables
+        with connect(DB_PATH) as con:
+            apply_schema(con)
         ensure_tables(DB_PATH)
         if OPERATIONAL_DIR.exists():
             # Folders written before the metadata carried a region.

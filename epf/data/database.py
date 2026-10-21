@@ -1,7 +1,8 @@
 """DuckDB schema and loader for the ENTSO-E / Open-Meteo energy market database.
 
 Lifecycle: create_database / empty_database / delete_database.
-Ingest: add_entsoe_reports / add_weather / build_database (DataFrames in, no CSV files).
+Ingest: add_entsoe_reports / add_weather / add_fuel_prices / add_energinet
+(DataFrames in, no CSV files).
 """
 
 from __future__ import annotations
@@ -39,180 +40,9 @@ __all__ = [
     "add_weather",
     "add_fuel_prices",
     "add_energinet",
-    "build_database",
-    "table_counts",
     "DATA_TABLES",
 ]
 
-
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS dim_region (
-    region_code   VARCHAR PRIMARY KEY,
-    eic_code      VARCHAR,
-    country       VARCHAR NOT NULL,
-    zone_name     VARCHAR
-);
-
-CREATE TABLE IF NOT EXISTS day_ahead_prices (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    price_eur_mwh DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
--- Any A44 series other than sequence 1, stored as published. DE_LU carries a
--- second (15-minute) auction as sequence 2 alongside the day-ahead price.
-CREATE TABLE IF NOT EXISTS day_ahead_prices_other_sequences (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    sequence      INTEGER     NOT NULL,
-    price_eur_mwh DOUBLE,
-    PRIMARY KEY (timestamp_utc, region, sequence)
-);
-
-CREATE TABLE IF NOT EXISTS day_ahead_load_forecast (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    load_mw       DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
-CREATE TABLE IF NOT EXISTS total_load (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    load_mw       DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
-CREATE TABLE IF NOT EXISTS generation_by_type (
-    timestamp_utc            TIMESTAMPTZ NOT NULL,
-    region                   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    biomass                  DOUBLE,
-    fossil_brown_coal        DOUBLE,
-    fossil_coal_gas          DOUBLE,
-    fossil_gas               DOUBLE,
-    fossil_hard_coal         DOUBLE,
-    fossil_oil               DOUBLE,
-    geothermal               DOUBLE,
-    hydro_pumped             DOUBLE,
-    hydro_river              DOUBLE,
-    hydro_reservoir          DOUBLE,
-    marine                   DOUBLE,
-    nuclear                  DOUBLE,
-    other_renewable          DOUBLE,
-    solar                    DOUBLE,
-    waste                    DOUBLE,
-    wind_offshore            DOUBLE,
-    wind_onshore             DOUBLE,
-    other                    DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
-CREATE TABLE IF NOT EXISTS day_ahead_solar_wind (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    solar         DOUBLE,
-    wind_offshore DOUBLE,
-    wind_onshore  DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
-CREATE TABLE IF NOT EXISTS physical_flows (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    flow_mw       DOUBLE,
-    PRIMARY KEY (timestamp_utc, from_region, to_region)
-);
-
-CREATE TABLE IF NOT EXISTS scheduled_transmissions (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    flow_mw       DOUBLE,
-    PRIMARY KEY (timestamp_utc, from_region, to_region)
-);
-
-CREATE TABLE IF NOT EXISTS forecasted_transfer_capacities (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    from_region   VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    to_region     VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    capacity_mw   DOUBLE,
-    PRIMARY KEY (timestamp_utc, from_region, to_region)
-);
-
-CREATE TABLE IF NOT EXISTS water_reservoirs (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    stored_mwh    DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
--- A84 activated balancing energy prices (15 min), up/down per reserve product.
-CREATE TABLE IF NOT EXISTS balancing_energy_prices (
-    timestamp_utc     TIMESTAMPTZ NOT NULL,
-    region            VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    afrr_up_eur_mwh   DOUBLE,
-    afrr_down_eur_mwh DOUBLE,
-    mfrr_up_eur_mwh   DOUBLE,
-    mfrr_down_eur_mwh DOUBLE,
-    PRIMARY KEY (timestamp_utc, region)
-);
-
-"""
-
-# Same schema twice: weather_forecast = archived model runs, weather_actuals = ERA5.
-WEATHER_TABLES = {"forecast": "weather_forecast", "actuals": "weather_actuals"}
-
-
-def _weather_table_sql(name: str) -> str:
-    return f"""
-CREATE TABLE IF NOT EXISTS {name} (
-    timestamp_utc    TIMESTAMPTZ NOT NULL,
-    region           VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-    point            VARCHAR     NOT NULL,
-    latitude         DOUBLE,
-    longitude        DOUBLE,
-    wind_speed_120m  DOUBLE,
-    wind_speed_10m   DOUBLE,
-    ssrd_wm2         DOUBLE,
-    temperature_2m   DOUBLE,
-    surface_pressure DOUBLE,
-    precipitation_mm DOUBLE,
-    PRIMARY KEY (timestamp_utc, region, point)
-);"""
-
-
-SCHEMA_SQL += "".join(_weather_table_sql(t) for t in WEATHER_TABLES.values())
-
-# EU-wide daily series (TTF gas, EUA carbon) — no region key.
-# Kept as its own constant so add_fuel_prices can create it in DBs that
-# predate the fuel schema (idempotent, no migration script needed).
-FUEL_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS fuel_prices (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    series        VARCHAR     NOT NULL,
-    price_eur     DOUBLE,
-    PRIMARY KEY (timestamp_utc, series)
-);"""
-
-SCHEMA_SQL += FUEL_TABLE_SQL
-
-
-def _energinet_table_sql(table: str, columns) -> str:
-    cols = "".join(f"    {c:<26} DOUBLE,\n" for c in columns)
-    return f"""
-CREATE TABLE IF NOT EXISTS {table} (
-    timestamp_utc TIMESTAMPTZ NOT NULL,
-    region        VARCHAR     NOT NULL REFERENCES dim_region(region_code),
-{cols}    PRIMARY KEY (timestamp_utc, region)
-);"""
-
-
-# Energinet balancing datasets: one table each, generated from the column maps in
-# epf.data.energinet, so 15-minute and hourly datasets never share a table.
-SCHEMA_SQL += "".join(_energinet_table_sql(ds.table, ds.columns.values())
-                      for ds in EDS_DATASETS.values())
 
 REGION_SEED = [
     ("DK1",   "10YDK-1--------W", "DK", "Denmark West"),
@@ -232,16 +62,106 @@ GENERATION_COLUMNS = [
     "other_renewable", "solar", "waste", "wind_offshore",
     "wind_onshore", "other",
 ]
+# A84 activated balancing energy prices (15 min), up/down per reserve product.
+BALANCING_COLUMNS = ["afrr_up_eur_mwh", "afrr_down_eur_mwh", "mfrr_up_eur_mwh", "mfrr_down_eur_mwh"]
+
+# Zone tables: one row per (timestamp_utc, region), these DOUBLE columns. The
+# Energinet balancing datasets get one table each, from the column maps in
+# epf.data.energinet, so 15-minute and hourly datasets never share a table.
+ZONE_TABLES: dict[str, list[str]] = {
+    "day_ahead_prices": ["price_eur_mwh"],
+    "day_ahead_load_forecast": ["load_mw"],
+    "total_load": ["load_mw"],
+    "generation_by_type": GENERATION_COLUMNS,
+    "day_ahead_solar_wind": ["solar", "wind_offshore", "wind_onshore"],
+    "water_reservoirs": ["stored_mwh"],
+    "balancing_energy_prices": BALANCING_COLUMNS,
+    **{ds.table: list(ds.columns.values()) for ds in EDS_DATASETS.values()},
+}
+# Border tables: one row per (timestamp_utc, from_region, to_region), one DOUBLE column.
+BORDER_TABLES = {
+    "physical_flows": "flow_mw",
+    "scheduled_transmissions": "flow_mw",
+    "forecasted_transfer_capacities": "capacity_mw",
+}
+# Same schema twice: weather_forecast = archived model runs, weather_actuals = ERA5.
+WEATHER_TABLES = {"forecast": "weather_forecast", "actuals": "weather_actuals"}
+
+_REGION_FK = "VARCHAR     NOT NULL REFERENCES dim_region(region_code)"
+
+
+def _zone_table_sql(table: str, columns: list[str]) -> str:
+    cols = "".join(f"    {c:<26} DOUBLE,\n" for c in columns)
+    return f"""
+CREATE TABLE IF NOT EXISTS {table} (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        {_REGION_FK},
+{cols}    PRIMARY KEY (timestamp_utc, region)
+);"""
+
+
+def _border_table_sql(table: str, column: str) -> str:
+    return f"""
+CREATE TABLE IF NOT EXISTS {table} (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    from_region   {_REGION_FK},
+    to_region     {_REGION_FK},
+    {column:<13} DOUBLE,
+    PRIMARY KEY (timestamp_utc, from_region, to_region)
+);"""
+
+
+def _weather_table_sql(table: str) -> str:
+    return f"""
+CREATE TABLE IF NOT EXISTS {table} (
+    timestamp_utc    TIMESTAMPTZ NOT NULL,
+    region           {_REGION_FK},
+    point            VARCHAR     NOT NULL,
+    latitude         DOUBLE,
+    longitude        DOUBLE,
+    wind_speed_120m  DOUBLE,
+    wind_speed_10m   DOUBLE,
+    ssrd_wm2         DOUBLE,
+    temperature_2m   DOUBLE,
+    surface_pressure DOUBLE,
+    precipitation_mm DOUBLE,
+    PRIMARY KEY (timestamp_utc, region, point)
+);"""
+
+
+SCHEMA_SQL = f"""
+CREATE TABLE IF NOT EXISTS dim_region (
+    region_code   VARCHAR PRIMARY KEY,
+    eic_code      VARCHAR,
+    country       VARCHAR NOT NULL,
+    zone_name     VARCHAR
+);
+
+-- Any A44 series other than sequence 1, stored as published. DE_LU carries a
+-- second (15-minute) auction as sequence 2 alongside the day-ahead price.
+CREATE TABLE IF NOT EXISTS day_ahead_prices_other_sequences (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    region        {_REGION_FK},
+    sequence      INTEGER     NOT NULL,
+    price_eur_mwh DOUBLE,
+    PRIMARY KEY (timestamp_utc, region, sequence)
+);
+
+-- EU-wide daily series (TTF gas, EUA carbon): no region key.
+CREATE TABLE IF NOT EXISTS fuel_prices (
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    series        VARCHAR     NOT NULL,
+    price_eur     DOUBLE,
+    PRIMARY KEY (timestamp_utc, series)
+);
+""" + "".join(
+    [_zone_table_sql(t, c) for t, c in ZONE_TABLES.items()]
+    + [_border_table_sql(t, c) for t, c in BORDER_TABLES.items()]
+    + [_weather_table_sql(t) for t in WEATHER_TABLES.values()])
 
 # Every table that holds downloaded data (i.e. everything except the dim_region seed).
-DATA_TABLES = [
-    "day_ahead_prices", "day_ahead_prices_other_sequences",
-    "day_ahead_load_forecast", "total_load",
-    "generation_by_type", "day_ahead_solar_wind", "water_reservoirs",
-    "balancing_energy_prices",
-    "physical_flows", "scheduled_transmissions", "forecasted_transfer_capacities",
-] + list(WEATHER_TABLES.values()) + ["fuel_prices"] + [
-    ds.table for ds in EDS_DATASETS.values()]
+DATA_TABLES = [*ZONE_TABLES, "day_ahead_prices_other_sequences", *BORDER_TABLES,
+               *WEATHER_TABLES.values(), "fuel_prices"]
 
 
 # DuckDB sizes its threads and buffer pool from the host, not the container's limits.
@@ -260,9 +180,16 @@ def connect(db_path: Path | str) -> duckdb.DuckDBPyConnection:
 def create_database(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open (creating if needed) the DB, apply the schema, and seed dim_region."""
     con = connect(db_path)
+    apply_schema(con)
+    return con
+
+
+def apply_schema(con: duckdb.DuckDBPyConnection) -> None:
+    """Create every table a DB lacks (all CREATE IF NOT EXISTS) and seed dim_region.
+    Run once per process at its entry point (run.py's boot, the job CLIs, the Data
+    Manager), so a DB that predates a table gains it before anything writes."""
     con.execute(SCHEMA_SQL)
     seed_regions(con)
-    return con
 
 
 def seed_regions(con: duckdb.DuckDBPyConnection) -> None:
@@ -275,7 +202,6 @@ def seed_regions(con: duckdb.DuckDBPyConnection) -> None:
 
 def empty_database(con: duckdb.DuckDBPyConnection) -> None:
     """Delete all downloaded rows but keep the schema and the region seed."""
-    con.execute(SCHEMA_SQL)  # DBs that predate newer tables (all CREATE IF NOT EXISTS)
     for table in DATA_TABLES:
         con.execute(f"DELETE FROM {table};")
     print(f"Emptied {len(DATA_TABLES)} data table(s).")
@@ -338,10 +264,11 @@ def _norm_solar_wind(df: pd.DataFrame) -> pd.DataFrame:
         elif "solar" in low:
             col_map[col] = "solar"
     df = df.rename(columns=col_map)
-    for col in ("solar", "wind_offshore", "wind_onshore"):
+    cols = ZONE_TABLES["day_ahead_solar_wind"]
+    for col in cols:
         if col not in df.columns:
             df[col] = None
-    return df[["timestamp_utc", "region", "solar", "wind_offshore", "wind_onshore"]]
+    return df[_META + cols]
 
 
 def _norm_prices(df: pd.DataFrame) -> pd.DataFrame:
@@ -360,9 +287,6 @@ def _norm_other_sequences(df: pd.DataFrame) -> pd.DataFrame:
                    value_name="price_eur_mwh").dropna(subset=["price_eur_mwh"])
     long["sequence"] = long["sequence"].map(cols)
     return long[_META + ["sequence", "price_eur_mwh"]]
-
-
-BALANCING_COLUMNS = ["afrr_up_eur_mwh", "afrr_down_eur_mwh", "mfrr_up_eur_mwh", "mfrr_down_eur_mwh"]
 
 
 def _norm_balancing(df: pd.DataFrame) -> pd.DataFrame:
@@ -446,7 +370,6 @@ def add_entsoe_reports(con: duckdb.DuckDBPyConnection,
     overwrite=True replaces stored values with the downloaded ones — needed to
     repair rows ingested before the A03 parser fix (2026-09-22), which the
     default fill-missing upsert would keep."""
-    con.execute(SCHEMA_SQL)  # DBs that predate newer report tables
     if reports is None:
         if config is None:
             raise ValueError("Provide either a ReportConfig or a pre-downloaded reports dict.")
@@ -486,30 +409,38 @@ def replace_day_ahead_prices(con: duckdb.DuckDBPyConnection, fresh: pd.DataFrame
     days it covers: rows the source does not publish are deleted, the rest upserted
     with overwrite. Days absent from `fresh` (a failed chunk) are never touched.
     The repair for DBs ingested before sequences were kept apart (2026-09-24)."""
-    con.execute(SCHEMA_SQL)  # DBs that predate day_ahead_prices_other_sequences
     con.execute("SET TimeZone = 'UTC'")
     for zone, df in fresh.groupby("region"):
         con.execute("BEGIN")  # delete + re-insert land together or not at all
-        # What the source publishes, split exactly as the ingest splits it.
-        for table, keep, keys in (
-            ("day_ahead_prices", _norm_prices(df), "timestamp_utc"),
-            ("day_ahead_prices_other_sequences", _norm_other_sequences(df), "timestamp_utc, sequence"),
-        ):
-            con.register("_days", pd.DataFrame({"d": pd.to_datetime(df["timestamp_utc"], utc=True)
-                                                .dt.floor("D").unique()}))
-            con.register("_keep", keep if not keep.empty else
-                         pd.DataFrame(columns=["timestamp_utc", "sequence"]).astype(
-                             {"timestamp_utc": "datetime64[ns, UTC]", "sequence": "int64"}))
-            n = con.execute(f"""
-                DELETE FROM {table}
-                WHERE region = ?
-                  AND date_trunc('day', timestamp_utc) IN (SELECT d FROM _days)
-                  AND ({keys}) NOT IN (SELECT {keys} FROM _keep)""", [zone]).fetchone()[0]
-            con.unregister("_days")
-            con.unregister("_keep")
-            LOG.debug("%s %s: removed %s rows the source does not publish", zone, table, f"{n:,}")
-        add_entsoe_reports(con, reports={"day_ahead_prices": df}, overwrite=True)
-        con.execute("COMMIT")
+        try:
+            _replace_zone_prices(con, zone, df)
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+
+def _replace_zone_prices(con: duckdb.DuckDBPyConnection, zone: str, df: pd.DataFrame) -> None:
+    """One zone of replace_day_ahead_prices, inside the caller's transaction."""
+    # What the source publishes, split exactly as the ingest splits it.
+    for table, keep, keys in (
+        ("day_ahead_prices", _norm_prices(df), "timestamp_utc"),
+        ("day_ahead_prices_other_sequences", _norm_other_sequences(df), "timestamp_utc, sequence"),
+    ):
+        con.register("_days", pd.DataFrame({"d": pd.to_datetime(df["timestamp_utc"], utc=True)
+                                            .dt.floor("D").unique()}))
+        con.register("_keep", keep if not keep.empty else
+                     pd.DataFrame(columns=["timestamp_utc", "sequence"]).astype(
+                         {"timestamp_utc": "datetime64[ns, UTC]", "sequence": "int64"}))
+        n = con.execute(f"""
+            DELETE FROM {table}
+            WHERE region = ?
+              AND date_trunc('day', timestamp_utc) IN (SELECT d FROM _days)
+              AND ({keys}) NOT IN (SELECT {keys} FROM _keep)""", [zone]).fetchone()[0]
+        con.unregister("_days")
+        con.unregister("_keep")
+        LOG.debug("%s %s: removed %s rows the source does not publish", zone, table, f"{n:,}")
+    add_entsoe_reports(con, reports={"day_ahead_prices": df}, overwrite=True)
 
 
 def add_weather(con: duckdb.DuckDBPyConnection,
@@ -539,7 +470,6 @@ def add_fuel_prices(con: duckdb.DuckDBPyConnection,
                     series: list[str] | None = None) -> int:
     """Download daily fuel/carbon prices from Yahoo Finance (or use a
     pre-downloaded `fuel_df`) and insert them. `end_date` is exclusive."""
-    con.execute(FUEL_TABLE_SQL)  # DBs created before the fuel schema
     if fuel_df is None:
         if start_date is None or end_date is None:
             raise ValueError("Provide start_date/end_date or a pre-downloaded fuel_df.")
@@ -559,7 +489,6 @@ def add_energinet(con: duckdb.DuckDBPyConnection,
     """Download Energinet balancing datasets (or use pre-downloaded `frames`,
     {dataset name: tidy DataFrame}) and insert each into its own table.
     `end_date` is exclusive."""
-    con.execute(SCHEMA_SQL)  # DBs that predate the Energinet tables
     if frames is None:
         if start_date is None or end_date is None:
             raise ValueError("Provide start_date/end_date or pre-downloaded frames.")
@@ -572,32 +501,3 @@ def add_energinet(con: duckdb.DuckDBPyConnection,
         LOG.debug("%-32s +%s rows", table, f"{added:,}")
         total += added
     return total
-
-
-def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
-    """Row count per table (dim_region + data tables), and print a summary."""
-    con.execute(SCHEMA_SQL)  # DBs that predate newer tables
-    counts = {}
-    print("\n── Database summary ──")
-    for table in ["dim_region"] + DATA_TABLES:
-        n = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        counts[table] = n
-        print(f"  {table:32s} {n:>12,} rows")
-    return counts
-
-
-def build_database(db_path: Path | str, entsoe_config: ReportConfig,
-                   weather_start: str, weather_end: str) -> None:
-    """Create the DB and populate it from both download sources in one call."""
-    print(f"Database: {db_path}")
-    con = create_database(db_path)
-    print("\nENTSOE reports:")
-    add_entsoe_reports(con, entsoe_config)
-    print("\nWeather (forecast):")
-    add_weather(con, weather_start, weather_end, source="forecast")
-    print("\nWeather (actuals):")
-    add_weather(con, weather_start, weather_end, source="actuals")
-    print("\nFuel & carbon prices:")
-    add_fuel_prices(con, weather_start, weather_end)
-    table_counts(con)
-    con.close()
