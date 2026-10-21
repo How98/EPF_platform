@@ -142,21 +142,21 @@ backtests, where history is complete).
 | `view.flow_neighbors` | no GB | Viking Link is only live from Dec 2023. | thesis |
 | `view.sched_neighbors` | DK2, DE_LU | NL/NO2 dropped: > 50 % null publication gaps. | thesis |
 | `view.ntc_neighbors` | none | DK1 NTC coverage ~24 %. | thesis |
-| `view.price_zones` | off | Lagged neighbour prices measured 2026-09-24: no gain for LEAR (MAE −0.2 %, DM p 0.83); left out (Guillermo's call). Enabling also needs `price_columns_to_lag` + `actuals_lagged_only: "price_eur_mwh_*"`. | 2026-09-24 |
+| `view.price_zones` | off | Lagged neighbour prices measured 2026-09-24: no gain for LEAR (MAE −0.2 %, DM p 0.83); left out (Guillermo's call). Enabling also needs the columns in `lag_pools.price` + `actuals_lagged_only: "price_eur_mwh_*"`. | 2026-09-24 |
 | `view.wx_fc_fallback_actuals` | true | Before ~2022 there is no archived weather forecast; `wx_fc_*` takes the ERA5 value as a "perfect forecast" proxy so training can start 2020. Supersedes the earlier no-fallback choice. | user decision 2026-07-10 |
 | `start` | 2021-01-01 | Needs ENTSO-E + weather actuals from 2020 in the DB; rows before real coverage die at the no-NaN gate. In practice the EUA series (~2021-10) caps the start. | thesis |
 | `end` | unset | The daily rebuild must reach the unpriced future hours of the spine; a pinned date truncates them and the operational forecast has nothing to predict. | §11.5 |
-| `price_lags_h` | 24, 48, 72, 168 | The standard LEAR lag set. Tomorrow's T−24h is today's price, cleared at yesterday's auction, so 24 is admissible. | thesis |
-| `load_lags_h`, `gen_lags_h` | 48, 168 | Realised actuals: tomorrow's T−24h is today, still publishing when the job fires; 48 is the first fully settled lag. | thesis |
-| `flow_lags_h` | 72 | ENTSO-E publishes physical flows ~36–48 h late (measured 2026-09-20: dense only through 09-18 23:00). 72 survives the delay plus a weekend. Keep a single lag: adding 48 back reintroduces a NaN column at the trailing edge. | 2026-09-20 |
-| `exogenous_lags_h` | 24, 48, 168 | Lago §4.2 D−1/D−7, extended with D−2. | thesis |
-| `res_lags_h` | 48, 168 | TSOs may publish wind/solar forecasts until 18:00 CET on d−1 (EU 543/2013), six hours after the gate, and Energinet uses the slack: on 2026-09-21 09:30 UTC there was no DK1 forecast for 09-22 at all. lag 24 is still incomplete at run time. | 2026-09-21 |
-| `exog_columns_to_lag` | DK1, DE_LU, NO2 load forecasts | The strongest neighbours only; lagging the weaker ones adds noise. | thesis |
+| `lag_pools.price.lags_h` | 24, 48, 72, 168 | The standard LEAR lag set. Tomorrow's T−24h is today's price, cleared at yesterday's auction, so 24 is admissible. | thesis |
+| `lag_pools.load.lags_h`, `lag_pools.gen.lags_h` | 48, 168 | Realised actuals: tomorrow's T−24h is today, still publishing when the job fires; 48 is the first fully settled lag. | thesis |
+| `lag_pools.flow.lags_h` | 72 | ENTSO-E publishes physical flows ~36–48 h late (measured 2026-09-20: dense only through 09-18 23:00). 72 survives the delay plus a weekend. Keep a single lag: adding 48 back reintroduces a NaN column at the trailing edge. | 2026-09-20 |
+| `lag_pools.exog.lags_h` | 24, 48, 168 | Lago §4.2 D−1/D−7, extended with D−2. | thesis |
+| `lag_pools.res.lags_h` | 48, 168 | TSOs may publish wind/solar forecasts until 18:00 CET on d−1 (EU 543/2013), six hours after the gate, and Energinet uses the slack: on 2026-09-21 09:30 UTC there was no DK1 forecast for 09-22 at all. lag 24 is still incomplete at run time. | 2026-09-21 |
+| `lag_pools.exog.columns` | DK1, DE_LU, NO2 load forecasts | The strongest neighbours only; lagging the weaker ones adds noise. | thesis |
 | `wx_act_*` not lagged | — | ERA5 (Open-Meteo archive) runs ~5 days behind real time: its lags are NaN for the newest days. It stays in `actuals_lagged_only` as a leakage guard and feeds the pre-2022 fallback. | thesis |
 | `fuel_*` lags | 24, 48, 168 | Lagged-only: a trading day's close settles after the gate. lag 24 is a ~half-day-optimistic proxy for "yesterday's settle"; drop to [48, 168] if strict admissibility matters. Kept for wx_act parity. | ponytail note |
-| `future_known_res_forecasts` | [] | TSO RES forecasts publish after the gate, so every tomorrow row lacked them and the no-NaN gate dropped the whole day. Tomorrow's wind and solar enter through `wx_fc_*`. `rf_*` in `actuals_lagged_only` fails the build if they are put back at-hour. | Guillermo, option A, 2026-09-21 |
-| `res_columns_to_lag` | DK1 + DE_LU | The six columns lagged before; the DK2/NL/SE3 ones were only ever at-hour, so they left with option A. | 2026-09-21 |
-| `future_known_cross_border` | [] | Scheduled flows / NTC: publication gaps wipe out training rows at the no-NaN gate. | thesis |
-| `gen_columns_to_lag` | per zone | DK1: the volume sources that move price. DE_LU: volume + marginal-cost types (gas/coal, nuclear pre-2023). NO2: hydro reservoir drives export pressure into DK1. Structural near-zeros and sparse columns pruned (Lago §4.2). | thesis |
+| `future_known`: no `rf_*` | — | TSO RES forecasts publish after the gate, so every tomorrow row lacked them and the no-NaN gate dropped the whole day. Tomorrow's wind and solar enter through `wx_fc_*`. `rf_*` in `actuals_lagged_only` fails the build if they are put back at-hour. | Guillermo, option A, 2026-09-21 |
+| `lag_pools.res.columns` | DK1 + DE_LU | The six columns lagged before; the DK2/NL/SE3 ones were only ever at-hour, so they left with option A. | 2026-09-21 |
+| `future_known`: no cross-border | — | Scheduled flows / NTC: publication gaps wipe out training rows at the no-NaN gate. | thesis |
+| `lag_pools.gen.columns` | per zone | DK1: the volume sources that move price. DE_LU: volume + marginal-cost types (gas/coal, nuclear pre-2023). NO2: hydro reservoir drives export pressure into DK1. Structural near-zeros and sparse columns pruned (Lago §4.2). | thesis |
 | `fill_strategies` | ffill ≤ 168 h | Multi-week publication gaps are never fabricated (Lago §3.4). Fills bridge interior gaps only. | thesis |
 | `fuel_*` `trailing_hours` | 96 | The only series allowed past its last real value: a settlement price is a step function (Friday's close prevails all weekend). 96 h covers a Monday run before Monday's close reaching Tuesday off Friday's settle (95 h). A holiday Monday needs 120: raise it if the freshness report names `fuel_*` over a long closure. | 2026-09-15 |

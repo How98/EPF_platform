@@ -47,6 +47,13 @@ class FillRule:
 
 
 @dataclass(frozen=True)
+class LagPool:
+    """Columns lagged by the same hours: a row at t carries their value at t - h."""
+    lags_h: tuple[int, ...]
+    columns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FeatureConfig:
     """
     Frozen view of a per-region config (configs/<region>_features.yaml).
@@ -62,26 +69,12 @@ class FeatureConfig:
     end: str | None          # None = open-ended (daily rebuilds; see load_feature_frame)
     output_path: Path
 
-    price_lags_h: tuple[int, ...]
-    load_lags_h: tuple[int, ...]
-    gen_lags_h: tuple[int, ...]
-    flow_lags_h: tuple[int, ...]
-
-    future_known_load_forecasts: tuple[str, ...]
-    future_known_res_forecasts: tuple[str, ...]
-    future_known_cross_border: tuple[str, ...]
-    future_known_weather: tuple[str, ...]
-
+    # Lagged features, pool by pool in artifact column order (Lago et al. 2021 §4.2).
+    lag_pools: Mapping[str, LagPool]
+    # Read at the forecast hour: published before the day-ahead gate.
+    future_known: tuple[str, ...]
+    # Leakage guard: may only enter the artifact lagged.
     actuals_lagged_only: tuple[str, ...]
-    load_columns_to_lag: tuple[str, ...]
-    gen_columns_to_lag: tuple[str, ...]
-    flow_columns_to_lag: tuple[str, ...]
-    price_columns_to_lag: tuple[str, ...]
-    exogenous_lags_h: tuple[int, ...]
-    exog_columns_to_lag: tuple[str, ...]
-    res_lags_h: tuple[int, ...]
-    res_columns_to_lag: tuple[str, ...]
-
     calendar_passthrough: tuple[str, ...]
 
     fill_strategies: Mapping[str, FillRule]
@@ -95,18 +88,18 @@ class FeatureConfig:
         def _t(key: str) -> tuple:
             return tuple(raw.get(key, []) or [])
 
-        # Parse fill_strategies into typed FillRule objects keyed on
-        # the glob pattern. Frozen mapping via dict literal is fine
-        # because dataclass is frozen (no rebinding) — Python doesn't
-        # require the inner dict to be hashable.
-        fills_raw = raw.get("fill_strategies", {}) or {}
         fills = {
             pattern: FillRule(
                 method=spec["method"],
                 max_consecutive_hours=int(spec["max_consecutive_hours"]),
                 trailing_hours=int(spec.get("trailing_hours", 0)),
             )
-            for pattern, spec in fills_raw.items()
+            for pattern, spec in (raw.get("fill_strategies") or {}).items()
+        }
+        pools = {
+            name: LagPool(lags_h=tuple(int(h) for h in pool["lags_h"]),
+                          columns=tuple(pool.get("columns") or ()))
+            for name, pool in (raw.get("lag_pools") or {}).items()
         }
 
         region = raw["region"]
@@ -117,23 +110,9 @@ class FeatureConfig:
             end=raw.get("end"),
             output_path=Path(raw.get("output_path")
                              or f"data/features/features_{region.lower()}_hourly.parquet"),
-            price_lags_h=_t("price_lags_h"),
-            load_lags_h=_t("load_lags_h"),
-            gen_lags_h=_t("gen_lags_h"),
-            flow_lags_h=_t("flow_lags_h"),
-            future_known_load_forecasts=_t("future_known_load_forecasts"),
-            future_known_res_forecasts=_t("future_known_res_forecasts"),
-            future_known_cross_border=_t("future_known_cross_border"),
-            future_known_weather=_t("future_known_weather"),
+            lag_pools=pools,
+            future_known=_t("future_known"),
             actuals_lagged_only=_t("actuals_lagged_only"),
-            load_columns_to_lag=_t("load_columns_to_lag"),
-            gen_columns_to_lag=_t("gen_columns_to_lag"),
-            flow_columns_to_lag=_t("flow_columns_to_lag"),
-            price_columns_to_lag=_t("price_columns_to_lag"),
-            exogenous_lags_h=_t("exogenous_lags_h"),
-            exog_columns_to_lag=_t("exog_columns_to_lag"),
-            res_lags_h=_t("res_lags_h"),
-            res_columns_to_lag=_t("res_columns_to_lag"),
             calendar_passthrough=_t("calendar_passthrough"),
             fill_strategies=fills,
         )
@@ -173,13 +152,7 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
     lags_df = build_lag_features(base_filled, lag_spec)
 
     # 4. Future-known passthrough (filled, no shift)
-    future_known_cols = (
-        list(cfg.future_known_load_forecasts)
-        + list(cfg.future_known_res_forecasts)
-        + list(cfg.future_known_cross_border)
-        + list(cfg.future_known_weather)
-    )
-    future_known_df = base_filled[future_known_cols].copy()
+    future_known_df = base_filled[list(cfg.future_known)].copy()
 
     # 5. Calendar passthrough
     calendar_df = base_filled[list(cfg.calendar_passthrough)].copy()
@@ -239,100 +212,53 @@ def build_feature_frame(cfg: FeatureConfig, spec: "ViewSpec", # type: ignore
     return out
 
 
-_COLUMN_LIST_FIELDS = (
-    "future_known_load_forecasts", "future_known_res_forecasts",
-    "future_known_cross_border", "future_known_weather",
-    "actuals_lagged_only", "load_columns_to_lag", "gen_columns_to_lag",
-    "flow_columns_to_lag", "price_columns_to_lag", "exog_columns_to_lag",
-    "res_columns_to_lag",
-)
-
-
 def expand_column_globs(cfg: FeatureConfig, columns: "pd.Index") -> FeatureConfig:
-    """Expand fnmatch patterns in the column-list fields against the view's
-    columns (sorted, deduplicated). A pattern matching nothing fails fast —
-    it means the view and the config disagree."""
+    """Expand fnmatch patterns in the column lists against the view's columns
+    (sorted, deduplicated; a list without patterns passes through untouched). A
+    pattern matching nothing fails fast — the view and the config disagree."""
     def _is_pattern(entry: str) -> bool:
         return any(ch in entry for ch in "*?[")
 
-    updates: dict[str, tuple[str, ...]] = {}
-    for field in _COLUMN_LIST_FIELDS:
-        entries = getattr(cfg, field)
+    def expand(entries: tuple[str, ...], where: str) -> tuple[str, ...]:
         if not any(_is_pattern(e) for e in entries):
-            continue
+            return entries
         expanded: list[str] = []
         for entry in entries:
             matches = sorted(fnmatch.filter(columns, entry)) if _is_pattern(entry) else [entry]
             if not matches:
-                raise KeyError(
-                    f"{field}: pattern {entry!r} matched no view column.")
+                raise KeyError(f"{where}: pattern {entry!r} matched no view column.")
             expanded.extend(m for m in matches if m not in expanded)
-        updates[field] = tuple(expanded)
-    return replace(cfg, **updates) if updates else cfg
+        return tuple(expanded)
+
+    return replace(
+        cfg,
+        lag_pools={name: replace(pool, columns=expand(pool.columns, f"lag_pools.{name}"))
+                   for name, pool in cfg.lag_pools.items()},
+        future_known=expand(cfg.future_known, "future_known"),
+        actuals_lagged_only=expand(cfg.actuals_lagged_only, "actuals_lagged_only"),
+    )
 
 
 def assemble_lag_spec(cfg: FeatureConfig) -> dict[str, tuple[int, ...]]:
-    """
-    Map column -> lag-hours tuple. Three actuals pools (load, generation,
-    flows) carry the lagged-only EPF tradition (Lago et al. 2021 §4.2).
-    Three exogenous pools (DK1, DE-LU, NO2 future-known forecasts) add
-    the parameter-rich LEAR exogenous lag block (Lago §4.2 — D-1/D-7;
-    extended to include D-2 per Ziel & Weron 2018 §3).
-    """
-    spec: dict[str, tuple[int, ...]] = {cfg.target_col: cfg.price_lags_h}
-
-    # Actuals (lagged-only — no leakage)
-    for col in cfg.load_columns_to_lag:
-        spec[col] = cfg.load_lags_h
-    for col in cfg.gen_columns_to_lag:
-        spec[col] = cfg.gen_lags_h
-    for col in cfg.flow_columns_to_lag:
-        spec[col] = cfg.flow_lags_h
-    # Neighbour prices: realized in the same auction as the target, so they
-    # share its lag set (tomorrow's lag 24 is today's already-cleared price).
-    for col in cfg.price_columns_to_lag:
-        spec[col] = cfg.price_lags_h
-
-    # Future-known exogenous (also passed through at-hour; lagged)
-    for col in cfg.exog_columns_to_lag:
-        spec[col] = cfg.exogenous_lags_h
-
-    # RES forecasts: their own pool because they publish later than the rest of
-    # the exogenous block (see res_lags_h in the config), so its lags start later.
-    for col in cfg.res_columns_to_lag:
-        spec[col] = cfg.res_lags_h
-
+    """Map column -> lag-hours tuple, pool by pool. A column in two pools is an
+    error: which lags it gets would depend on pool order."""
+    spec: dict[str, tuple[int, ...]] = {}
+    for name, pool in cfg.lag_pools.items():
+        for col in pool.columns:
+            if col in spec:
+                raise ValueError(f"{col!r} is in lag pool {name!r} and an earlier one.")
+            spec[col] = pool.lags_h
     return spec
 
 
 def _max_lag_hours(cfg: FeatureConfig) -> int:
-    pools = (
-        cfg.price_lags_h,
-        cfg.load_lags_h,
-        cfg.gen_lags_h,
-        cfg.flow_lags_h,
-        cfg.exogenous_lags_h,
-        cfg.res_lags_h,
-    )
-    return max((max(p) for p in pools if p), default=0)
+    return max((max(p.lags_h) for p in cfg.lag_pools.values() if p.lags_h), default=0)
 
 
 def _check_view_columns(base: pd.DataFrame, cfg: FeatureConfig) -> None:
     """Fail fast if the view is missing any column the config references."""
-    needed = (
-        [cfg.target_col]
-        + list(cfg.future_known_load_forecasts)
-        + list(cfg.future_known_res_forecasts)
-        + list(cfg.future_known_cross_border)
-        + list(cfg.future_known_weather)
-        + list(cfg.calendar_passthrough)
-        + list(cfg.load_columns_to_lag)
-        + list(cfg.gen_columns_to_lag)
-        + list(cfg.flow_columns_to_lag)
-        + list(cfg.price_columns_to_lag)
-        + list(cfg.exog_columns_to_lag)
-        + list(cfg.res_columns_to_lag)
-    )
+    needed = [cfg.target_col, *cfg.future_known, *cfg.calendar_passthrough,
+              *(c for pool in cfg.lag_pools.values() for c in pool.columns)]
     missing = sorted(set(needed) - set(base.columns))
     if missing:
         raise KeyError(

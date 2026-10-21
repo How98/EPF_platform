@@ -209,26 +209,29 @@ def test_dk1_config_parses():
     assert cfg.target_col == "price_eur_mwh"    # default kicks in
     assert cfg.output_path.name == "features_dk1_hourly.parquet"
     # every column the artifact references uses the region-neutral names
-    assert "load_actual_mw" in cfg.load_columns_to_lag
+    pools = cfg.lag_pools
+    assert "load_actual_mw" in pools["load"].columns
+    # the target is lagged, at the price lags
+    assert pools["price"].columns == ("price_eur_mwh",)
     # weather enters via globs: forecast at-hour + lagged, actuals lagged-only
-    assert "wx_fc_*" in cfg.future_known_weather
-    assert "wx_act_*" not in cfg.future_known_weather
-    assert "wx_fc_*" in cfg.exog_columns_to_lag
+    assert "wx_fc_*" in cfg.future_known
+    assert "wx_act_*" not in cfg.future_known
+    assert "wx_fc_*" in pools["exog"].columns
     # ERA5 actuals are lagged-only as a guard but never enter the feature set:
     # a ~5-day publication delay would NaN out the newest rows (see the config).
-    assert "wx_act_*" not in cfg.exog_columns_to_lag
+    assert not any("wx_act_*" in p.columns for p in pools.values())
     assert "wx_act_*" in cfg.actuals_lagged_only
     # fuel prices: lagged-only (in exog + leakage guard, never future-known)
-    assert "fuel_*" in cfg.exog_columns_to_lag
+    assert "fuel_*" in pools["exog"].columns
     assert "fuel_*" in cfg.actuals_lagged_only
-    assert "fuel_*" not in cfg.future_known_cross_border
+    assert "fuel_*" not in cfg.future_known
     # TSO wind/solar forecasts publish after the gate (until 18:00 CET on d-1),
     # so an operational run never has tomorrow's: never at-hour, lagged from 48h,
     # and guarded so putting them back at-hour fails the build.
-    assert cfg.future_known_res_forecasts == ()
-    assert min(cfg.res_lags_h) >= 48
+    assert not any(c.startswith("rf_") for c in cfg.future_known)
+    assert min(pools["res"].lags_h) >= 48
     assert "rf_*" in cfg.actuals_lagged_only
-    assert not any(c.startswith("rf_") for c in cfg.exog_columns_to_lag)
+    assert not any(c.startswith("rf_") for c in pools["exog"].columns)
 
 
 def test_flow_neighbors_default_derivation(tmp_path):

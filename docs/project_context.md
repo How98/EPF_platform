@@ -458,6 +458,13 @@ only the class's `predict` return type is new.
   `base.one_hot_inputs` is the per-row layout `dnn` and `lear` both build (prepared
   inputs checked identical). LEAR keeps its own per-hour fit: its hour array rides in
   `extras`, which the shared finite-row drop does not mask.
+- Feature config grouped (Guillermo, option B): `lag_pools: {name: {lags_h, columns}}`
+  replaces the seven `*_lags_h` / `*_columns_to_lag` pairs (the target is listed in
+  `price`), and one `future_known` list replaces the four `future_known_*` lists.
+  Pool order is artifact column order. A column in two pools now fails the build.
+  Checked on the dev DB: same columns, order, index and `forward_dropped`; identical
+  lag spec, warm-up and freshness report; values equal within DuckDB's run-to-run
+  float noise (~1e-11, which the old code shows against itself).
 
 ### 11.3 Operations — state (2026-10-17)
 
@@ -486,7 +493,7 @@ not read it.
   pipeline; then make the battery delivery-day TZ (`epf.battery.LOCAL_TZ`) and the
   app's display TZ (`shell.MARKET_TZ`) region-driven. DE_LU needs its control-area EIC
   for A84 and the price-sequence repair first (§4).
-- **Re-measure the decisions built on A03-bug symptoms:** `flow_lags_h: [72]`, option A
+- **Re-measure the decisions built on A03-bug symptoms:** `lag_pools.flow.lags_h: [72]`, option A
   (TSO RES forecasts lagged only), the coalesce-to-zero list (§12, 2026-09-22).
 - **Outlier gate for ENTSO-E source glitches** (e.g. NL load forecast 2022-03-09 reads
   17–29 GW vs ~10.5 GW).

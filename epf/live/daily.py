@@ -178,12 +178,7 @@ def freshness(config_path: Path = DEFAULT_CONFIG) -> list[tuple[str, object, obj
         view_cols = [r[0] for r in con.execute(f"DESCRIBE {view}").fetchall()]
         cfg = expand_column_globs(cfg, pd.Index(view_cols))
 
-        offsets: dict[str, int] = {}
-        for col in (list(cfg.future_known_load_forecasts)
-                    + list(cfg.future_known_res_forecasts)
-                    + list(cfg.future_known_cross_border)
-                    + list(cfg.future_known_weather)):
-            offsets[col] = 0
+        offsets: dict[str, int] = dict.fromkeys(cfg.future_known, 0)
         for col, lags in assemble_lag_spec(cfg).items():
             offsets[col] = min(offsets.get(col, min(lags)), min(lags))
         for col in offsets:
