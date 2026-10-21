@@ -6,13 +6,12 @@ import logging
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
 import pandas as pd
 
 from epf import DB_PATH
 from epf.data.database import WRITE_LOCK, insert_df
 from epf.data.forecasts import connect, has_table
-from epf.evaluation.runner import quantile_column
+from epf.evaluation.runner import PERCENTILE_COLUMNS
 from epf.live.paths import REGION
 
 LOG = logging.getLogger("imbalance_update")
@@ -22,11 +21,9 @@ LOG = logging.getLogger("imbalance_update")
 # 'served' = the fallback chain's choice, `source` naming the model behind it.
 # Realised prices are joined from imbalance_prices when needed, never stored here.
 LOG_TABLE = "fc.imbalance_forecasts"
-LEVELS = np.arange(1, 100) / 100
-QCOLS = [quantile_column(a) for a in LEVELS]
 LOG_VALUES = ["y_pred", "y_pred_mixmed", "y_pred_mean", "p_down", "p_at", "p_up",
               "spread_down_med", "spread_up_med", "spread_down_mean", "spread_up_mean",
-              *QCOLS]
+              *PERCENTILE_COLUMNS]
 LOG_COLUMNS = ["timestamp_utc", "region", "model", "issued_utc", "source", "status",
                "model_day", "trained_through", "pit_day", *LOG_VALUES]
 LOG_DDL = f"""CREATE TABLE IF NOT EXISTS {LOG_TABLE} (
@@ -38,7 +35,7 @@ LOG_DDL = f"""CREATE TABLE IF NOT EXISTS {LOG_TABLE} (
 
 # One PIT map (tau' per level) per model per day; see serve.pit_map.
 PIT_TABLE = "fc.imbalance_pit_map"
-TAU_COLS = [f"tau_{c}" for c in QCOLS]
+TAU_COLS = [f"tau_{c}" for c in PERCENTILE_COLUMNS]
 PIT_DDL = f"""CREATE TABLE IF NOT EXISTS {PIT_TABLE} (
     timestamp_utc TIMESTAMPTZ NOT NULL, region VARCHAR NOT NULL, model VARCHAR NOT NULL,
     n_days INTEGER, n_rows INTEGER,

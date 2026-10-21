@@ -31,13 +31,9 @@ import pandas as pd
 from epf.models.base import (BaseForecaster, Forecast, ModelConfig, register, run_search,
                              suggest_param, tail_split)
 from epf.models.param_store import season_of
+from epf.models.regimes import AT, DOWN, UP, regimes
 
 LOG = logging.getLogger(__name__)
-DOWN, AT, UP = 0, 1, 2
-
-
-def regimes(spread: np.ndarray, tol: float) -> np.ndarray:
-    return np.where(spread > tol, UP, np.where(spread < -tol, DOWN, AT))
 
 
 def _interp_rows(tau: np.ndarray, x: np.ndarray, Y: np.ndarray) -> np.ndarray:

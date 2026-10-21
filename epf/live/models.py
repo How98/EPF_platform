@@ -39,7 +39,7 @@ from epf.features.imbalance import splice_artifact, write_artifact
 from epf.live.paths import (ARTIFACT_CONFIGS, LIVE_DIR, PREDICTION, artifact_path, model_path,
                             tail_path)
 from epf.logs import setup_logging
-from epf.models.two_stage import AT, DOWN, UP, regimes
+from epf.models.regimes import regime_shares
 
 LOG = logging.getLogger("imbalance_live")
 
@@ -82,12 +82,14 @@ def fit(name: str, day: pd.Timestamp) -> dict:
     with open(tmp, "wb") as fh:
         pickle.dump((model, meta), fh)
     tmp.replace(model_path(name))
-    # Training-sample regime shares, for the server's drift check — a small
-    # JSON beside the model, so the server never reads the artifact or unpickles.
+    # Training-sample regime shares and the tol that defines them, for the server's
+    # drift check — a small JSON beside the model, so the server never reads the
+    # artifact or unpickles.
     p = cfg[MODEL]
-    r = regimes((df.loc[rows, target] - df.loc[rows, p["spot_col"]]).to_numpy(float), p.get("tol", 0.01))
+    tol = p.get("tol", 0.01)
+    spread = (df.loc[rows, target] - df.loc[rows, p["spot_col"]]).to_numpy(float)
     side = {"day": str(day), "trained_through": str(meta["trained_through"]), "n_rows": meta["n_rows"],
-            "shares": {k: float(np.mean(r == v)) for k, v in (("down", DOWN), ("at", AT), ("up", UP))}}
+            "tol": tol, "shares": regime_shares(spread, tol)}
     model_path(name).with_suffix(".json").write_text(json.dumps(side, indent=1))
     LOG.info("Fitted %s for %s: %d rows through %s in %.0f s", name, day.date(), meta["n_rows"],
              meta["trained_through"], time.monotonic() - t0)

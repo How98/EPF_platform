@@ -18,7 +18,7 @@ import torch
 
 from epf.models._nets import train_one
 from epf.models.base import (BaseForecaster, Forecast, InvariantScaler, ModelConfig,
-                             PreparedInputs, one_hot_calendar, register,
+                             PreparedInputs, one_hot_inputs, register,
                              resolve_device, split_continuous_vs_dummy)
 from epf.models.heads import DistributionalHead, PointHead
 
@@ -49,15 +49,7 @@ class DNNForecaster(BaseForecaster):
         feature_df: pd.DataFrame,
         config: ModelConfig,
     ) -> PreparedInputs:
-        """One-hot the calendar columns; the per-row layout LEAR also consumes."""
-        df_encoded = one_hot_calendar(feature_df, self._one_hot_cols())
-        X = df_encoded.drop(columns=[config.target_col])
-        return PreparedInputs(
-            X=X.to_numpy(dtype=np.float64),
-            y=df_encoded[config.target_col].to_numpy(dtype=np.float64),
-            index=df_encoded.index,
-            feature_names=list(X.columns),
-        )
+        return one_hot_inputs(feature_df, config.target_col, self._one_hot_cols())
 
     def _make_data(self, prep: PreparedInputs, split: int) -> tuple[np.ndarray, ...]:
         """Scalers fitted on the train rows: InvariantScaler on the continuous

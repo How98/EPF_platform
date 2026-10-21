@@ -239,6 +239,20 @@ def one_hot_calendar(df: pd.DataFrame, one_hot_cols: tuple[str, ...]) -> pd.Data
     )
 
 
+def one_hot_inputs(feature_df: pd.DataFrame, target_col: str,
+                   one_hot_cols: tuple[str, ...]) -> PreparedInputs:
+    """The per-row numeric layout dnn and LEAR consume: calendar one-hot over its
+    fixed domain, target split off as y."""
+    df = one_hot_calendar(feature_df, one_hot_cols)
+    X = df.drop(columns=[target_col])
+    return PreparedInputs(
+        X=X.to_numpy(dtype=np.float64),
+        y=df[target_col].to_numpy(dtype=np.float64),
+        index=df.index,
+        feature_names=list(X.columns),
+    )
+
+
 def split_continuous_vs_dummy(
     feature_names: list[str],
     one_hot_cols: tuple[str, ...],

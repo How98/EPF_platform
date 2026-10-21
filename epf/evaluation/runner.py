@@ -23,6 +23,12 @@ def quantile_column(level: float) -> str:
     return f"{QUANTILE_PREFIX}{round(level * 1000):03d}"
 
 
+# The 99-percentile grid (levels j/100) every stored forecast carries: the default
+# n_percentiles of ddnn and two_stage, and the columns of the forecasts database.
+PERCENTILES = np.arange(1, 100) / 100
+PERCENTILE_COLUMNS = [quantile_column(level) for level in PERCENTILES]
+
+
 def quantile_levels(df: pd.DataFrame) -> np.ndarray:
     """Sorted quantile levels carried by a forecasts frame ([] if it has none)."""
     levels = [

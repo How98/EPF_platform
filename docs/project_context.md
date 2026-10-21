@@ -450,6 +450,14 @@ only the class's `predict` return type is new.
 - Operational runs no longer rewrite metadata.yaml: `run_from_config` adds the region,
   and the artifact's `forward_dropped` was already in it (pandas keeps attrs through
   parquet); `ingest_run` reads `forward_dropped`.
+- One copy of each shared rule: the regime rule lives in `epf/models/regimes.py`
+  (numpy only), used by two_stage, the live fit's training shares and the drift
+  check, which now reads `tol` from the fit's JSON instead of its own constant.
+  The stored 99-percentile grid is `runner.PERCENTILES` / `PERCENTILE_COLUMNS`, used
+  by the forecasts database, the live tables, serve and drift.
+  `base.one_hot_inputs` is the per-row layout `dnn` and `lear` both build (prepared
+  inputs checked identical). LEAR keeps its own per-hour fit: its hour array rides in
+  `extras`, which the shared finite-row drop does not mask.
 
 ### 11.3 Operations — state (2026-10-17)
 

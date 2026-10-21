@@ -95,7 +95,9 @@ never resident). `scripts/imbalance_update.py` / `imbalance_live.py` are CLI shi
   atomic pickle replace, a failed fit leaves yesterday's model serving; also at boot when
   models are missing/stale and after each quarter while a fit keeps failing. LightGBM
   threads capped by `EPF_IMBALANCE_THREADS` (default 4; container `cpu_count` is the
-  host's). Writes `<model>.json` with training-sample regime shares for the drift check.
+  host's). Writes `<model>.json` with training-sample regime shares and the `tol` that
+  defines them, for the drift check (which applies the same rule, `epf.models.regimes`;
+  a record without `tol` counts as no record).
 - **Tables (forecasts DB):** `fc.imbalance_forecasts` (rows `e2`, `e1`, `served`;
   fill-missing upsert → first issue kept; realised price joined, never stored;
   seeded with the backtests as status `backtest` via `--seed-backtest`),

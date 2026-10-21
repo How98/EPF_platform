@@ -14,22 +14,24 @@ import pandas as pd
 
 from epf.evaluation.recalibration import pit_values
 from epf.live.paths import ARTIFACT_CONFIGS, LIVE_DIR, REGION
-from epf.live.tables import DRIFT_TABLE, LOG_TABLE, QCOLS, memo_row
+from epf.evaluation.runner import PERCENTILE_COLUMNS
+from epf.live.tables import DRIFT_TABLE, LOG_TABLE, memo_row
+from epf.models.regimes import regime_shares
 
 LOG = logging.getLogger("imbalance_update")
 
 DRIFT_DAYS, DRIFT_SHARE_PP, DRIFT_MAE_RATIO = 7, 10.0, 1.25
 # The backtest's served MAE; tests/test_imbalance_update.py pins it to the run's metrics.
 DRIFT_REF = {"mae": 42.85, "pit_cov_50": 0.50, "pit_cov_90": 0.90}
-DRIFT_TOL = 0.01            # EUR/MWh, as two_stage's `tol`: |price - spot| <= tol is "at"
 
 
-def regime_drift(spread: np.ndarray, train: dict[str, float]) -> tuple[dict, list[str]]:
-    """Regime shares of `spread` (price - spot) vs the training shares -> (fields, warnings)."""
+def regime_drift(spread: np.ndarray, train: dict[str, float],
+                 tol: float) -> tuple[dict, list[str]]:
+    """Regime shares of `spread` (price - spot) vs the training shares, under the
+    model's own `tol` -> (fields, warnings)."""
     if not len(spread):
         return {}, []
-    shares = {"down": np.mean(spread < -DRIFT_TOL), "at": np.mean(np.abs(spread) <= DRIFT_TOL),
-              "up": np.mean(spread > DRIFT_TOL)}
+    shares = regime_shares(spread, tol)
     diff = {k: 100 * (shares[k] - train[k]) for k in shares}
     fields = ({f"share_{k}": v for k, v in shares.items()} | {f"train_{k}": train[k] for k in shares}
               | {"max_share_diff_pp": max(abs(v) for v in diff.values())})
@@ -51,23 +53,23 @@ def served_quality(y: np.ndarray, y_pred: np.ndarray, Q: np.ndarray,
 
 
 def _drift_row(con, day: pd.Timestamp) -> dict | None:
-    side = LIVE_DIR / f"{next(iter(ARTIFACT_CONFIGS))}.json"
-    if not side.exists():
+    path = LIVE_DIR / f"{next(iter(ARTIFACT_CONFIGS))}.json"
+    side = json.loads(path.read_text()) if path.exists() else {}
+    if "tol" not in side:      # no record yet, or one from before fits recorded their tol
         return None
-    train = json.loads(side.read_text())["shares"]
     lo = day - pd.Timedelta(days=DRIFT_DAYS)
     spread = con.execute("""SELECT imbalance_price_eur_mwh - spot_price_eur_mwh FROM imbalance_prices
         WHERE region = ? AND timestamp_utc >= ? AND timestamp_utc < ?
           AND imbalance_price_eur_mwh IS NOT NULL AND spot_price_eur_mwh IS NOT NULL""",
         [REGION, lo, day]).fetchnumpy()
     spread = next(iter(spread.values())) if spread else np.array([])
-    served = con.execute(f"""SELECT p.imbalance_price_eur_mwh AS y, f.y_pred, {", ".join(f"f.{c}" for c in QCOLS)}
+    served = con.execute(f"""SELECT p.imbalance_price_eur_mwh AS y, f.y_pred, {", ".join(f"f.{c}" for c in PERCENTILE_COLUMNS)}
         FROM {LOG_TABLE} f JOIN imbalance_prices p ON p.timestamp_utc = f.timestamp_utc AND p.region = f.region
         WHERE f.region = ? AND f.model = 'served' AND f.source <> 'spot' AND f.timestamp_utc >= ? AND f.timestamp_utc < ?
           AND p.imbalance_price_eur_mwh IS NOT NULL ORDER BY f.timestamp_utc""", [REGION, lo, day]).df()
-    regime, warn_r = regime_drift(spread, train)
+    regime, warn_r = regime_drift(spread, side["shares"], side["tol"])
     quality, warn_q = served_quality(served["y"].to_numpy(float), served["y_pred"].to_numpy(float),
-                                     served[QCOLS].to_numpy(float), int(day.timestamp()) // 86400)
+                                     served[PERCENTILE_COLUMNS].to_numpy(float), int(day.timestamp()) // 86400)
     warn = warn_r + warn_q
     row = {"timestamp_utc": day, "region": REGION, "n_quarters": len(spread), **regime,
            "n_served": len(served), **quality,

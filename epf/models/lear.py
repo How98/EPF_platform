@@ -13,6 +13,7 @@ ConvergenceWarning is silenced in fit(), as in the reference implementation.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -21,7 +22,7 @@ from sklearn.linear_model import ElasticNetCV, Lasso, LassoLarsIC
 from sklearn.utils._testing import ignore_warnings
 
 from epf.models.base import (BaseForecaster, Forecast, InvariantScaler, ModelConfig,
-                             PreparedInputs, one_hot_calendar, register,
+                             PreparedInputs, one_hot_inputs, register,
                              split_continuous_vs_dummy)
 
 LOG = logging.getLogger(__name__)
@@ -60,32 +61,13 @@ class LEARForecaster(BaseForecaster):
         feature_df: pd.DataFrame,
         config: ModelConfig,
     ) -> PreparedInputs:
-        """
-        Reshape the shared artifact into LEAR's expected form:
-        """
-        target_col = config.target_col
-
-        # Per-hour split needs the integer hour column; keep a copy
+        """dnn's per-row layout plus the integer hour the per-hour split runs on (kept
+        aside, so it survives even if a config one-hots hour_of_day)."""
         if "hour_of_day" not in feature_df.columns:
             raise KeyError("LEAR requires the integer 'hour_of_day' column.")
-        hour_series = feature_df["hour_of_day"].astype(np.int8)
-
-        df_encoded = one_hot_calendar(feature_df, self._one_hot_cols())
-
-        # Split target / features
-        y = df_encoded[target_col].to_numpy(dtype=np.float64)
-        X = df_encoded.drop(columns=[target_col])
-
-        feature_names = list(X.columns)
-        X_arr = X.to_numpy(dtype=np.float64)
-
-        return PreparedInputs(
-            X=X_arr,
-            y=y,
-            index=df_encoded.index,        # reusable as a 1D index
-            feature_names=feature_names,
-            extras={"hour": hour_series.to_numpy()},
-        )
+        hours = feature_df["hour_of_day"].astype(np.int8).to_numpy()
+        return replace(one_hot_inputs(feature_df, config.target_col, self._one_hot_cols()),
+                       extras={"hour": hours})
 
     @ignore_warnings(category=ConvergenceWarning)
     def _fit_prepared(self, prep: PreparedInputs) -> "LEARForecaster":

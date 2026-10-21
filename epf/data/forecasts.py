@@ -24,13 +24,13 @@ import yaml
 from epf import DB_PATH
 from epf.data.database import WRITE_LOCK
 from epf.data.database import connect as db_connect
+from epf.evaluation.runner import PERCENTILE_COLUMNS
 
 LOG = logging.getLogger(__name__)
 
 DA_RUNS = "fc.da_forecast_runs"
 DA_FORECASTS = "fc.da_forecasts"
-QCOLS = [f"y_q{10 * i:03d}" for i in range(1, 100)]   # as evaluation.runner.quantile_column
-DA_VALUES = ["y_pred", "y_pred_base", "y_pred_mean", "y_naive", *QCOLS]
+DA_VALUES = ["y_pred", "y_pred_base", "y_pred_mean", "y_naive", *PERCENTILE_COLUMNS]
 DA_RUNS_DDL = f"""CREATE TABLE IF NOT EXISTS {DA_RUNS} (
     region VARCHAR NOT NULL, model VARCHAR NOT NULL, run_id VARCHAR NOT NULL,
     written_utc TIMESTAMPTZ, test_start TIMESTAMPTZ, test_end TIMESTAMPTZ,
