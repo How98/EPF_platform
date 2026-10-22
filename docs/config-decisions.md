@@ -80,6 +80,7 @@ each quarter (see evaluation_imbalance). Guillermo, 2026-09-29.
 | MPC horizon | rest of the local delivery day | Plans on the forecast for the next quarter and the DA spot after it, commits one quarter; SoC back to `soc0` at the day's end. Decided 2026-10-02 on the UTC day; moved to the local delivery day 2026-10-07, because the UTC day's last 4–8 quarters had no published spot before ~11 UTC (a look-ahead in the backtest). Live: option B, state carried in `battery_dispatch`. | Guillermo, 2026-10-02 / 10-07 |
 | `scenarios` | — | Runs at h = 15, state delay 30. E1: + mFRR activation lag 1; E2: + 1-minute real-time windows; E3 two-stage: quantile-grid run on E1, median-only on E2 (2026-10-05). 3a quantile grid on E2, 3b tuned per stage, 3c rolling recalibration (60 d) (2026-10-06). | battery doc |
 | `sweep` | η {0.85, 0.90, 0.95} × cycles {1, 2} | The D6 sensitivity. | D6 |
+| no DA position | imbalance only (D3) | A DA schedule + capped imbalance deviations was backtested 2026-10-22 and beat imbalance-only in no variant; the code was reverted. | Guillermo, 2026-10-22 |
 
 ## operational
 
