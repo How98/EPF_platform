@@ -150,3 +150,28 @@ def test_retry_downloads_only_what_is_short_and_reforecasts_only_on_new_hours(mo
     assert not du.retry_missing(models=["lear"]) and len(ran) == 1
     monkeypatch.setattr(du, "rebuild_artifact", rebuild_dropping([]))
     assert du.retry_missing(models=["lear"]) and len(ran) == 2
+
+
+def test_a_hung_model_is_aborted_with_its_stack_and_the_chain_continues(monkeypatch, capfd, caplog):
+    import subprocess
+    import sys
+    from epf.live import daily as du
+
+    real_popen = subprocess.Popen
+    started, stored = [], []
+
+    def fake_popen(cmd, **kw):
+        name = cmd[cmd.index("--model") + 1]
+        started.append(name)
+        code = "import time; time.sleep(60)" if name == "ddnn" else "pass"
+        return real_popen([sys.executable, "-c", code], **kw)
+
+    monkeypatch.setattr(du, "MODEL_TIMEOUT_SEC", 1)
+    monkeypatch.setattr(du.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(du, "store_runs", lambda: stored.append(True))
+
+    du.run_models(["ddnn", "lear"], [])
+
+    assert started == ["ddnn", "lear"] and stored == [True]
+    assert "Current thread" in capfd.readouterr().err        # faulthandler's dump
+    assert "ddnn timed out" in caplog.text

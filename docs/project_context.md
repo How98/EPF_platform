@@ -1,6 +1,6 @@
 # Project Context — master_thesis
 
-_Last updated: 2026-10-19_
+_Last updated: 2026-10-22_
 
 Handoff document: what this project is, how it is structured, what binds, and what to
 do next. Sections 1–10 are durable reference. **Section 11 is the open work**, including
@@ -258,7 +258,9 @@ Cross-cutting:
 
 ## 10. Environment
 
-- Python 3.14 venv at `venv/`; CPU-only torch in `requirements.txt`.
+- Python 3.14 venv at `venv/`; CPU-only torch in `requirements.txt`, which pins
+  every package (transitive included) so a redeploy installs the tested set (§11.3,
+  2026-10-22). Local `venv/` is not pinned: test upgrades there, then re-pin.
 - `ENTSOE_API_TOKEN` in `.env` (rotate after the token-masking deploy — §11.3).
 - Railway env: `EPF_DB_PATH=/app/data/energy.duckdb`,
   `EPF_{FEATURES,RESULTS,OPERATIONAL}_DIR=/app/data/...`,
@@ -427,6 +429,24 @@ Decided not to do (Guillermo): rotate the ENTSO-E token (logs are private, maski
 deployed); alerts and volume backups (not on the Hobby plan); git history purge
 (private repo, history kept); repair `data/database/` (unused — the Railway volume is
 the live DB; the dev copy is the local working DB).
+
+**Incidents 2026-10-22.**
+- **Unpinned dependencies broke every DB write.** The 17:14 UTC redeploy of an
+  unchanged commit (new API key) resolved `duckdb` 1.5.6 → **2.0.0** (and pandas
+  3.0.6 → 3.1.0). DuckDB 2.0 refuses `con.register` while an earlier result is
+  unconsumed, and `insert_df` reads its row count with `.fetchone()`, so every
+  quarter failed (`ResourceInUseException`: no served row logged, no dispatch).
+  Fix: `requirements.txt` pins every package, transitive included, to the last good
+  build's set (10-19). Upgrading DuckDB to 2.x is a deliberate step: `.fetchone()`
+  followed by more work on the same connection occurs in ~13 places.
+- **ddnn hung silently in the 09:00 daily job.** LEAR finished 09:21; the ddnn
+  subprocess then used no CPU and never exited until the container stopped at 17:43.
+  `subprocess.run` had no timeout, so the daily thread blocked with no log line and
+  no retry. Cause unknown (the child logged nothing; it ran fine 10-20 and 10-21 on
+  the same build). Now each model subprocess has a 30-min timeout
+  (`daily.MODEL_TIMEOUT_SEC`; ddnn takes ~6 min); on expiry it gets SIGABRT with
+  `PYTHONFAULTHANDLER=1`, so its thread stacks reach the log, then the chain carries
+  on (`store_runs`, retry). **If it recurs, read that stack dump.**
 
 **To check after the 2026-10-17 deploy (future-known top-up fix):** an afternoon
 `Future-known top-up: … complete` log line, and the 22:00 UTC quarter served by `e2`.

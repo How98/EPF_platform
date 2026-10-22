@@ -21,6 +21,7 @@ import datetime as dt
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -51,6 +52,8 @@ from epf.logs import setup_logging
 LOG = logging.getLogger("daily_update")
 
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "dk1_features.yaml"
+# ddnn takes ~6 min; a hung child must not block the daily chain (and its retry).
+MODEL_TIMEOUT_SEC = 1800
 # The Energinet/balancing feeds are the imbalance job's (epf.live.quarter), not this one's.
 
 
@@ -346,12 +349,26 @@ def run_models(models: list[str], residual_models: list[str]) -> None:
         if name in residual_models:
             cmd.append("--residual")
         LOG.debug("Forecasting: %s", name)
-        proc = subprocess.run(cmd, cwd=PROJECT_ROOT)
-        if proc.returncode != 0:
+        proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT,
+                                env={**os.environ, "PYTHONFAULTHANDLER": "1"})
+        try:
+            code = proc.wait(timeout=MODEL_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            # SIGABRT first: faulthandler writes every thread's stack to the log,
+            # which is the only evidence of where a silent hang stopped.
+            proc.send_signal(signal.SIGABRT)
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            LOG.error("%s timed out after %d min (stack above); continuing with the "
+                      "remaining models.", name, MODEL_TIMEOUT_SEC // 60)
+            continue
+        if code != 0:
             # One model failing must not cost the others — a torch OOM should not
             # take down the LEAR forecast too.
-            LOG.error("%s exited %d; continuing with the remaining models.",
-                      name, proc.returncode)
+            LOG.error("%s exited %d; continuing with the remaining models.", name, code)
     store_runs()
 
 
