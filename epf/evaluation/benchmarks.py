@@ -8,7 +8,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from epf.models.base import ModelConfig, register
+from epf.models.base import Forecast, ModelConfig, register
 
 NAIVE_LAG_HOURS: int = 168  # one week; the canonical EPF naive benchmark
 
@@ -46,9 +46,8 @@ class NaiveLastWeekModel:
         self._target = y.copy()
         return self
 
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
-        """Naive forecasts for the index of `X` (only its index is used).
-        Returns an ndarray; the runner reattaches the index."""
+    def predict(self, X: pd.DataFrame) -> Forecast:
+        """Naive forecasts for the index of `X` (only its index is used)."""
         if self._target is None:
             raise RuntimeError(
                 "NaiveLastWeekModel.predict called before fit()."
@@ -58,7 +57,7 @@ class NaiveLastWeekModel:
                 f"NaiveLastWeekModel.predict expects DatetimeIndex on X; "
                 f"got {type(X.index).__name__}."
             )
-        return naive_last_week(self._target, X.index).to_numpy()
+        return Forecast(naive_last_week(self._target, X.index).to_numpy())
 
 
 class _ColumnBenchmark:
@@ -75,8 +74,8 @@ class _ColumnBenchmark:
     def column(self, X: pd.DataFrame) -> str:
         raise NotImplementedError
 
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
-        return X[self.column(X)].to_numpy(dtype=np.float64)
+    def predict(self, X: pd.DataFrame) -> Forecast:
+        return Forecast(X[self.column(X)].to_numpy(dtype=np.float64))
 
 
 @register("da_spot")

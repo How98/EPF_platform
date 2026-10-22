@@ -104,12 +104,12 @@ def test_fit_predict_scatter_to_per_row():
     model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
 
     X_test = df.iloc[15 * 24 : 19 * 24]        # 4 complete days
-    preds = model.predict(X_test)
-    assert preds.shape == (4 * 24,)
-    assert np.all(np.isfinite(preds))
+    f = model.predict(X_test)
+    assert f.y_pred.shape == (4 * 24,)
+    assert np.all(np.isfinite(f.y_pred))
     # Per-seed member predictions are exposed for the runner's ensemble columns.
-    assert set(model._last_member_preds) == {42}
-    assert model._last_member_preds[42].shape == (4 * 24,)
+    assert set(f.members) == {42}
+    assert f.members[42].shape == (4 * 24,)
 
 
 def test_incomplete_day_predicts_nan():
@@ -119,7 +119,7 @@ def test_incomplete_day_predicts_nan():
     model.fit(df.iloc[: 15 * 24], y.iloc[: 15 * 24])
 
     half_day = df.iloc[15 * 24 : 15 * 24 + 12]   # only 12 hours of a day
-    preds = model.predict(half_day)
+    preds = model.predict(half_day).y_pred
     assert preds.shape == (12,)
     assert np.all(np.isnan(preds))
 
@@ -151,7 +151,7 @@ def test_partial_day_interpolated_and_kept():
     block = df.iloc[16 * 24 : 17 * 24]
     block = block[block.index.hour != 21]
     assert len(block) == 23
-    preds = model.predict(block)
+    preds = model.predict(block).y_pred
     assert preds.shape == (23,)                 # scattered to the 23 real hours
     assert np.all(np.isfinite(preds))           # day kept + filled, not NaN-dropped
 
@@ -168,5 +168,5 @@ def test_mi_filter_trims_widened_features():
     assert model._selected_features is not None
     assert 10 < len(model._feature_schema) < 142
     assert sum(n.startswith("price_eur_mwh_lag_") for n in model._feature_schema) == 48
-    preds = model.predict(df.iloc[15 * 24 : 17 * 24])
+    preds = model.predict(df.iloc[15 * 24 : 17 * 24]).y_pred
     assert preds.shape == (2 * 24,) and np.all(np.isfinite(preds))

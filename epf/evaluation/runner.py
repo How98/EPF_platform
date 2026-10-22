@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 import numpy as np
 import pandas as pd
+from epf.models.base import Forecast
 from .benchmarks import naive_last_week
 from .metrics import all_metrics, crps_series
 from .splits import WalkForwardConfig, iterate_walk_forward
@@ -22,6 +23,12 @@ def quantile_column(level: float) -> str:
     return f"{QUANTILE_PREFIX}{round(level * 1000):03d}"
 
 
+# The 99-percentile grid (levels j/100) every stored forecast carries: the default
+# n_percentiles of ddnn and two_stage, and the columns of the forecasts database.
+PERCENTILES = np.arange(1, 100) / 100
+PERCENTILE_COLUMNS = [quantile_column(level) for level in PERCENTILES]
+
+
 def quantile_levels(df: pd.DataFrame) -> np.ndarray:
     """Sorted quantile levels carried by a forecasts frame ([] if it has none)."""
     levels = [
@@ -32,18 +39,15 @@ def quantile_levels(df: pd.DataFrame) -> np.ndarray:
     return np.array(sorted(levels), dtype=np.float64)
 
 
-def forecast_columns(model: Any) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Every extra column of the model's last `predict` (see ModelProtocol), in the
-    forecasts.parquet order, and the quantile levels ([] for a point model)."""
-    cols = {f"y_pred_seed_{seed}": p
-            for seed, p in (getattr(model, "_last_member_preds", None) or {}).items()}
-    quantiles = getattr(model, "_last_quantiles", None) or {}
-    levels = np.array(sorted(float(k) for k in quantiles), dtype=np.float64)
-    cols |= {quantile_column(level): quantiles[level] for level in levels}
-    for attr, col in (("_last_mean_pred", "y_pred_mean"), ("_last_base_pred", "y_pred_base")):
-        if (values := getattr(model, attr, None)) is not None:
-            cols[col] = values
-    return cols | (getattr(model, "_last_extra_cols", None) or {}), levels
+def forecast_columns(f: Forecast) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Every column of `f` beside y_pred, in the forecasts.parquet order, and the
+    quantile levels ([] for a point model)."""
+    cols = {f"y_pred_seed_{seed}": p for seed, p in f.members.items()}
+    levels = np.array(sorted(float(k) for k in f.quantiles), dtype=np.float64)
+    cols |= {quantile_column(level): f.quantiles[level] for level in levels}
+    if f.mean is not None:
+        cols["y_pred_mean"] = f.mean
+    return cols | dict(f.extra), levels
 
 
 def _quantile_matrix(df: pd.DataFrame, levels: np.ndarray) -> np.ndarray | None:
@@ -58,19 +62,9 @@ def _quantile_matrix(df: pd.DataFrame, levels: np.ndarray) -> np.ndarray | None:
 
 class ModelProtocol(Protocol):
     """The runner only ever calls `fit` and `predict`; seeding, tuning and input
-    reshaping all live inside the model. After `predict`, a model may expose extra
-    outputs for the rows it just predicted — all optional, read only by
-    `forecast_columns`:
-
-      _last_member_preds  {seed: array}   -> y_pred_seed_<seed>  (ensembles)
-      _last_quantiles     {level: array}  -> y_q<per-mille>      (distributional models;
-                          the attribute's presence marks one: orchestrate refuses residual-AR)
-      _last_mean_pred     array           -> y_pred_mean
-      _last_base_pred     array           -> y_pred_base  (residual-AR's uncorrected base)
-      _last_extra_cols    {column: array} -> as named     (two_stage's regime diagnostics)
-    """
+    reshaping all live inside the model."""
     def fit(self, X: pd.DataFrame, y: pd.Series) -> Any: ...
-    def predict(self, X: pd.DataFrame) -> np.ndarray: ...
+    def predict(self, X: pd.DataFrame) -> Forecast: ...
 
 
 @dataclass(frozen=True)
@@ -165,14 +159,15 @@ def run_evaluation(
             )
 
         model.fit(X_train, y_train)
-        y_pred = model.predict(X_test)
+        forecast = model.predict(X_test)
+        y_pred = forecast.y_pred
 
         # Naive predictions for this block - slice the global computation
         if benchmark is None:
             y_naive_block = naive_last_week(target_full, test_idx).to_numpy()
         else:
             benchmark.fit(X_train, y_train)
-            y_naive_block = np.asarray(benchmark.predict(X_test), dtype=np.float64)
+            y_naive_block = np.asarray(benchmark.predict(X_test).y_pred, dtype=np.float64)
 
         # Assemble block record - keep all test rows
         block_df = pd.DataFrame({
@@ -184,7 +179,7 @@ def run_evaluation(
         }, index=test_idx)
 
         # One concat: a 99-percentile grid inserted column-by-column fragments the frame.
-        extra_cols, block_levels = forecast_columns(model)
+        extra_cols, block_levels = forecast_columns(forecast)
         if extra_cols:
             block_df = pd.concat(
                 [block_df, pd.DataFrame(extra_cols, index=block_df.index)], axis=1)

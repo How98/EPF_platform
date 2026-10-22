@@ -10,7 +10,8 @@ import pandas as pd
 
 from epf.evaluation.recalibration import pit_tau, read_at_levels
 from epf.live.paths import ARTIFACT_CONFIGS, REGION
-from epf.live.tables import LEVELS, LOG_TABLE, PIT_TABLE, QCOLS, TAU_COLS, memo_row
+from epf.evaluation.runner import PERCENTILE_COLUMNS, PERCENTILES
+from epf.live.tables import LOG_TABLE, PIT_TABLE, TAU_COLS, memo_row
 
 LOG = logging.getLogger("imbalance_update")
 
@@ -53,12 +54,12 @@ def serve(pred: pd.DataFrame, spot: float | None) -> dict:
 def _pit_row(con, model: str, day: pd.Timestamp) -> dict | None:
     """The PIT map of (model, day) from the window before `day`; None when too short."""
     cal = con.execute(f"""SELECT f.timestamp_utc, p.imbalance_price_eur_mwh AS y,
-            {", ".join(f"f.{c}" for c in QCOLS)}
+            {", ".join(f"f.{c}" for c in PERCENTILE_COLUMNS)}
         FROM {LOG_TABLE} f JOIN imbalance_prices p
           ON p.timestamp_utc = f.timestamp_utc AND p.region = f.region
         WHERE f.region = ? AND f.model = ? AND f.status IN ('ok', 'backtest')
           AND f.timestamp_utc >= ? AND f.timestamp_utc < ?
-          AND p.imbalance_price_eur_mwh IS NOT NULL AND f.{QCOLS[0]} IS NOT NULL
+          AND p.imbalance_price_eur_mwh IS NOT NULL AND f.{PERCENTILE_COLUMNS[0]} IS NOT NULL
         ORDER BY f.timestamp_utc""",
         [REGION, model, day - pd.Timedelta(days=PIT_WINDOW_DAYS), day]).df()
     # .df() hands TIMESTAMPTZ back in the session time zone: count UTC days
@@ -67,7 +68,7 @@ def _pit_row(con, model: str, day: pd.Timestamp) -> dict | None:
         LOG.warning("PIT map %s %s: %d days of history (< %d); serving the raw grid.",
                     model, day.date(), n_days, PIT_MIN_DAYS)
         return None
-    tau = pit_tau(cal["y"].to_numpy(float), cal[QCOLS].to_numpy(float), LEVELS,
+    tau = pit_tau(cal["y"].to_numpy(float), cal[PERCENTILE_COLUMNS].to_numpy(float), PERCENTILES,
                   seed=int(day.timestamp()) // 86400)
     return {"timestamp_utc": day, "region": REGION, "model": model, "n_days": n_days,
             "n_rows": len(cal), **dict(zip(TAU_COLS, tau))}
@@ -87,6 +88,6 @@ def remap_served(con, served: dict, now: pd.Timestamp) -> dict:
     day = (now - DAY_ROLLOVER).floor("D")
     tau = pit_map(con, served["source"], day)
     if tau is not None:
-        Q = np.array([[served[c] for c in QCOLS]], dtype=float)
-        served = {**served, **dict(zip(QCOLS, read_at_levels(Q, LEVELS, tau)[0])), "pit_day": day}
+        Q = np.array([[served[c] for c in PERCENTILE_COLUMNS]], dtype=float)
+        served = {**served, **dict(zip(PERCENTILE_COLUMNS, read_at_levels(Q, PERCENTILES, tau)[0])), "pit_day": day}
     return served

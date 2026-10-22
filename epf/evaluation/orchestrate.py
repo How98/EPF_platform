@@ -6,6 +6,7 @@ harness, persist the run under results/."""
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -128,16 +129,6 @@ def instantiate_model(model_cfg: dict, full_cfg: dict) -> ModelProtocol:
     model: ModelProtocol = get_forecaster(name, cfg)
 
     if model_cfg.get("residual_correction", False):
-        # The corrector shifts the point forecast only; a distributional model's
-        # quantile grid would stay uncorrected, so CRPS/coverage would no longer
-        # describe the served forecast. Refuse rather than report inconsistent
-        # probabilistic metrics.
-        if hasattr(model, "_last_quantiles"):
-            raise ValueError(
-                f"residual_correction is not supported for the distributional "
-                f"model '{name}': the AR layer would correct the point forecast "
-                f"but not the predictive distribution."
-            )
         lags = tuple(model_cfg.get("residual_lags") or DEFAULT_LAGS)
         model = ResidualCorrector(model, lags=lags)
     return model
@@ -180,6 +171,10 @@ def run_from_config(cfg: dict, run_id: str | None = None) -> tuple[EvaluationRes
         random_seed=cfg["model"].get("random_seed", 42),
         benchmark=benchmark,
     )
+    # metadata.yaml carries the region beside the artifact's attrs (forward_dropped):
+    # the forecasts database files an operational run under it.
+    if region := cfg["artifact"].get("region"):
+        result = replace(result, info={**result.info, "region": region})
 
     out_dir = write_evaluation_result(
         result=result,

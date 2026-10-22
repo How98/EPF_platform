@@ -75,12 +75,12 @@ def test_fit_predict_returns_one_finite_value_per_row():
     df, y = _frame()
     model = DNNForecaster(_config())
     model.fit(df.iloc[:800], y.iloc[:800])
-    pred = model.predict(df.iloc[800:])
+    f = model.predict(df.iloc[800:])
 
-    assert pred.shape == (len(df) - 800,)
-    assert np.isfinite(pred).all()
+    assert f.y_pred.shape == (len(df) - 800,)
+    assert np.isfinite(f.y_pred).all()
     # ensemble members are kept for the runner's per-seed columns
-    assert sorted(model._last_member_preds) == [7, 42]
+    assert sorted(f.members) == [7, 42]
 
 
 def test_predict_before_fit_raises():

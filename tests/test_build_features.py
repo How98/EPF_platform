@@ -1,12 +1,16 @@
 """Glob expansion of config column lists — synthetic config, no DB, no network."""
 
+from dataclasses import replace
+
 import pandas as pd
 import pytest
 
 from epf.features.build_features import (
     FeatureConfig,
     FillRule,
+    LagPool,
     _apply_fill_strategies,
+    assemble_lag_spec,
     expand_column_globs,
 )
 
@@ -14,11 +18,14 @@ MINIMAL = """\
 region: DK1
 start: "2024-01-01T00:00:00Z"
 end: "2024-02-01T00:00:00Z"
-future_known_weather:
+future_known:
   - "wx_fc_*"
-exog_columns_to_lag:
-  - load_forecast_mw_dk1
-  - "wx_*"
+lag_pools:
+  exog:
+    lags_h: [24]
+    columns:
+      - load_forecast_mw_dk1
+      - "wx_*"
 actuals_lagged_only:
   - price_eur_mwh
 """
@@ -41,10 +48,10 @@ def cfg(tmp_path):
 
 def test_globs_expand_sorted_literals_kept(cfg):
     out = expand_column_globs(cfg, COLS)
-    assert out.future_known_weather == (
+    assert out.future_known == (
         "wx_fc_temperature_2m_dk1_p1", "wx_fc_temperature_2m_dk1_p2")
     # literal first, then the pattern's sorted matches (act before fc)
-    assert out.exog_columns_to_lag == (
+    assert out.lag_pools["exog"].columns == (
         "load_forecast_mw_dk1",
         "wx_act_temperature_2m_dk1_p1",
         "wx_fc_temperature_2m_dk1_p1",
@@ -53,8 +60,16 @@ def test_globs_expand_sorted_literals_kept(cfg):
     assert out.actuals_lagged_only == ("price_eur_mwh",)
 
 
+def test_a_column_in_two_lag_pools_fails(cfg):
+    """Which lags it would get would depend on pool order."""
+    two = replace(cfg, lag_pools={**cfg.lag_pools,
+                                  "res": LagPool(lags_h=(48,), columns=("load_forecast_mw_dk1",))})
+    with pytest.raises(ValueError, match="load_forecast_mw_dk1"):
+        assemble_lag_spec(two)
+
+
 def test_unmatched_pattern_fails_fast(cfg):
-    with pytest.raises(KeyError, match="wx_fc_"):
+    with pytest.raises(KeyError, match="matched no view column"):
         expand_column_globs(cfg, pd.Index(["load_forecast_mw_dk1"]))
 
 
@@ -136,7 +151,7 @@ def test_a_feed_missing_for_tomorrow_degrades_the_run_instead_of_blanking_it(tmp
     path = tmp_path / "cfg.yaml"
     path.write_text(
         'region: DK1\nstart: "2024-01-01T00:00:00Z"\n'
-        "future_known_load_forecasts: [load_forecast_mw_dk1, load_forecast_mw_de_lu]\n"
+        "future_known: [load_forecast_mw_dk1, load_forecast_mw_de_lu]\n"
         "calendar_passthrough: [hour]\n")
     cfg = FeatureConfig.from_yaml(path)
 

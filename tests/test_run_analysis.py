@@ -5,12 +5,8 @@ import numpy as np
 import pandas as pd
 
 from epf.evaluation.reports import EvaluationResult
-from epf.evaluation.run_analysis import (
-    align_results,
-    build_palette,
-    discover_runs,
-    label_runs,
-)
+from epf.evaluation.palette import palette_for
+from epf.evaluation.run_analysis import align_results, discover_runs, label_runs
 
 
 def _result(start: str, n: int, y_pred_offset: float = 1.0) -> EvaluationResult:
@@ -40,8 +36,8 @@ def test_label_runs_disambiguates_shared_leaf(tmp_path):
     assert set(labels) == {"a/dnn", "b/dnn", "lear"}
 
 
-def test_build_palette_pins_naive_grey_and_is_distinct():
-    pal = build_palette(["Naive", "dnn_ar", "lear_ar"])
+def test_palette_pins_naive_grey_and_is_distinct():
+    pal = palette_for(["Naive", "dnn_ar", "lear_ar"])
     assert pal["Naive"] == "#888888"
     assert pal["dnn_ar"] != pal["lear_ar"]
     assert "#888888" not in {pal["dnn_ar"], pal["lear_ar"]}

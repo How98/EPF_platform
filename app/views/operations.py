@@ -11,7 +11,7 @@ from epf import READONLY
 from epf.ui import DB_PATH, db_exists, run_query, table_columns, capture_output, live_log
 from epf.data.database import (
     create_database, delete_database, empty_database,
-    add_entsoe_reports, add_weather, add_fuel_prices, add_energinet, DATA_TABLES,
+    add_entsoe_reports, add_weather, add_fuel_prices, add_energinet, apply_schema, DATA_TABLES,
     connect as db_connect,
 )
 from epf.data.energinet import EDS_DATASETS, EDS_REGIONS, REQUEST_INTERVAL_SEC
@@ -30,6 +30,17 @@ if READONLY:
     st.info("Data management is disabled in this deployment. The database is "
             "refreshed automatically by the scheduled daily update.")
     st.stop()
+
+@st.cache_resource
+def _apply_schema_once() -> None:
+    """A DB that predates a table gains it before this page writes (create_database
+    applies the schema to a new one)."""
+    if db_exists():
+        with db_connect(DB_PATH) as con:
+            apply_schema(con)
+
+
+_apply_schema_once()
 
 ALL_REPORTS = list(ZONE_REPORTS) + list(BORDER_REPORTS)
 ZONES = list(ZONE_LABELS.values())

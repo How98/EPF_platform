@@ -1,6 +1,6 @@
 # Imbalance-Price Forecast + Battery — DK1
 
-_Last updated: 2026-10-17. Companion to `docs/project_context.md` (platform reference,
+_Last updated: 2026-10-22. Companion to `docs/project_context.md` (platform reference,
 refactor backlog §11.2, operations checklist §11.3). Literature source:
 `docs/imbalance-forecasting-recommendation.md`. Per-key config rationale:
 `docs/config-decisions.md`. Superseded session logs live in git history._
@@ -33,7 +33,9 @@ cleanup, the comment cleanup and the forecasts database (decision 5).
    `project_context.md` §11.2.
 4. T9 — README caveats: done (2026-10-17, README § Caveats). Not region-generic yet
    (battery and display TZ are Europe/Copenhagen).
-5. Later: CVaR / risk-aware dispatch (intervals now calibrated after the PIT remap);
+5. Two markets (DA schedule + imbalance, 2026-10-22, §4): backtested, no variant beats
+   imbalance-only → closed, battery stays imbalance-only, code reverted (§3 D7).
+6. Later: CVaR / risk-aware dispatch (intervals now calibrated after the PIT remap);
    revenue by regime; capacity-market revenue streams (D3 kept imbalance-only).
 
 ---
@@ -95,7 +97,9 @@ never resident). `scripts/imbalance_update.py` / `imbalance_live.py` are CLI shi
   atomic pickle replace, a failed fit leaves yesterday's model serving; also at boot when
   models are missing/stale and after each quarter while a fit keeps failing. LightGBM
   threads capped by `EPF_IMBALANCE_THREADS` (default 4; container `cpu_count` is the
-  host's). Writes `<model>.json` with training-sample regime shares for the drift check.
+  host's). Writes `<model>.json` with training-sample regime shares and the `tol` that
+  defines them, for the drift check (which applies the same rule, `epf.models.regimes`;
+  a record without `tol` counts as no record).
 - **Tables (forecasts DB):** `fc.imbalance_forecasts` (rows `e2`, `e1`, `served`;
   fill-missing upsert → first issue kept; realised price joined, never stored;
   seeded with the backtests as status `backtest` via `--seed-backtest`),
@@ -136,6 +140,8 @@ never resident). `scripts/imbalance_update.py` / `imbalance_live.py` are CLI shi
   resident in the web process).
 - **Autumn DST** (2026-10-14): Energinet publishes no `PowerSystemRightNow` for the
   repeated hour → E1 serves those 7 quarters (2026-10-25 00:30–02:00 UTC). No bridge.
+- **D7 battery stays imbalance-only** (2026-10-22): the two-market variant (§4) was
+  measured and reverted; results kept in `results/imbalance/battery_20261022_two_market/`.
 - Drift response (2026-10-13): keep the served setup; the `recency_half_life_days` and
   `tuning.period: month` switches exist in `two_stage` (off) for a revisit.
 
@@ -183,6 +189,33 @@ Paired: served − LightGBM E1 **+23.0 €/day (p 0.001)**; served − E1 fallba
 whole-window MAE ~1 % better with 180-day recency weighting (43.14 → 42.59) or monthly
 retuning (42.76), mostly in winter; nothing significant on the drift weeks, no
 significant € difference.
+
+**Two markets, DA schedule + imbalance deviations (2026-10-22,
+`results/imbalance/battery_20261022_two_market/`, 243 days — the LEAR backtest ends
+2026-09-25):** stage 1 plans a DA schedule x on the DA forecast (LEAR `lear_h2026`,
+ramp-split to quarters) or on the realised spot (perfect DA), settled at the spot;
+stage 2 is the served MPC kept within `cap` MW of x, p − x settled at the imbalance
+price. Revenue = p·imb + x·(spot − imb): without a cap the dispatch is the
+imbalance-only one and x a pure spread bet (E1: +6.5 ± 181 €/day on LEAR).
+Implementation (reverted, not in git): `plan()` took per-quarter bounds lo ≤ d − c ≤ hi,
+`mpc_day` passed x[k:] ± cap; stage 1 was `plan` over the whole day on the DA forecast.
+
+| scenario (served E2 imbalance forecast) | €/day | vs imbalance-only | CVaR 5 % €/day | worst day |
+|---|---|---|---|---|
+| imbalance only (served) | 296.9 | — | −19.0 | −402 |
+| DA LEAR, cap 0 (DA only) | 196.2 | −100.6 (p 1e-14) | +8.9 | −18 |
+| DA LEAR, cap 0.25 | 223.4 | −73.5 | −9.9 | −262 |
+| DA LEAR, cap 0.5 | 250.1 | −46.8 | −50.1 | −604 |
+| DA LEAR, cap 1 | 296.7 | −0.2 (p 0.99) | −190.2 | −1301 |
+| DA LEAR, no cap | 303.4 | +6.5 (p 0.58) | −130.5 | −1301 |
+| perfect DA, cap 0 / no cap | 223.2 / 312.4 | −73.7 / +15.5 (p 0.22) | | 20 / −1539 |
+
+Reading: no DA variant beats imbalance-only significantly; each 0.25 MW of cap
+buys ~+27 €/day of imbalance overlay on top of DA-only. Only DA-only has a better
+tail than imbalance-only, at −100 €/day; the capped mixes are worse on both mean
+and tail. The DA forecast itself costs ~27 €/day against perfect DA. Sweep (η 0.85–0.95 × 1–2
+cycles): the ordering holds; at 2 cycles DA-only falls further behind (230 vs 414 at
+η 0.90) and LEAR no-cap stays within +11–18 €/day of imbalance-only.
 
 **Live trial (local, 2026-10-07) and first live night:** live = backtest exactly
 (parity 0 over all forecast columns on several days); a rebuilt-afterwards artifact

@@ -23,7 +23,6 @@ import time
 from pathlib import Path
 
 import pandas as pd
-import yaml
 from dotenv import load_dotenv
 
 from epf import FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
@@ -102,16 +101,9 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         run_id = pd.Timestamp(window["test_end"]).strftime("%Y%m%d")
+        # metadata.yaml carries the region and the artifact's forward_dropped (a
+        # degraded run), which the forecasts database files the run under.
         result, out_dir = run_from_config(cfg, run_id=run_id)
-
-        # A degraded run (a feed missing for tomorrow, its column dropped by the
-        # build) says so where the Day-ahead page reads it.
-        dropped = pd.read_parquet(artifact, columns=[]).attrs.get("forward_dropped", [])
-        meta_path = Path(out_dir) / "metadata.yaml"
-        meta = yaml.safe_load(meta_path.read_text()) or {}
-        meta["degraded_without"] = list(dropped)
-        meta["region"] = str(region).upper()
-        meta_path.write_text(yaml.safe_dump(meta, sort_keys=False))
         LOG.info("%s: %d unpriced hours forecast -> %s in %.0f s", result.model_name,
                  n_unpriced, Path(out_dir).name, time.monotonic() - t0)
         return 0

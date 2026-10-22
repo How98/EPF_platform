@@ -49,6 +49,18 @@ class PreparedInputs:
     extras: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Forecast:
+    """What `predict` returns: the served point forecast plus whatever else the
+    model produces, every array aligned with the rows predicted. The runner writes
+    each field to forecasts.parquet (evaluation.runner.forecast_columns)."""
+    y_pred: np.ndarray
+    members: Mapping[int, np.ndarray] = field(default_factory=dict)      # y_pred_seed_<seed>
+    quantiles: Mapping[float, np.ndarray] = field(default_factory=dict)  # y_q<per-mille>
+    mean: np.ndarray | None = None                                       # y_pred_mean
+    extra: Mapping[str, np.ndarray] = field(default_factory=dict)        # as named
+
+
 def mi_select_features(
     X: np.ndarray,
     y: np.ndarray,
@@ -227,6 +239,20 @@ def one_hot_calendar(df: pd.DataFrame, one_hot_cols: tuple[str, ...]) -> pd.Data
     )
 
 
+def one_hot_inputs(feature_df: pd.DataFrame, target_col: str,
+                   one_hot_cols: tuple[str, ...]) -> PreparedInputs:
+    """The per-row numeric layout dnn and LEAR consume: calendar one-hot over its
+    fixed domain, target split off as y."""
+    df = one_hot_calendar(feature_df, one_hot_cols)
+    X = df.drop(columns=[target_col])
+    return PreparedInputs(
+        X=X.to_numpy(dtype=np.float64),
+        y=df[target_col].to_numpy(dtype=np.float64),
+        index=df.index,
+        feature_names=list(X.columns),
+    )
+
+
 def split_continuous_vs_dummy(
     feature_names: list[str],
     one_hot_cols: tuple[str, ...],
@@ -350,6 +376,7 @@ class BaseForecaster:
 
     name: str = "base"
     min_val_rows: int = 168     # validation tail floor, in prepared rows
+    distributional: bool = False  # predict returns a quantile grid
 
     def __init__(self, config: ModelConfig | None = None) -> None:
         self.config = config or ModelConfig(name=self.name)
@@ -400,8 +427,8 @@ class BaseForecaster:
         """Train and keep the served model(s) with the locked params."""
         raise NotImplementedError
 
-    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> np.ndarray:
-        """Point forecasts aligned with `index` (the rows predict was called on)."""
+    def _predict(self, prep: PreparedInputs, index: pd.DatetimeIndex) -> Forecast:
+        """The forecast aligned with `index` (the rows predict was called on)."""
         raise NotImplementedError
 
     def _finite_rows(self, prep: PreparedInputs) -> np.ndarray:
@@ -442,8 +469,8 @@ class BaseForecaster:
         self._fitted = True
         return self
 
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
-        """Point forecasts as a 1D array aligned with the rows of `X`."""
+    def predict(self, X: pd.DataFrame) -> Forecast:
+        """The forecast for the rows of `X`."""
         self._require_fitted()
         prep = self._apply_feature_filter(self.prepare_inputs(self._with_target(X), self.config))
         if tuple(prep.feature_names) != self._feature_schema:

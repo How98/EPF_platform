@@ -127,7 +127,10 @@ DataFrame-first: downloaders return pandas DataFrames that `database.py` ingests
   (existing non-null values kept); `add_entsoe_reports(..., overwrite=True)` exists for
   repairs. `WRITE_LOCK` (RLock) is taken per write inside `_insert_df` and around view
   DDL, so the quarter job can write while the daily job holds a connection.
-  `SCHEMA_SQL` is idempotent and runs before ingest, so new tables need no migration.
+  The DDL is generated from `ZONE_TABLES` / `BORDER_TABLES` (plus three hand-written
+  tables); `apply_schema` (all CREATE IF NOT EXISTS) runs once per process at its entry
+  point (run.py boot, the daily/quarter CLIs, the Data Manager), so a new table needs
+  no migration.
 - **`forecasts.py`** — the **forecasts database** `forecasts.duckdb` beside the market DB,
   attached to every connection as `fc` (`connect`). Holds every live forecast (§11.1).
 
@@ -169,8 +172,8 @@ One YAML per zone (`configs/dk1_features.yaml`) holds all region specifics.
   **No trailing fill:** fills bridge interior gaps only, never past a column's last real
   value. `forward_until=` (operational builds only) **drops a feature column** with a gap
   in the hours to forecast instead of dropping those hours; dropped names ride in
-  `attrs["forward_dropped"]` → `degraded_without` in the run metadata → a warning on the
-  Day-ahead page.
+  `attrs["forward_dropped"]` → `forward_dropped` in the run's metadata.yaml →
+  `degraded_without` in `fc.da_forecast_runs` → a warning on the Day-ahead page.
 - **`validation.py`** — unique index, no leakage, no feature NaN (continuity gates
   deliberately not run: genuine publication gaps would fail valid data).
 - **`imbalance.py`** — the 15-minute imbalance artifacts (see the imbalance doc):
@@ -204,7 +207,8 @@ Cross-cutting:
   month (`tuning.period: month`).
 - **MI top-k pre-filter** with `always_keep` protecting calendar and `fuel_*` (guarded by
   `tests/test_feature_filter.py`).
-- **Residual-AR** wrapper (`<base>_ar`), refused for `ddnn`.
+- **Residual-AR** wrapper (`<base>_ar`), refused for distributional families
+  (`distributional = True`: `ddnn`, `ddnn_row`, `two_stage`).
 - `orchestrate.PER_DAY_FAMILIES` refuses `dnn_multi`/`ddnn` on a lead-time artifact.
 
 ---
@@ -213,7 +217,8 @@ Cross-cutting:
 
 - `splits.py` walk-forward, daily recalibration (`recalibration_step_hours: 24`).
 - `runner.py` → `forecasts.parquet` (`y_true`, `y_pred`, benchmark, block, members,
-  `y_pred_base`; distributional: `y_q###`, `y_pred_mean`, `crps`; `_last_extra_cols`).
+  `y_pred_base`; distributional: `y_q###`, `y_pred_mean`, `crps`; two_stage's
+  regime diagnostics), one column per field of the `Forecast` that `predict` returns.
   `y_pred` is the median for distributional models.
 - `metrics.py` MAE/RMSE/sMAPE/rMAE + CRPS/pinball/coverage/Kupiec/PIT coverage.
 - `statistics.py` Diebold-Mariano with HAC + HLN correction (as `forecast::dm.test`).
@@ -420,6 +425,49 @@ metrics and Kupiec on hand-computed values); the runner ↔ model contract is wr
 once in `runner.ModelProtocol` and read once by `runner.forecast_columns` (the runner
 and the live job both use it).
 
+**`predict` returns a `Forecast` — done (2026-10-21).** Every model and benchmark
+returns `epf.models.base.Forecast(y_pred, members, quantiles, mean, extra)` instead of
+an array plus `_last_*` attributes the runner read with `getattr`. `heads.Decoded` is
+gone (the heads build the `Forecast`); `ResidualCorrector` wraps it explicitly
+(`y_pred_base` in `extra`) and lost its `__getattr__` forwarding; the distributional
+check is the `distributional` class flag, enforced in `ResidualCorrector.__init__`.
+`reports._hyperparameters` reads only `_best_params_history` / `_best_params` (the
+removed probe looked for attributes no model has). forecasts.parquet columns and order
+are unchanged. Pickled `two_stage` models keep loading: the stored state is unchanged,
+only the class's `predict` return type is new.
+
+**Code-quality pass — done (2026-10-21).**
+- Dead code removed: `database.build_database` / `table_counts`,
+  `load_feature_artifact`, `run_analysis.build_palette` / `load_runs` (the
+  performance page uses `compare.load_all_runs` and `palette.palette_for`).
+- `epf.live.daily`: the model lists are resolved once, in `run_models`; `--skip-download`
+  is `run_once(download=False)`. **Fixed:** with `EPF_DAILY_MODELS` set,
+  `--skip-download --models X` ran the env list, not X. `freshness()` (pure) and
+  `report_freshness()` (logs) replace the `top=None` mode flag.
+- `epf.data.database`: the DDL is generated from one table spec (a fresh DB's schema
+  is identical, checked column by column). The schema is applied once per process at
+  its entry point, not inside every ingest. **Fixed:** a failure inside
+  `replace_day_ahead_prices` left the zone's delete applied in an open transaction; it
+  now rolls back.
+- Operational runs no longer rewrite metadata.yaml: `run_from_config` adds the region,
+  and the artifact's `forward_dropped` was already in it (pandas keeps attrs through
+  parquet); `ingest_run` reads `forward_dropped`.
+- One copy of each shared rule: the regime rule lives in `epf/models/regimes.py`
+  (numpy only), used by two_stage, the live fit's training shares and the drift
+  check, which now reads `tol` from the fit's JSON instead of its own constant.
+  The stored 99-percentile grid is `runner.PERCENTILES` / `PERCENTILE_COLUMNS`, used
+  by the forecasts database, the live tables, serve and drift.
+  `base.one_hot_inputs` is the per-row layout `dnn` and `lear` both build (prepared
+  inputs checked identical). LEAR keeps its own per-hour fit: its hour array rides in
+  `extras`, which the shared finite-row drop does not mask.
+- Feature config grouped (Guillermo, option B): `lag_pools: {name: {lags_h, columns}}`
+  replaces the seven `*_lags_h` / `*_columns_to_lag` pairs (the target is listed in
+  `price`), and one `future_known` list replaces the four `future_known_*` lists.
+  Pool order is artifact column order. A column in two pools now fails the build.
+  Checked on the dev DB: same columns, order, index and `forward_dropped`; identical
+  lag spec, warm-up and freshness report; values equal within DuckDB's run-to-run
+  float noise (~1e-11, which the old code shows against itself).
+
 ### 11.3 Operations — state (2026-10-17)
 
 All checks closed. Verified: forecasts-DB boot migration on Railway (4 tables, 40
@@ -465,7 +513,7 @@ not read it.
   pipeline; then make the battery delivery-day TZ (`epf.battery.LOCAL_TZ`) and the
   app's display TZ (`shell.MARKET_TZ`) region-driven. DE_LU needs its control-area EIC
   for A84 and the price-sequence repair first (§4).
-- **Re-measure the decisions built on A03-bug symptoms:** `flow_lags_h: [72]`, option A
+- **Re-measure the decisions built on A03-bug symptoms:** `lag_pools.flow.lags_h: [72]`, option A
   (TSO RES forecasts lagged only), the coalesce-to-zero list (§12, 2026-09-22).
 - **Outlier gate for ENTSO-E source glitches** (e.g. NL load forecast 2022-03-09 reads
   17–29 GW vs ~10.5 GW).

@@ -21,7 +21,7 @@ import torch
 from scipy.stats import norm
 from sklearn.preprocessing import StandardScaler
 
-from epf.models.base import InvariantScaler
+from epf.models.base import Forecast, InvariantScaler
 
 # Parameters emitted per hour by the probability layer.
 PARAM_COUNT: dict[str, int] = {"normal": 2, "jsu": 4}
@@ -127,16 +127,6 @@ def median_from_grid(q_days: np.ndarray, scatter) -> np.ndarray:
     return scatter(0.5 * (q_days[..., mid] + q_days[..., mid + 1]))
 
 
-
-@dataclass
-class Decoded:
-    """A head's forecasts, each aligned with the predicted rows."""
-    y_pred: np.ndarray
-    members: dict[int, np.ndarray]
-    quantiles: dict[float, np.ndarray] | None = None
-    mean: np.ndarray | None = None
-
-
 class PointHead:
     """One output per target, an arcsinh-median target scaler, the configured loss."""
 
@@ -150,13 +140,13 @@ class PointHead:
         return InvariantScaler()
 
     def decode(self, outs: list[torch.Tensor], seeds: list[int],
-               back: Callable[[np.ndarray], np.ndarray]) -> Decoded:
+               back: Callable[[np.ndarray], np.ndarray]) -> Forecast:
         """Members averaged in scaled space, then inverse-scaled."""
         f64 = lambda t: t.cpu().numpy().astype(np.float64)
         ensemble = torch.zeros_like(outs[0])
         for o in outs:
             ensemble += o
-        return Decoded(y_pred=back(f64(ensemble / len(outs))),
+        return Forecast(y_pred=back(f64(ensemble / len(outs))),
                        members={s: back(f64(o)) for s, o in zip(seeds, outs)})
 
 
@@ -189,7 +179,7 @@ class DistributionalHead:
         return StandardScaler()
 
     def decode(self, outs: list[torch.Tensor], seeds: list[int],
-               back: Callable[[np.ndarray], np.ndarray]) -> Decoded:
+               back: Callable[[np.ndarray], np.ndarray]) -> Forecast:
         """Each member's distribution on the quantile grid; members combined by
         quantile averaging (the paper's qEns). y_pred = the combined median.
         ponytail: the paper's other scheme, pEns (equally-weighted mixture of the
@@ -203,7 +193,7 @@ class DistributionalHead:
             member_median[int(seed)] = back(
                 quantiles_np(params, np.array([0.5]), self.distribution)[..., 0])
         q, mean = np.mean(member_q, axis=0), np.mean(member_mean, axis=0)
-        return Decoded(
+        return Forecast(
             y_pred=median_from_grid(q, back), members=member_median,
             quantiles={float(lvl): back(q[..., i]) for i, lvl in enumerate(self.levels)},
             mean=back(mean))

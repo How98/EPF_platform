@@ -20,7 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 from epf import DB_PATH, PROJECT_ROOT
-from epf.data.database import WRITE_LOCK, add_energinet, insert_df
+from epf.data.database import WRITE_LOCK, add_energinet, apply_schema, insert_df
 from epf.data.energinet import EDS_DATASETS, download_energinet
 from epf.data.forecasts import connect
 from epf.features.imbalance import ImbalanceConfig, build_imbalance_frame, write_artifact
@@ -193,6 +193,8 @@ def run_quarter(now: pd.Timestamp | None = None, db_path: Path | str = DB_PATH) 
 
 def main() -> int:
     setup_logging()
+    with connect(DB_PATH) as con:
+        apply_schema(con)
     ensure_tables()
     if sys.argv[1:] == ["--seed-backtest"]:
         seed_log_from_backtest()

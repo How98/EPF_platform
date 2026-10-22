@@ -32,45 +32,71 @@ start: "2021-01-01T00:00:00Z"
 # Unset = open-ended, which the daily rebuild needs; pin only to reproduce an old artifact.
 end:
 
-# Lags in hours. Realised series start at 48: at run time tomorrow's T-24h is today,
-# still publishing. The price is exempt (today's price cleared yesterday).
-price_lags_h: [24, 48, 72, 168]
-load_lags_h:  [48, 168]
-gen_lags_h:   [48, 168]
-flow_lags_h:  [72]                   # flows publish ~36-48 h late; keep a single lag
-exogenous_lags_h: [24, 48, 168]
-res_lags_h: [48, 168]                # TSO wind/solar forecasts publish after the gate
-
-# wx_act_* is not lagged: ERA5 runs ~5 days behind, so its lags are NaN at run time.
-exog_columns_to_lag:
-  - load_forecast_mw_dk1
-  - load_forecast_mw_de_lu
-  - load_forecast_mw_no2
-  - "wx_fc_*"
-  - "fuel_*"                        # TTF gas + EUA carbon, lagged-only
+# Lagged features: one pool per lag set, in artifact column order. Lags in hours.
+# Realised series start at 48: at run time tomorrow's T-24h is today, still
+# publishing. The price is exempt (today's price cleared yesterday).
+lag_pools:
+  price:
+    lags_h: [24, 48, 72, 168]
+    columns: [price_eur_mwh]           # the target; neighbour prices would share its lags
+  load:
+    lags_h: [48, 168]
+    columns: [load_actual_mw]
+  gen:
+    lags_h: [48, 168]
+    columns:
+      - gen_dk1_solar
+      - gen_dk1_wind_offshore
+      - gen_dk1_wind_onshore
+      - gen_dk1_fossil_gas
+      - gen_dk1_fossil_hard_coal
+      - gen_dk1_biomass
+      - gen_dk1_waste
+      - gen_de_lu_solar
+      - gen_de_lu_wind_offshore
+      - gen_de_lu_wind_onshore
+      - gen_de_lu_fossil_gas
+      - gen_de_lu_fossil_hard_coal
+      - gen_de_lu_fossil_brown_coal
+      - gen_de_lu_nuclear
+      - gen_de_lu_biomass
+      - gen_de_lu_hydro_reservoir
+      - gen_no2_hydro_reservoir
+      - gen_no2_hydro_river
+      - gen_no2_wind_onshore
+  flow:
+    lags_h: [72]                       # flows publish ~36-48 h late; keep a single lag
+    columns: [net_flow_dk2, net_flow_de_lu, net_flow_no2, net_flow_nl, net_flow_se3]
+  exog:
+    lags_h: [24, 48, 168]
+    # wx_act_* is not lagged: ERA5 runs ~5 days behind, so its lags are NaN at run time.
+    columns:
+      - load_forecast_mw_dk1
+      - load_forecast_mw_de_lu
+      - load_forecast_mw_no2
+      - "wx_fc_*"
+      - "fuel_*"                       # TTF gas + EUA carbon, lagged-only
+  res:
+    lags_h: [48, 168]                  # TSO wind/solar forecasts publish after the gate
+    columns:                           # DK1 + DE_LU
+      - rf_solar_mw_dk1
+      - rf_wind_offshore_mw_dk1
+      - rf_wind_onshore_mw_dk1
+      - rf_solar_mw_de_lu
+      - rf_wind_offshore_mw_de_lu
+      - rf_wind_onshore_mw_de_lu
 
 # Future-known: read at the forecast hour, published before the day-ahead gate.
-future_known_load_forecasts:
+# Not here on purpose: TSO wind/solar forecasts (published after the gate: lagged
+# only), cross-border flows (publication gaps would empty the no-NaN gate), and
+# realised weather (unknowable day-ahead).
+future_known:
   - load_forecast_mw_dk1
   - load_forecast_mw_dk2
   - load_forecast_mw_de_lu
   - load_forecast_mw_no2
   - load_forecast_mw_nl
   - load_forecast_mw_se3
-
-future_known_res_forecasts: []       # published after the gate: lagged only
-
-res_columns_to_lag:                  # DK1 + DE_LU, at res_lags_h
-  - rf_solar_mw_dk1
-  - rf_wind_offshore_mw_dk1
-  - rf_wind_onshore_mw_dk1
-  - rf_solar_mw_de_lu
-  - rf_wind_offshore_mw_de_lu
-  - rf_wind_onshore_mw_de_lu
-
-future_known_cross_border: []        # publication gaps would empty the no-NaN gate
-
-future_known_weather:                # realised weather at the hour is unknowable day-ahead
   - "wx_fc_*"
 
 # Leakage guard: these may only enter through lags; the build fails otherwise.
@@ -118,38 +144,6 @@ actuals_lagged_only:
   - net_flow_nl
   - net_flow_se3
   - "fuel_*"
-
-# Actuals lagged into features (the rest is only guarded above).
-load_columns_to_lag:
-  - load_actual_mw
-
-gen_columns_to_lag:
-  - gen_dk1_solar
-  - gen_dk1_wind_offshore
-  - gen_dk1_wind_onshore
-  - gen_dk1_fossil_gas
-  - gen_dk1_fossil_hard_coal
-  - gen_dk1_biomass
-  - gen_dk1_waste
-  - gen_de_lu_solar
-  - gen_de_lu_wind_offshore
-  - gen_de_lu_wind_onshore
-  - gen_de_lu_fossil_gas
-  - gen_de_lu_fossil_hard_coal
-  - gen_de_lu_fossil_brown_coal
-  - gen_de_lu_nuclear
-  - gen_de_lu_biomass
-  - gen_de_lu_hydro_reservoir
-  - gen_no2_hydro_reservoir
-  - gen_no2_hydro_river
-  - gen_no2_wind_onshore
-
-flow_columns_to_lag:
-  - net_flow_dk2
-  - net_flow_de_lu
-  - net_flow_no2
-  - net_flow_nl
-  - net_flow_se3
 
 calendar_passthrough:                # epf/features/calendar.py
   - hour_of_day

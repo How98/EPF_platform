@@ -14,10 +14,14 @@ recalibration block.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.ar_model import AutoReg
+
+from epf.models.base import Forecast
 
 __all__ = ["ResidualAR", "ResidualCorrector", "ljung_box", "DEFAULT_LAGS"]
 
@@ -60,34 +64,37 @@ class ResidualAR:
 
 class ResidualCorrector:
     """Wraps any fit/predict base model (evaluation.runner.ModelProtocol) and
-    adds the AR residual forecast to its predictions. X must carry the hourly
+    adds the AR residual forecast to its point forecast. X must carry the hourly
     tz-aware DatetimeIndex of the feature frame."""
 
     def __init__(self, base, lags: tuple[int, ...] = DEFAULT_LAGS) -> None:
+        # The AR layer shifts the point forecast only; a quantile grid would stay
+        # uncorrected and CRPS/coverage would no longer describe the served forecast.
+        if getattr(base, "distributional", False):
+            raise ValueError(
+                f"residual_correction is not supported for the distributional model "
+                f"'{base.name}': the AR layer would correct the point forecast but not "
+                f"the predictive distribution.")
         self.base = base
         self.ar = ResidualAR(lags)
         self.name = f"{getattr(base, 'name', 'model')}_ar"
 
-    def __getattr__(self, item):
-        # Delegate everything else (e.g. _best_params_history, _last_member_preds)
-        # to the base model so the runner/reports introspection keeps working.
-        return getattr(self.base, item)
-
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "ResidualCorrector":
         self.base.fit(X, y)
-        base_pred = pd.Series(np.asarray(self.base.predict(X)).ravel(), index=y.index)
+        base_pred = pd.Series(self.base.predict(X).y_pred, index=y.index)
         self.ar.fit(y - base_pred)  # NaN targets drop out via the 0-fill in fit
         return self
 
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
+    def predict(self, X: pd.DataFrame) -> Forecast:
+        """The base forecast, its point forecast corrected; the uncorrected one is
+        kept as `y_pred_base` for the before/after Ljung-Box table."""
         if not isinstance(X.index, pd.DatetimeIndex):
             raise TypeError("ResidualCorrector needs a DatetimeIndex on X.")
-        base_pred = np.asarray(self.base.predict(X)).ravel()
+        f = self.base.predict(X)
         correction = (self.ar.forecast(X.index.max())
                       .reindex(X.index).fillna(0.0).to_numpy())
-        # Kept so the runner can record y_pred_base for before/after Ljung-Box.
-        self._last_base_pred = base_pred
-        return base_pred + correction
+        return replace(f, y_pred=f.y_pred + correction,
+                       extra={"y_pred_base": f.y_pred, **f.extra})
 
 
 def ljung_box(residuals: pd.Series, lags: tuple[int, ...] = (24, 168)) -> pd.DataFrame:

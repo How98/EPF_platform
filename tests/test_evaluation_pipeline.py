@@ -10,7 +10,7 @@ from epf.evaluation.orchestrate import instantiate_model
 from epf.evaluation.reports import load_evaluation_result, write_evaluation_result
 from epf.evaluation.runner import run_evaluation
 from epf.evaluation.splits import WalkForwardConfig
-from epf.models.base import ModelConfig
+from epf.models.base import Forecast, ModelConfig
 from epf.models.lear import LEARForecaster
 from epf.models.param_store import delete_entry, load_best, load_store, save_best, season_of
 from epf.models.residual import ResidualCorrector
@@ -43,7 +43,7 @@ class _MeanModel:
         return self
 
     def predict(self, X):
-        return np.full(len(X), self._mean)
+        return Forecast(np.full(len(X), self._mean))
 
 
 def test_lear_prepare_inputs_accepts_new_schema():
@@ -63,7 +63,7 @@ def test_instantiate_model_wraps_residual_corrector():
     )
     assert isinstance(model, ResidualCorrector)
     assert model.name == "lear_ar"
-    assert model.config.target_col == "price_eur_mwh"  # delegated to base
+    assert model.base.config.target_col == "price_eur_mwh"
 
 
 def test_runner_and_reports_with_residual_correction(tmp_path):
@@ -148,4 +148,32 @@ def test_lightgbm_reuses_stored_params(tmp_path, monkeypatch):
     )
     model.fit(X, y)
     assert model._params_season == "winter"
-    assert np.isfinite(model.predict(X)).all()
+    assert np.isfinite(model.predict(X).y_pred).all()
+    # metadata.yaml records the stored params, also through the residual wrapper
+    from epf.evaluation.reports import _hyperparameters
+    expected = {"final": {"learning_rate": 0.1, "num_leaves": 15}}
+    assert _hyperparameters(model) == _hyperparameters(ResidualCorrector(model)) == expected
+    assert _hyperparameters(_MeanModel()) == {}
+
+
+def test_operational_run_files_its_region_and_degraded_inputs(tmp_path):
+    """The run's metadata.yaml carries the artifact's forward_dropped and the
+    configured region, and the forecasts database stores the run under them."""
+    from epf.data.forecasts import connect, ingest_dir
+    from epf.evaluation.orchestrate import run_from_config
+
+    df = _synthetic_artifact().drop(columns=["weather_source"])
+    df.attrs["forward_dropped"] = ["load_forecast_mw_de_lu"]
+    art = tmp_path / "features.parquet"
+    df.to_parquet(art)
+    cfg = {"artifact": {"path": str(art), "target_col": "price_eur_mwh", "region": "dk1"},
+           "walk_forward": {"train_start": "2024-01-01", "test_start": "2024-02-05",
+                            "test_end": "2024-02-11 23:00", "recalibration_step_hours": 168,
+                            "min_train_hours": 168},
+           "output": {"root": str(tmp_path / "op")}, "model": {"name": "naive_last_week"}}
+
+    _, out_dir = run_from_config(cfg, run_id="20240211")
+    with connect(tmp_path / "t.duckdb") as con:
+        assert ingest_dir(con, tmp_path / "op") == [out_dir.name]
+        assert con.execute("SELECT region, degraded_without FROM fc.da_forecast_runs").fetchone() \
+            == ("DK1", ["load_forecast_mw_de_lu"])

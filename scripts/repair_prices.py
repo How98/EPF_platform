@@ -22,7 +22,7 @@ import pandas as pd
 
 from epf import DB_PATH
 from epf.data.database import connect as db_connect
-from epf.data.database import replace_day_ahead_prices
+from epf.data.database import apply_schema, replace_day_ahead_prices
 from epf.data.entsoe import ReportConfig, download_zone_report, load_api_token
 
 
@@ -40,6 +40,7 @@ def main() -> None:
     if fresh.empty:
         raise SystemExit("Nothing downloaded; database untouched.")
     with db_connect(DB_PATH) as con:
+        apply_schema(con)
         replace_day_ahead_prices(con, fresh)
 
 

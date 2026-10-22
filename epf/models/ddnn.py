@@ -2,11 +2,11 @@
 126, 106843 — https://doi.org/10.1016/j.eneco.2023.106843): `dnn_multi` / `dnn` with
 the point head swapped for a *probability layer* (epf/models/heads.py). Instead of a
 price the net emits k distribution parameters per target (k=2 Normal, k=4 Johnson's
-SU), trained on the negative log-likelihood. The harness gets:
+SU), trained on the negative log-likelihood. The Forecast carries:
 
-  * `y_pred`      — the MEDIAN  (the paper scores MAE on the median)
-  * `y_pred_mean` — the MEAN    (the paper scores RMSE on the mean)
-  * `_last_quantiles` — the percentile grid the runner writes to forecasts.parquet
+  * `y_pred`    — the MEDIAN  (the paper scores MAE on the median)
+  * `mean`      — the MEAN    (the paper scores RMSE on the mean)
+  * `quantiles` — the percentile grid the runner writes to forecasts.parquet
     and CRPS / pinball / coverage are computed from.
 
 Deviations from the paper, all deliberate (see configs/ddnn.yaml):

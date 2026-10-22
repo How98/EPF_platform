@@ -28,16 +28,12 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from epf.models.base import (BaseForecaster, ModelConfig, register, run_search,
+from epf.models.base import (BaseForecaster, Forecast, ModelConfig, register, run_search,
                              suggest_param, tail_split)
 from epf.models.param_store import season_of
+from epf.models.regimes import AT, DOWN, UP, regimes
 
 LOG = logging.getLogger(__name__)
-DOWN, AT, UP = 0, 1, 2
-
-
-def regimes(spread: np.ndarray, tol: float) -> np.ndarray:
-    return np.where(spread > tol, UP, np.where(spread < -tol, DOWN, AT))
 
 
 def _interp_rows(tau: np.ndarray, x: np.ndarray, Y: np.ndarray) -> np.ndarray:
@@ -68,6 +64,7 @@ class TwoStageForecaster(BaseForecaster):
     `_side_levels`, `_levels`, `_clf` and `_reg`: the live job unpickles models
     fitted by older code."""
     name = "two_stage"
+    distributional = True
 
     def __init__(self, config: ModelConfig | None = None) -> None:
         super().__init__(config or ModelConfig(name=self.name,
@@ -78,8 +75,6 @@ class TwoStageForecaster(BaseForecaster):
             raise ValueError("two_stage: side_levels must contain 0.5 (the served median).")
         n = int(p.get("n_percentiles", 99))
         self._levels = np.arange(1, n + 1) / (n + 1)
-        self._last_mean_pred: np.ndarray | None = None
-        self._last_quantiles: dict[float, np.ndarray] = {}
 
     def _season_key(self, ts: pd.Timestamp) -> str:
         """`tuning.period: month` keys the store by month: one search a month."""
@@ -163,7 +158,7 @@ class TwoStageForecaster(BaseForecaster):
         self._fitted = True
         return self
 
-    def predict(self, X: pd.DataFrame) -> np.ndarray:
+    def predict(self, X: pd.DataFrame) -> Forecast:
         spot = X[self.config.params["spot_col"]].to_numpy(dtype=float)
         pr = lambda b: b.predict(X, num_iteration=b.best_iteration)
         proba = pr(self._clf)
@@ -176,16 +171,19 @@ class TwoStageForecaster(BaseForecaster):
         i50 = int(np.searchsorted(self._side_levels, 0.5))
         med_down, med_up = q[DOWN][:, i50], q[UP][:, i50]
 
-        self._last_mean_pred = spot + proba[:, UP] * np.maximum(mean[UP], 0.0) \
-            + proba[:, DOWN] * np.minimum(mean[DOWN], 0.0)
-        # Written to forecasts.parquet by the runner, for the error decomposition.
-        self._last_extra_cols = {
+        # Regime diagnostics, for the error decomposition.
+        extra = {
             "p_down": proba[:, DOWN], "p_at": proba[:, AT], "p_up": proba[:, UP],
             "spread_down_med": med_down, "spread_up_med": med_up,
             "spread_down_mean": mean[DOWN], "spread_up_mean": mean[UP]}
+        quantiles = {}
         if len(self._side_levels) > 1:
             mq = mixture_quantiles(proba, q[DOWN], q[UP], self._side_levels, self._levels)
-            self._last_quantiles = {float(a): spot + mq[:, j] for j, a in enumerate(self._levels)}
-            self._last_extra_cols["y_pred_mixmed"] = spot + mixture_quantiles(
+            quantiles = {float(a): spot + mq[:, j] for j, a in enumerate(self._levels)}
+            extra["y_pred_mixmed"] = spot + mixture_quantiles(
                 proba, q[DOWN], q[UP], self._side_levels, np.array([0.5]))[:, 0]
-        return spot + proba[:, DOWN] * med_down + proba[:, UP] * med_up
+        return Forecast(
+            y_pred=spot + proba[:, DOWN] * med_down + proba[:, UP] * med_up,
+            quantiles=quantiles, extra=extra,
+            mean=spot + proba[:, UP] * np.maximum(mean[UP], 0.0)
+            + proba[:, DOWN] * np.minimum(mean[DOWN], 0.0))

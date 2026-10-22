@@ -89,7 +89,7 @@ def test_lear_elastic_net_fit_predict():
     model = LEARForecaster(cfg)
     X = df.drop(columns=["price_eur_mwh"])
     model.fit(X.iloc[:-24], df["price_eur_mwh"].iloc[:-24])
-    pred = model.predict(X.iloc[-24:])
+    pred = model.predict(X.iloc[-24:]).y_pred
 
     assert pred.shape == (24,)
     assert np.isfinite(pred).all()
@@ -114,7 +114,7 @@ def test_lear_p_greater_than_n_elastic_ok_lasso_raises():
 
     elastic = LEARForecaster(ModelConfig(
         name="lear", params={"alpha_selection": {"l1_ratio": 0.75, "cv": 3}}))
-    pred = elastic.fit(X, y).predict(X.iloc[-24:])
+    pred = elastic.fit(X, y).predict(X.iloc[-24:]).y_pred
     assert np.isfinite(pred).all()
 
     lasso = LEARForecaster(ModelConfig(

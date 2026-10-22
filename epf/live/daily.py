@@ -31,7 +31,8 @@ import pandas as pd
 
 from epf import DB_PATH, FEATURES_DIR, OPERATIONAL_DIR, PROJECT_ROOT
 from epf.battery import LOCAL_TZ, delivery_day
-from epf.data.database import add_entsoe_reports, add_fuel_prices, add_weather, connect as db_connect
+from epf.data.database import (add_entsoe_reports, add_fuel_prices, add_weather, apply_schema,
+                               connect as db_connect)
 from epf.data.entsoe import ZONE_LABELS, ReportConfig, load_api_token
 from epf.data.forecasts import connect as forecasts_connect, ingest_dir
 from epf.features import (
@@ -148,9 +149,9 @@ def rebuild_artifact(config_path: Path = DEFAULT_CONFIG) -> tuple[Path, int]:
     return out, n_forward
 
 
-def report_freshness(config_path: Path = DEFAULT_CONFIG,
-                     top: int | None = 5) -> list[tuple[str, object, object]]:
-    """Name the columns that cap how far the artifact can reach, earliest first.
+def freshness(config_path: Path = DEFAULT_CONFIG) -> list[tuple[str, object, object, int]]:
+    """(column, last real value, reach, offset hours) for every column the artifact
+    consumes, earliest reach first.
 
     The freshness guard. Trailing forward-fill is suppressed (build_features)
     except for a column that opts into a bounded carry, so the newest row the
@@ -169,8 +170,6 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
     "behind" feeds while the real constraint was a generation column
     (gen_dk1_fossil_hard_coal, NULL since an idle plant stopped reporting). So
     this walks every column the artifact actually consumes.
-
-    top=None returns every column, silently (the retry's input).
     """
     cfg = FeatureConfig.from_yaml(config_path)
     spec = ViewSpec.from_yaml(config_path)
@@ -182,12 +181,7 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
         view_cols = [r[0] for r in con.execute(f"DESCRIBE {view}").fetchall()]
         cfg = expand_column_globs(cfg, pd.Index(view_cols))
 
-        offsets: dict[str, int] = {}
-        for col in (list(cfg.future_known_load_forecasts)
-                    + list(cfg.future_known_res_forecasts)
-                    + list(cfg.future_known_cross_border)
-                    + list(cfg.future_known_weather)):
-            offsets[col] = 0
+        offsets: dict[str, int] = dict.fromkeys(cfg.future_known, 0)
         for col, lags in assemble_lag_spec(cfg).items():
             offsets[col] = min(offsets.get(col, min(lags)), min(lags))
         for col in offsets:
@@ -202,19 +196,19 @@ def report_freshness(config_path: Path = DEFAULT_CONFIG,
     capped = [
         (col, last_real,
          pd.Timestamp(last_real) + pd.Timedelta(hours=offsets[col])
-         if last_real is not None else None)
+         if last_real is not None else None, offsets[col])
         for col, last_real in zip(cols, newest)
     ]
     # An all-NULL column blocks everything, so sort those first, then by reach.
     capped.sort(key=lambda row: (row[2] is not None, row[2]))
-    if top is None:
-        return capped
+    return capped
 
+
+def report_freshness(config_path: Path = DEFAULT_CONFIG, top: int = 5) -> None:
+    """Log the `top` columns that cap how far the artifact can reach."""
     LOG.error("Freshness — the artifact reaches only as far as its stalest input:")
-    for col, last_real, reach in capped[:top]:
-        LOG.error("  %s: last real %s -> reaches %s (+%dh)",
-                  col, last_real, reach, offsets[col])
-    return capped[:top]
+    for col, last_real, reach, offset in freshness(config_path)[:top]:
+        LOG.error("  %s: last real %s -> reaches %s (+%dh)", col, last_real, reach, offset)
 
 
 _Z = "|".join(z.lower() for z in ZONE_LABELS.values())
@@ -244,7 +238,7 @@ def missing_inputs(config_path: Path = DEFAULT_CONFIG) -> list[str]:
     column no longer blocks the forecast (the build drops it — a degraded run),
     but it still triggers the retry, which re-forecasts once it arrives."""
     need = next_day_end(ViewSpec.from_yaml(config_path))
-    return [col for col, _, reach in report_freshness(config_path, top=None)
+    return [col for col, _, reach, _ in freshness(config_path)
             if reach is None or pd.Timestamp(reach) < need]
 
 
@@ -335,15 +329,17 @@ def retry_missing(config_path: Path = DEFAULT_CONFIG, models: list[str] | None =
     LOG.info("Retry: artifact now reaches %s (was %s), built without %s (was %s) — "
              "re-forecasting.", after, before, sorted(dropped_after) or "nothing",
              sorted(dropped_before) or "nothing")
-    run_models(_env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models,
-               _env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
-               if residual_models is None else residual_models)
+    run_models(models, residual_models)
     return True
 
 
-def run_models(models: list[str], residual_models: list[str]) -> None:
+def run_models(models: list[str] | None, residual_models: list[str] | None) -> None:
     """Each model in its own process: artifact-only, so no DuckDB lock, and the
-    model stack never enters this process's memory."""
+    model stack never enters this process's memory. None reads EPF_DAILY_MODELS
+    (default lear,ddnn) / EPF_DAILY_RESIDUAL_MODELS (default lear)."""
+    models = _env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models
+    if residual_models is None:
+        residual_models = _env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
     for name in models:
         cmd = [sys.executable, "-m", "scripts.operational_forecast", "--model", name]
         if name in residual_models:
@@ -390,18 +386,17 @@ def run_once(
     config_path: Path = DEFAULT_CONFIG,
     models: list[str] | None = None,
     residual_models: list[str] | None = None,
+    download: bool = True,
 ) -> bool:
-    """The whole daily chain. Called by run.py's scheduler thread and by main().
+    """The whole daily chain. Called by run.py's scheduler thread and by main();
+    download=False rebuilds and forecasts from the database as it stands.
     Returns True when tomorrow is fully covered, False when a feed was short
     (run.py then schedules retry_missing)."""
-    days_back = int(os.environ.get("EPF_DAILY_DAYS_BACK", 7)) if days_back is None else days_back
-    models = _env_list("EPF_DAILY_MODELS", "lear,ddnn") if models is None else models
-    residual_models = (_env_list("EPF_DAILY_RESIDUAL_MODELS", "lear")
-                       if residual_models is None else residual_models)
-
-    # Strict ordering: a download failure raises here and the forecast never runs
-    # on half-refreshed data.
-    refresh_database(days_back)
+    if download:
+        # Strict ordering: a download failure raises here and the forecast never
+        # runs on half-refreshed data.
+        refresh_database(int(os.environ.get("EPF_DAILY_DAYS_BACK", 7))
+                         if days_back is None else days_back)
     artifact, n_forward = rebuild_artifact(config_path)
 
     if n_forward == 0:
@@ -440,23 +435,17 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     setup_logging(args.log_level)
+    models = args.models.split(",") if args.models else None
     try:
+        with db_connect(DB_PATH) as con:
+            apply_schema(con)
         if args.future_known_only:
             refresh_future_known()
         elif args.retry:
-            retry_missing(args.config,
-                          models=args.models.split(",") if args.models else None)
-        elif args.skip_download:
-            _, n_forward = rebuild_artifact(args.config)
-            if n_forward == 0:
-                LOG.error("No forward hours — skipping the model runs.")
-                report_freshness(args.config)
-                return 1
-            run_models(_env_list("EPF_DAILY_MODELS", args.models or "lear,ddnn"),
-                       _env_list("EPF_DAILY_RESIDUAL_MODELS", "lear"))
+            retry_missing(args.config, models=models)
         else:
-            run_once(days_back=args.days_back, config_path=args.config,
-                     models=args.models.split(",") if args.models else None)
+            run_once(days_back=args.days_back, config_path=args.config, models=models,
+                     download=not args.skip_download)
         return 0
     except Exception as exc:                          # noqa: BLE001 - CLI boundary
         LOG.exception("Daily update failed: %s", exc)

@@ -11,6 +11,7 @@ from epf.live import dispatch as dp, drift, quarter as q, serve as sv, tables as
 from epf.data.database import WRITE_LOCK, create_database
 from epf.data.energinet import parse_records
 from epf.data.forecasts import connect, has_table
+from epf.evaluation.runner import PERCENTILE_COLUMNS, PERCENTILES
 
 NOW = pd.Timestamp("2026-10-07 10:07:30", tz="UTC")
 
@@ -74,7 +75,8 @@ def test_refresh_writes_and_backs_off_when_lock_is_busy(tmp_path, monkeypatch):
 
 class _StubModel:
     def predict(self, X):
-        return X["a"].to_numpy() * 2.0
+        from epf.models.base import Forecast
+        return Forecast(X["a"].to_numpy() * 2.0)
 
 
 def test_predict_splices_tail_and_reports_feed_gap(tmp_path, monkeypatch):
@@ -140,7 +142,7 @@ def test_live_pit_map_calibrates_from_past_days_only(tmp_path):
 
     def add_days(first, n, y):
         idx = pd.date_range(first, periods=96 * n, freq="15min", tz="UTC")
-        log = pd.DataFrame(np.tile(tb.LEVELS * 100, (len(idx), 1)), columns=tb.QCOLS)  # grid 1..99
+        log = pd.DataFrame(np.tile(PERCENTILES * 100, (len(idx), 1)), columns=PERCENTILE_COLUMNS)  # grid 1..99
         log.insert(0, "timestamp_utc", idx)
         log["region"], log["model"], log["status"] = "DK1", "e2", "backtest"
         insert_df(con, tb.LOG_TABLE, log, ["timestamp_utc", "region", "model"])
@@ -157,7 +159,7 @@ def test_live_pit_map_calibrates_from_past_days_only(tmp_path):
     # y sits in the grid's central half -> the grid is twice too wide -> 5 % read at ~27.5 %
     assert abs(tau[4] - 0.275) < 0.01 and abs(tau[94] - 0.725) < 0.01 and abs(tau[49] - 0.5) < 0.01
 
-    served = {"source": "e2", "y_pred": 50.0, **dict(zip(tb.QCOLS, tb.LEVELS * 100))}
+    served = {"source": "e2", "y_pred": 50.0, **dict(zip(PERCENTILE_COLUMNS, PERCENTILES * 100))}
     out = sv.remap_served(con, served, day + pd.Timedelta(hours=10))
     assert abs(out["y_q050"] - 27.5) < 1.0 and out["y_pred"] == 50.0 and out["pit_day"] == day
     early = sv.remap_served(con, served, day + pd.Timedelta(minutes=10))  # before the rollover
@@ -222,7 +224,7 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
     import numpy as np
     from epf.data.database import insert_df
     monkeypatch.setattr(drift, "LIVE_DIR", tmp_path)
-    (tmp_path / "e2.json").write_text(json.dumps({"shares": {"down": 0.5, "at": 0.2, "up": 0.3}}))
+    (tmp_path / "e2.json").write_text(json.dumps({"tol": 0.01, "shares": {"down": 0.5, "at": 0.2, "up": 0.3}}))
     con = _db(tmp_path / "test.duckdb")
     day = pd.Timestamp("2026-10-07", tz="UTC")
     idx = pd.date_range(day - pd.Timedelta(days=7), day, freq="15min", inclusive="left")
@@ -234,7 +236,7 @@ def test_drift_warns_on_regime_shift_and_poor_mae(tmp_path, monkeypatch):
                ["timestamp_utc", "region"])
     log = pd.DataFrame({"timestamp_utc": idx, "region": "DK1", "model": "served", "source": "e2", "status": "ok",
                         "y_pred": 50.0 + spread + 60.0})                  # MAE 60 = 1.4x backtest
-    log[tb.QCOLS] = np.linspace(-100, 300, 99)
+    log[PERCENTILE_COLUMNS] = np.linspace(-100, 300, 99)
     insert_df(con, tb.LOG_TABLE, log, ["timestamp_utc", "region", "model"])
 
     r = drift.check_drift(con, day)
@@ -345,3 +347,21 @@ def test_daily_loop_retries_from_the_start_then_gives_up(monkeypatch, caplog):
     with pytest.raises(Stop):
         run._daily(13, lambda: calls.append("job") or True, retry, run.timedelta(hours=1), attempts=3)
     assert calls == ["job"] * 3 and "Tomorrow not complete" not in caplog.text   # no retries
+
+
+def test_drift_waits_for_a_training_record_with_its_tol(tmp_path, monkeypatch):
+    """A record from before fits wrote their tol is no record: no drift row is
+    stored (the next quarter retries) until the daily fit rewrites it."""
+    import json
+    monkeypatch.setattr(drift, "LIVE_DIR", tmp_path)
+    day = pd.Timestamp("2026-10-07", tz="UTC")
+    assert drift._drift_row(None, day) is None                                  # no record
+    (tmp_path / "e2.json").write_text(json.dumps({"shares": {"down": 0.5, "at": 0.2, "up": 0.3}}))
+    assert drift._drift_row(None, day) is None                                  # no tol
+
+
+def test_regime_shares_use_the_two_stage_boundary():
+    import numpy as np
+    from epf.models.regimes import regime_shares
+    spread = np.array([-0.02, -0.01, 0.0, 0.01, 0.02])     # |spread| <= tol is "at"
+    assert regime_shares(spread, 0.01) == {"down": 0.2, "at": 0.6, "up": 0.2}

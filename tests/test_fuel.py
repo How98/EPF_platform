@@ -4,7 +4,7 @@ DB tests run on a pytest tmp_path — NEVER the real data/database/ path."""
 import pandas as pd
 import pytest
 
-from epf.data.database import add_fuel_prices, create_database
+from epf.data.database import add_fuel_prices, apply_schema, create_database
 from epf.data.fuel import FUEL_COLUMNS, parse_chart
 
 
@@ -52,8 +52,9 @@ def test_fuel_ingest_upsert_and_table_autocreate(tmp_path):
     assert con.execute("SELECT count(*), max(price_eur) FROM fuel_prices"
                        ).fetchone() == (1, 30.0)
 
-    # DBs created before the fuel schema get the table on first ingest
+    # A DB created before the fuel schema gets the table from apply_schema
     con.execute("DROP TABLE fuel_prices")
+    apply_schema(con)
     add_fuel_prices(con, fuel_df=_fuel_df(30.0))
     assert con.execute("SELECT count(*) FROM fuel_prices").fetchone()[0] == 1
     con.close()
